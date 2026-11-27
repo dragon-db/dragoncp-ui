@@ -32,9 +32,13 @@ from .layout import BackupLayout, CaptureLocation, recently_touched
 #: The reference a restore writes into the capture id it creates. Everything
 #: else puts a transfer id there.
 RESTORE_SOURCE_REF = 'restore'
+#: The reference a track edit writes (media tools: the original of a file
+#: rewritten to drop subtitles, kept before the new one takes its place).
+TRACK_EDIT_SOURCE_REF = 'tracks'
 
 DEFAULT_REASON = 'sync_replace'
 RESTORE_REASON = 'restore_swap'
+TRACK_EDIT_REASON = 'track_edit'
 
 
 def reason_from(location: CaptureLocation) -> str:
@@ -52,8 +56,11 @@ def reason_from(location: CaptureLocation) -> str:
     version a person is most likely to go looking for was the one the list
     described wrongly.
     """
-    if (location.source_ref or '').strip().lower() == RESTORE_SOURCE_REF:
+    ref = (location.source_ref or '').strip().lower()
+    if ref == RESTORE_SOURCE_REF:
         return RESTORE_REASON
+    if ref == TRACK_EDIT_SOURCE_REF:
+        return TRACK_EDIT_REASON
     return DEFAULT_REASON
 
 

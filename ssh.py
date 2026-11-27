@@ -20,6 +20,7 @@ and webhook_auth.py (webhook authentication).
 import os
 import shlex
 import logging
+import time
 import paramiko
 from typing import List, Dict, Tuple, Optional
 
@@ -290,7 +291,61 @@ class SSHManager:
             return exit_code, output, error
         except Exception as e:
             return 1, "", str(e)
-    
+
+    def run_command(self, command: str, timeout: float = 60.0,
+                    max_bytes: int = 8 * 1024 * 1024) -> Tuple[int, str, str]:
+        """
+        Run a command with a deadline, reading its output as it arrives.
+
+        `execute_command` waits for the exit status before reading anything, so
+        a command that writes more than the channel's window blocks forever, and
+        a link that goes quiet hangs the caller with it. This reads stdout and
+        stderr while the command runs and gives up at the deadline (exit 124,
+        the code `timeout(1)` uses). Output past `max_bytes` is dropped and the
+        command is stopped. Same session, one new channel: never a new login.
+        """
+        if not self.connected or self.client is None:
+            return 1, "", "Not connected"
+        transport = self.client.get_transport()
+        if transport is None or not transport.is_active():
+            return 1, "", "Not connected"
+        deadline = time.monotonic() + timeout
+        try:
+            channel = transport.open_session(timeout=min(timeout, 15.0))
+        except Exception as e:  # noqa: BLE001
+            return 1, "", str(e)
+        out, err = bytearray(), bytearray()
+        try:
+            channel.exec_command(command)
+            while True:
+                busy = False
+                if channel.recv_ready():
+                    out += channel.recv(65536)
+                    busy = True
+                if channel.recv_stderr_ready():
+                    err += channel.recv_stderr(65536)
+                    busy = True
+                if len(out) > max_bytes or len(err) > max_bytes:
+                    return 1, "", f"Output larger than {max_bytes} bytes; stopped"
+                if busy:
+                    continue
+                if channel.exit_status_ready():
+                    break
+                if time.monotonic() >= deadline:
+                    return 124, out.decode('utf-8', 'replace').strip(), \
+                        f"No answer within {timeout:g} s"
+                time.sleep(0.02)
+            code = channel.recv_exit_status()
+            return code, out.decode('utf-8', 'replace').strip(), \
+                err.decode('utf-8', 'replace').strip()
+        except Exception as e:  # noqa: BLE001
+            return 1, "", str(e)
+        finally:
+            try:
+                channel.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def write_file(self, remote_path: str, content: str,
                    mode: int = 0o600) -> Tuple[bool, str]:
         """

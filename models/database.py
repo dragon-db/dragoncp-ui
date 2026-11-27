@@ -252,6 +252,68 @@ class DatabaseManager:
         print(f"🧩 Built the title index: {made} titles, "
               f"{linked} transfers by identifier, {by_name} by folder name")
 
+    def _create_media_edit_tables(self, conn):
+        """Track edits from Explore (TASK-029): what was changed in which file, for Undo."""
+        # One press of Apply (or Undo): which title, what was asked, by whom.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_edit_job (
+                id TEXT PRIMARY KEY,
+                library TEXT NOT NULL,
+                folder TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                undo_of TEXT,
+                recipe TEXT,
+                actor TEXT,
+                dry_run INTEGER DEFAULT 0,
+                status TEXT NOT NULL,
+                total INTEGER DEFAULT 0,
+                done INTEGER DEFAULT 0,
+                failed INTEGER DEFAULT 0,
+                skipped INTEGER DEFAULT 0,
+                summary TEXT,
+                started_at DATETIME,
+                finished_at DATETIME,
+                undone_by TEXT
+            )
+        ''')
+        conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_media_edit_job_folder '
+            'ON media_edit_job(library, folder, started_at DESC)'
+        )
+        # One file's edit: its tracks before and after, and its size and time
+        # after, so Explore can tell the file is still what the edit left.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_edit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                library TEXT NOT NULL,
+                path TEXT NOT NULL,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL,
+                message TEXT,
+                before TEXT,
+                after TEXT,
+                size_before INTEGER,
+                mtime_before INTEGER,
+                size_after INTEGER,
+                mtime_after INTEGER,
+                origin_size INTEGER,
+                capture_id TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_media_edit_path ON media_edit(library, path, id DESC)'
+        )
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_edit_job_id ON media_edit(job_id)')
+        # Words the operator strips from track names, pre-ticked next time.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_name_word (
+                word TEXT PRIMARY KEY COLLATE NOCASE,
+                added_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
     def _create_title_tables(self, conn):
         """Renames from Explore (TASK-028): titles, where they came from, who ran what."""
         # Who started a rename, and whether it was put back. Rows from before
@@ -1270,6 +1332,7 @@ class DatabaseManager:
             self._create_sync_engine_tables(conn)
             self._create_jellyfin_tables(conn)
             self._create_seerr_tables(conn)
+            self._create_media_edit_tables(conn)
 
             self._migrate_discord_to_connector(conn)
             self._backfill_media_items(conn)

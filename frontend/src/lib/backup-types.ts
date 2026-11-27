@@ -15,7 +15,8 @@ export type BackupLibrary = "movies" | "shows" | "anime";
 
 export type CaptureKind = "slot" | "extras" | "unsorted";
 
-export type CaptureReason = "sync_replace" | "sync_delete" | "restore_swap" | "explore_prune";
+export type CaptureReason =
+  "sync_replace" | "sync_delete" | "restore_swap" | "explore_prune" | "track_edit";
 
 export interface CaptureFile {
   relative_path: string;
@@ -413,6 +414,7 @@ export const REASON_LABELS: Record<string, string> = {
   restore_swap: "Replaced by a restore",
   explore_prune: "Removed from Explore",
   explore_repair: "Set aside by a repair",
+  track_edit: "Kept before a track edit",
 };
 
 /** "Season 01", "Specials", or nothing for a movie. */

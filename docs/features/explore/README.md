@@ -5,7 +5,7 @@ difference into a plan you review before anything is written. It replaces the
 old Browse Media page, which walked the remote server and guessed at sync state
 from transfer timestamps.
 
-Last updated: 2026-10-21
+Last updated: 2026-11-15
 
 ## The idea in one paragraph
 
@@ -33,6 +33,7 @@ labels.
 | Endpoints, rate limiting, status codes | `routes/explore.py` |
 | The rsync command for a plan | `services/transfer_service.py` (`_start_explore_rsync`) |
 | Page, tree, table, inspector, review dialog | `frontend/src/components/explore/`, `frontend/src/components/pages/explore.tsx` |
+| What's inside one file, and how two copies are compared | `frontend/src/components/explore/file-details-dialog.tsx`, `frontend/src/lib/media-details.ts`; reads through [media tools](../media-tools/README.md) |
 | Thread-line geometry | `frontend/src/index.css` (`.explore-*`) |
 
 ## How the comparison works
@@ -315,6 +316,102 @@ library: 4,316 of 4,316 yield a quality, and exactly the 48 known files yield no
 title. There is no frontend test runner, so that check was a one-off script
 rather than a committed test — see the gap noted in
 [`../../getting-started/testing.md`](../../getting-started/testing.md).
+
+## What's inside one file
+
+Added 2026-11-14 (TASK-029). The file name says what the release claims; this
+says what the file holds. Every file row has an **ⓘ** at its end (quiet until
+the row is pointed at; always shown on a touch screen). It opens a window that
+reads the file on both servers with the [media tools](../media-tools/README.md)
+and shows the two copies side by side. Picking exactly one file also offers
+**What's inside** in the actions panel, and **i** opens the file under the
+keyboard cursor.
+
+The window is built to be read top-down in a few seconds:
+
+1. **A verdict**, from the point of view of taking the remote copy:
+   "Same on both servers" (green), "The remote copy is better" (green), "The
+   remote copy loses something" (amber), or "gains some things and loses
+   others" (amber). This is the question an **Upgrade** row raises.
+2. **The sentences behind it**, losses first: "The remote copy has no Japanese
+   audio.", "Sharper picture: the remote copy is 4K, yours is 1080p.",
+   "English audio drops from 5.1 to Stereo.", "The remote copy adds French
+   subtitles.", "Less picture data: the remote copy's video is 3.1 Mb/s,
+   yours is 6.4 Mb/s (52% lower)." A different video format, HDR flavour or
+   chapters is mentioned without a judgement.
+3. **Both copies, line by line**: picture (resolution, HDR, format, frame
+   rate), bitrate, length, size, audio (each track with its own bitrate),
+   subtitles, and extras (chapters, fonts). A language only one side has is
+   coloured and tagged: **only here** on the media server (you would lose it)
+   and **new** on the remote server. Subtitle lists longer than 8 collapse
+   behind "Show all".
+4. **The two paths**, in full.
+
+What counts as a difference: languages are compared by language, not by tag,
+so `eng`, `en` and `en-US` are the same and Spanish (Latin America) next to
+Spanish is not a loss. Lengths are only called different past a minute and 3 %,
+so padding and credits do not raise a warning. Resolution is named by width as
+well as height, so a cropped 1920×800 film is 1080p.
+
+### Bitrate
+
+How much data a copy spends on its picture is the best single sign of how good
+it looks, so it has its own line under Picture. Each side shows three figures
+in the same places, **Video**, **Audio** (every audio track together) and
+**Total**, over a bar split into video (purple), audio (blue) and the rest
+(grey: subtitles, fonts, the container). Both bars share one scale, so the
+copy with more data has the longer bar. Under the remote side's bar, one line
+says how it compares: "52% lower video bitrate than yours".
+
+- **Total** is the file size over its length, so it is always there.
+- **Video and audio** come from the statistics mkvmerge writes into a file it
+  builds. A file built by another tool may not carry them: in a sample of 30
+  files on the media server, 26 had a video figure. When only the picture's
+  figure is missing and every audio track's is known, the picture gets what is
+  left of the total, shown as ≈. When nothing is recorded, only the total
+  shows, with a note saying so.
+- **Judged only like for like.** The picture's bitrate is compared when both
+  copies state it, otherwise the totals. A change of a fifth or more counts as
+  better or worse only at the same resolution and video format (and, for
+  totals, the same number of audio tracks). Across formats or resolutions the
+  figures are given without a judgement: an HEVC picture needs less data than
+  an H.264 one for the same look.
+- **Audio** is compared per language, on the track with the most channels: a
+  quarter less data with the same channels is a thinner encode ("English audio
+  has less data: the remote copy is 384 kb/s, yours is 640 kb/s."). A change
+  of channels already has its own line, so it is not repeated.
+
+A file on one side only shows that side, with "Not on the media server yet.
+This is what a download would bring." or "Only on the media server".
+
+Each side is read once per file version (the key includes size and modified
+time) and kept for 30 minutes, so reopening asks nothing; a replaced file is
+read again. A read that fails says why in its own column with **Try again**;
+nothing retries by itself. On the remote server the read goes through the
+shared browse session, so its spacing rules apply; opening the window may open
+the session with the saved login, like Re-check.
+
+## Edit tracks
+
+Added 2026-11-15 (TASK-029). Tidies track names (release groups, sites and
+encoder credits out; `[GROUP] English` becomes `English`) and removes
+subtitle tracks, in the media server's files only. It works on the picked
+episodes, else the open season or movie: **Edit tracks of the season** (or
+**of N files**) in the actions panel, the **t** key, or **Edit tracks** in the
+What's inside window for one file.
+
+The window has the choices on the left (how to name video, audio and
+subtitle tracks, the file title, words to remove, subtitles to remove, find
+and replace) and the result on the right, recomputed as they change: each
+track's old name struck through beside the new one, removed subtitles in red,
+and per file **Names only** (edited in place, seconds) or **Rewrite** (a new
+file, the original kept in Backups). Any track can be renamed or kept by
+hand. Apply runs in the background, holds the title against syncs while it
+runs, and offers **Undo**. A file whose tracks were edited reads In sync, not
+Upgrade, and its row says *tracks edited*.
+
+How it decides and every safety rule:
+[Media tools → Edit tracks](../media-tools/README.md#edit-tracks).
 
 ## The dry run
 

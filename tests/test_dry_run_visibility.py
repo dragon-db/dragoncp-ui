@@ -75,7 +75,8 @@ class WhyAVersionExistsTests(unittest.TestCase):
         # A reason with no label falls back to "Displaced by a sync", which is
         # how repair captures were being described.
         labels = (REPO_ROOT / 'frontend' / 'src' / 'lib' / 'backup-types.ts').read_text()
-        produced = {DEFAULT_REASON, RESTORE_REASON, 'explore_prune', 'explore_repair'}
+        produced = {DEFAULT_REASON, RESTORE_REASON, 'explore_prune', 'explore_repair',
+                    'track_edit'}
         for reason in produced:
             self.assertIn(f'{reason}:', labels, f'{reason} has no label in the interface')
 

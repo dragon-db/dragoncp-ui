@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""
+Track edits from Explore (TASK-029): tidy track names, remove subtitle tracks.
+
+Pins:
+  * cleaning drops credits, sites, an at-sign credit and the ticked words
+    (with the brackets around them) and keeps what describes the track
+    (SDH, Forced, a commentary's speakers, a bitrate after an at sign);
+  * a rewrite names a track from its language, region and kind, and gives up
+    (falls back to cleaning) when the language is unknown;
+  * the release group comes from the file name's last bracket or scene
+    suffix, and is pre-ticked only when a track name contains it;
+  * the preview reads every file, says per track what changes, groups the
+    subtitles for removal and decides per file: names only -> mkvpropedit in
+    place; a removal, or a file a backup shares -> a rewrite;
+  * applying renames in place without changing the size, rewrites a file
+    with the removed tracks gone and the original kept in Backups, records
+    both, and Undo puts each back;
+  * test mode rehearses: the same report, no file touched, nothing recorded;
+  * a file that changed since the preview is refused; a title a sync is
+    copying into is refused, and the folder is held while a job runs;
+  * Explore compares an edited file at its size before the edit, so a
+    rewritten file is In sync, not Upgrade.
+
+The MKV files are made here by mkvmerge from made-up subtitles; no real
+media is involved. Those tests skip where MKVToolNix is not installed.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+from services.media_tools import track_names as tn  # noqa: E402
+from services.media_tools.track_edits import (  # noqa: E402
+    TrackEditError, TrackEditService, parse_overrides, parse_recipe,
+)
+
+HAVE_MKVTOOLNIX = bool(shutil.which('mkvmerge') and shutil.which('mkvpropedit'))
+SHOW = 'Example Show (2024)'
+
+
+# ------------------------------------------------------------------ names
+
+class CleanTests(unittest.TestCase):
+    def test_a_ticked_word_goes_with_its_brackets(self):
+        self.assertEqual(tn.clean('[GROUP] English', ['GROUP']), 'English')
+        self.assertEqual(tn.clean('Signs & Songs [GROUP]', ['GROUP']), 'Signs & Songs')
+        self.assertEqual(tn.clean('Full Subtitles [GROUP Modified]', ['GROUP']), 'Full Subtitles')
+        self.assertEqual(tn.clean('Full Subtitles [GROUP/OTHER]', ['GROUP']), 'Full Subtitles')
+
+    def test_a_bracket_keeps_what_describes_the_track(self):
+        self.assertEqual(tn.clean('English [SDH GROUP]', ['GROUP']), 'English [SDH]')
+        self.assertEqual(tn.clean('English [Forced]', ['GROUP']), 'English [Forced]')
+
+    def test_a_word_is_matched_whole(self):
+        self.assertEqual(tn.clean('GRPS', ['GRP']), 'GRPS')
+        self.assertEqual(tn.clean('grp subs', ['GRP']), 'subs')
+
+    def test_sites_and_at_sign_credits_go_without_ticking(self):
+        self.assertIsNone(tn.clean('uploader @ example.tv'))
+        self.assertEqual(tn.clean('English Dub @ example.tv'), 'English Dub')
+        self.assertIsNone(tn.clean('example.me'))
+        self.assertEqual(tn.clean('Signs & Songs@GROUP'), 'Signs & Songs')
+        self.assertEqual(tn.clean('example.com | English'), 'English')
+
+    def test_a_bitrate_after_an_at_sign_stays(self):
+        self.assertEqual(tn.clean('Japanese FLAC 2.0 @ 1418 Kbps'),
+                         'Japanese FLAC 2.0 @ 1418 Kbps')
+        self.assertEqual(tn.clean('AAC2.0@192Kbps'), 'AAC2.0@192Kbps')
+
+    def test_encoder_credits_go_and_a_commentary_stays(self):
+        self.assertIsNone(tn.clean('Encoded by somebody'))
+        self.assertIsNone(tn.clean('Presented By GROUP'))
+        self.assertIsNone(tn.clean('By somebody'))
+        self.assertEqual(tn.clean('Commentary by the director'), 'Commentary by the director')
+
+    def test_separators_and_empty_brackets_are_tidied(self):
+        self.assertEqual(tn.clean('GROUP - English [Full]', ['GROUP']), 'English [Full]')
+        self.assertEqual(tn.clean('GROUP - [AAC 2.0]', ['GROUP']), 'AAC 2.0')
+        self.assertIsNone(tn.clean('[GROUP]', ['GROUP']))
+        self.assertIsNone(tn.clean(None, ['GROUP']))
+
+    def test_find_and_replace(self):
+        self.assertEqual(tn.replace('English subs', [{'find': 'subs', 'replace': ''}]), 'English')
+        self.assertEqual(tn.replace('Eng', [{'find': '^eng$', 'replace': 'English',
+                                             'regex': True}]), 'English')
+        self.assertIsNotNone(tn.check_rules([{'find': '(', 'regex': True}]))
+        self.assertIsNone(tn.check_rules([{'find': '(', 'regex': False}]))
+
+
+class RewriteTests(unittest.TestCase):
+    def test_language_region_and_kind(self):
+        self.assertEqual(tn.rewrite({'type': 'subtitles', 'language': 'por',
+                                     'name': 'Brazilian | SDH'}), 'Portuguese (Brazil, SDH)')
+        self.assertEqual(tn.rewrite({'type': 'subtitles', 'language': 'spa',
+                                     'language_ietf': 'es-419', 'name': None}),
+                         'Spanish (Latin America)')
+        self.assertEqual(tn.rewrite({'type': 'subtitles', 'language': 'eng', 'forced': True,
+                                     'name': 'Forced'}), 'English (Forced)')
+        self.assertEqual(tn.rewrite({'type': 'subtitles', 'language': 'eng',
+                                     'name': '[GROUP] English (Signs/Songs Only) ASS'}),
+                         'English (Signs & Songs)')
+        # Forced by nature: one word says it.
+        self.assertEqual(tn.rewrite({'type': 'subtitles', 'language': 'eng', 'forced': True,
+                                     'name': 'Signs & Songs'}), 'English (Signs & Songs)')
+        self.assertEqual(tn.rewrite({'type': 'subtitles', 'language': 'chi',
+                                     'language_ietf': 'zh-Hant', 'name': None}),
+                         'Chinese (Traditional)')
+
+    def test_audio_channels_and_commentary(self):
+        track = {'type': 'audio', 'language': 'jpn', 'channels': 2, 'name': 'junk'}
+        self.assertEqual(tn.rewrite(track), 'Japanese')
+        self.assertEqual(tn.rewrite(track, channels=True), 'Japanese 2.0')
+        self.assertEqual(tn.rewrite({'type': 'audio', 'language': 'eng', 'channels': 2,
+                                     'name': 'Commentary with the cast'}),
+                         'English (Commentary)')
+
+    def test_unknown_language_gives_up(self):
+        self.assertIsNone(tn.rewrite({'type': 'subtitles', 'language': 'und', 'name': 'x'}))
+
+    def test_subtitle_kind(self):
+        self.assertEqual(tn.subtitle_kind({'type': 'subtitles', 'forced': True}), 'forced')
+        self.assertEqual(tn.subtitle_kind({'type': 'subtitles', 'name': 'English SDH'}), 'sdh')
+        self.assertEqual(tn.subtitle_kind({'type': 'subtitles', 'name': 'Signs & Songs'}),
+                         'signs')
+        self.assertEqual(tn.subtitle_kind({'type': 'subtitles', 'forced': True,
+                                           'name': 'Signs & Songs'}), 'signs')
+        self.assertEqual(tn.subtitle_kind({'type': 'subtitles', 'name': 'Dialogue'}), 'full')
+
+
+class SuggestionTests(unittest.TestCase):
+    def test_release_group_forms(self):
+        self.assertEqual(tn.release_group(f'{SHOW} - S01E01 - Pilot [WEBDL-1080p][GROUP-Tag].mkv'),
+                         ['GROUP-Tag', 'GROUP'])
+        self.assertEqual(tn.release_group('A.B.C.S01E01.1080p.x265-GROUP.mkv'), ['GROUP'])
+        self.assertEqual(tn.release_group('no group here.mkv'), [])
+
+    def test_only_words_a_track_name_holds_are_offered(self):
+        files = [{'name': f'{SHOW} - S01E0{n} - Pilot [WEBDL-1080p][GROUP-Tag].mkv',
+                  'tracks': [{'type': 'subtitles', 'name': '[GROUP] English'},
+                             {'type': 'subtitles', 'name': 'English SDH'},
+                             {'type': 'audio', 'name': 'Commentary by the director'},
+                             {'type': 'video', 'name': 'Encoded by OTHER'}]} for n in (1, 2)]
+        words = tn.suggest_words(files)
+        self.assertEqual([w['word'] for w in words], ['GROUP'])
+        self.assertTrue(words[0]['ticked'])
+        self.assertEqual(words[0]['files'], 2)
+
+    def test_a_bracketed_credit_is_ticked_even_when_it_is_another_group(self):
+        files = [{'name': f'{SHOW} - S01E01 - Pilot [WEBDL-1080p][GROUP-Tag].mkv',
+                  'tracks': [{'type': 'subtitles', 'name': 'Signs & Songs [OTHER]'},
+                             {'type': 'subtitles', 'name': 'Dialogue@THIRD'},
+                             {'type': 'audio', 'name': 'STREAMER - English'}]}]
+        words = {w['word']: (w['ticked'], w['source']) for w in tn.suggest_words(files)}
+        self.assertEqual(words, {'OTHER': (True, 'credit'), 'THIRD': (True, 'credit'),
+                                 'STREAMER': (False, 'track names')})
+
+    def test_saved_words_come_back_ticked(self):
+        files = [{'name': 'x.mkv', 'tracks': [{'type': 'audio', 'name': 'English | OTHER'}]}]
+        words = tn.suggest_words(files, saved=['OTHER'])
+        self.assertEqual(words[0], {'word': 'OTHER', 'files': 1, 'ticked': True,
+                                    'source': 'saved'})
+
+    def test_descriptions_are_never_offered(self):
+        files = [{'name': 'x.mkv', 'tracks': [
+            {'type': 'subtitles', 'name': n} for n in (
+                'Brazilian | SDH', 'Latin American', 'Español', 'English [CC]', '5.1 channels',
+                'Commentary by the director and cast', 'Signs & Songs')]}]
+        self.assertEqual(tn.suggest_words(files), [])
+
+
+class RecipeTests(unittest.TestCase):
+    def test_defaults_and_validation(self):
+        recipe = parse_recipe({'names': {'video': 'clear'}, 'words': ['A', 'a', ' ']})
+        self.assertEqual(recipe['names'], {'video': 'clear', 'audio': 'keep', 'subtitles': 'keep'})
+        self.assertEqual(recipe['words'], ['A'])
+        with self.assertRaises(TrackEditError):
+            parse_recipe({'names': {'video': 'rewrite'}})
+        with self.assertRaises(TrackEditError):
+            parse_recipe({'title': 'rewrite'})
+        with self.assertRaises(TrackEditError):
+            parse_recipe({'replace': [{'find': '(', 'regex': True}]})
+        with self.assertRaises(TrackEditError):
+            parse_recipe({'replace': [{'find': str(n)} for n in range(6)]})
+
+    def test_overrides(self):
+        self.assertEqual(parse_overrides({'a.mkv': {'1': {'name': '  ', 'remove': 1}}}),
+                         {'a.mkv': {'1': {'name': None, 'remove': True}}})
+        with self.assertRaises(TrackEditError):
+            parse_overrides({'a.mkv': {'1': {'name': 'x' * 300}}})
+
+
+# ------------------------------------------------------------------ files
+
+class FakeQueue:
+    def __init__(self):
+        self.held = {}
+        self.busy = set()
+        self.released = []
+
+    def check_duplicate_destination(self, path, _id=None):
+        hit = any(path == b or path.startswith(b + '/') or b.startswith(path + '/')
+                  for b in list(self.busy) + list(self.held.values()))
+        return hit, ('other' if hit else None)
+
+    def hold_folder(self, hold_id, path):
+        if self.check_duplicate_destination(path)[0]:
+            return False, 'other'
+        self.held[hold_id] = path
+        return True, None
+
+    def unregister_transfer(self, hold_id, path=None):
+        self.held.pop(hold_id, None)
+        self.released.append(hold_id)
+
+
+class FakeLayout:
+    def __init__(self, root):
+        self.root = root
+
+    def absolute(self, rel):
+        return os.path.join(self.root, rel)
+
+
+class FakeCaptures:
+    def __init__(self):
+        self.rows = {}
+
+    def get(self, capture_id):
+        return self.rows.get(capture_id)
+
+
+class FakeBackups:
+    """Keeps a file the way Backups does: a second name for the same data."""
+
+    def __init__(self, root):
+        self.root = root
+        self.layout = FakeLayout(root)
+        self.captures = FakeCaptures()
+        self.discarded = []
+
+    def capture_library_file(self, library, rel, full, reason):
+        capture_id = f'cap{len(self.captures.rows) + 1}__{reason}'
+        folder = os.path.join(self.root, capture_id)
+        os.makedirs(folder)
+        os.link(full, os.path.join(folder, os.path.basename(full)))
+        self.captures.rows[capture_id] = {'capture_path': capture_id, 'library': library}
+        return True, 'kept', capture_id
+
+    def discard_capture(self, capture_id, because=''):
+        shutil.rmtree(os.path.join(self.root, capture_id), ignore_errors=True)
+        self.captures.rows.pop(capture_id, None)
+        self.discarded.append(capture_id)
+        return True
+
+
+class FakeCoordinator:
+    def __init__(self, backup_root):
+        self.queue_manager = FakeQueue()
+        self.backups = FakeBackups(backup_root)
+
+
+def _srt(path, text):
+    Path(path).write_text(f'1\n00:00:01,000 --> 00:00:03,000\n{text}\n\n'
+                          f'2\n00:01:00,000 --> 00:01:02,000\n{text} again\n', encoding='utf-8')
+
+
+@unittest.skipUnless(HAVE_MKVTOOLNIX, 'MKVToolNix is not installed')
+class TrackEditFileTests(unittest.TestCase):
+    def setUp(self):
+        from models.database import DatabaseManager
+        from services.media_tools.service import MediaToolsService
+
+        self.tmp = tempfile.mkdtemp(prefix='dcp-track-edits-')
+        self.library = os.path.join(self.tmp, 'tv')
+        self.backup = os.path.join(self.tmp, 'backup')
+        os.makedirs(self.backup)
+        self.season = os.path.join(self.library, SHOW, 'Season 01')
+        os.makedirs(self.season)
+        subs = os.path.join(self.tmp, 'subs')
+        os.makedirs(subs)
+        for lang in ('en', 'fr', 'de'):
+            _srt(os.path.join(subs, f'{lang}.srt'), f'Line {lang}')
+        self.files = []
+        for n in (1, 2):
+            name = f'{SHOW} - S01E0{n} - Pilot [WEBDL-1080p][GROUP-Tag].mkv'
+            out = os.path.join(self.season, name)
+            subprocess.run([
+                'mkvmerge', '-q', '-o', out, '--title', f'Example.Show.S01E0{n}-GROUP',
+                '--language', '0:eng', '--track-name', '0:[GROUP] English',
+                os.path.join(subs, 'en.srt'),
+                '--language', '0:fre', '--track-name', '0:French',
+                os.path.join(subs, 'fr.srt'),
+                '--language', '0:ger', '--forced-display-flag', '0:1',
+                '--track-name', '0:Forced@GROUP', os.path.join(subs, 'de.srt'),
+            ], check=True)
+            self.files.append(f'{SHOW}/Season 01/{name}')
+        self.config = {'TVSHOW_DEST_PATH': self.library, 'BACKUP_PATH': self.backup}
+        self.db = DatabaseManager(os.path.join(self.tmp, 'test.db'))
+        self.coordinator = FakeCoordinator(os.path.join(self.backup, 'kept'))
+        os.makedirs(os.path.join(self.backup, 'kept'))
+        self.test_mode = False
+        self.service = TrackEditService(
+            self.config, self.db, MediaToolsService(self.config),
+            coordinator=self.coordinator, test_mode=lambda: self.test_mode)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ---------------------------------------------------------------- helpers
+
+    def recipe(self, **changes):
+        base = {'names': {'video': 'clear', 'audio': 'clean', 'subtitles': 'clean'},
+                'title': 'clear', 'words': ['GROUP']}
+        base.update(changes)
+        return parse_recipe(base)
+
+    def stamps(self, preview):
+        return {f['path']: {'size': f['size'], 'mtime': f['mtime']} for f in preview['files']}
+
+    def wait(self, job):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            job = self.service.job(job['id'])
+            if job['status'] != 'running':
+                return job
+            time.sleep(0.05)
+        self.fail('the job did not finish')
+
+    def tracks(self, rel):
+        out = subprocess.run(['mkvmerge', '-J', os.path.join(self.library, rel)],
+                             capture_output=True, text=True, check=True).stdout
+        data = json.loads(out)
+        return (data['container']['properties'].get('title'),
+                [(t['properties'].get('language'), t['properties'].get('track_name'))
+                 for t in data['tracks']])
+
+    def age(self, rel, seconds=10):
+        """Files made a moment ago share a second; set mtimes apart so a change shows."""
+        full = os.path.join(self.library, rel)
+        st = os.stat(full)
+        os.utime(full, (st.st_atime, st.st_mtime - seconds))
+
+    # ---------------------------------------------------------------- preview
+
+    def test_preview_says_what_changes_per_track(self):
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+        self.assertIsNone(preview['blocker'])
+        first = preview['files'][0]
+        self.assertEqual(first['action'], 'propedit')
+        names = [(t['old_name'], t['new_name'], t['changed']) for t in first['tracks']]
+        self.assertEqual(names, [('[GROUP] English', 'English', True),
+                                 ('French', 'French', False),
+                                 ('Forced@GROUP', 'Forced', True)])
+        self.assertTrue(first['title']['changed'])
+        self.assertIsNone(first['title']['new'])
+        self.assertEqual(preview['totals']['renames'], 4)
+        groups = {g['key']: g for g in preview['subtitle_groups']}
+        self.assertEqual(set(groups), {'English|full', 'French|full', 'German|forced'})
+        self.assertEqual(groups['French|full']['files'], 2)
+        self.assertEqual(preview['suggestions'][0]['word'], 'GROUP')
+        self.assertTrue(preview['suggestions'][0]['ticked'])
+        self.assertNotIn('root', preview)
+
+    def test_a_removal_or_a_shared_file_means_a_rewrite(self):
+        preview = self.service.preview('tvshows', self.files,
+                                       self.recipe(remove=['French|full']), {})
+        self.assertEqual({f['action'] for f in preview['files']}, {'remux'})
+        self.assertEqual(preview['totals']['removals'], 2)
+        self.assertGreater(preview['totals']['remux_bytes'], 0)
+
+        os.link(os.path.join(self.library, self.files[0]), os.path.join(self.tmp, 'shared.mkv'))
+        preview = self.service.preview('tvshows', self.files[:1], self.recipe(), {})
+        self.assertEqual((preview['files'][0]['action'], preview['files'][0]['why']),
+                         ('remux', 'linked'))
+
+    def test_overrides_win(self):
+        preview = self.service.preview('tvshows', self.files[:1], self.recipe(), {})
+        french = preview['files'][0]['tracks'][1]
+        overrides = parse_overrides({self.files[0]: {french['key']: {'name': 'French (Paris)'},
+                                     preview['files'][0]['tracks'][2]['key']: {'remove': True}}})
+        preview = self.service.preview('tvshows', self.files[:1], self.recipe(), overrides)
+        tracks = preview['files'][0]['tracks']
+        self.assertEqual(tracks[1]['new_name'], 'French (Paris)')
+        self.assertTrue(tracks[2]['remove'])
+        self.assertEqual(preview['files'][0]['action'], 'remux')
+
+    def test_not_mkv_and_outside_the_library_are_blocked(self):
+        Path(self.season, 'clip.mp4').write_bytes(b'not really')
+        preview = self.service.preview(
+            'tvshows', [f'{SHOW}/Season 01/clip.mp4', f'{SHOW}/../../etc'], self.recipe(), {})
+        self.assertIn('Only MKV', preview['files'][0]['blocked'])
+        self.assertIsNotNone(preview['files'][1]['blocked'])
+        with self.assertRaises(TrackEditError):
+            self.service.preview('tvshows', [self.files[0], 'Other Show/x.mkv'], self.recipe(), {})
+
+    # ---------------------------------------------------------------- apply
+
+    def test_rename_in_place_then_undo(self):
+        for rel in self.files:
+            self.age(rel)
+        sizes = [os.path.getsize(os.path.join(self.library, rel)) for rel in self.files]
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+        job = self.wait(self.service.apply('tvshows', self.files, self.recipe(), {},
+                                           self.stamps(preview)))
+        self.assertEqual((job['status'], job['done']), ('done', 2), job)
+        self.assertTrue(job['can_undo'])
+        title, tracks = self.tracks(self.files[0])
+        self.assertIsNone(title)
+        self.assertEqual(tracks, [('eng', 'English'), ('fre', 'French'), ('ger', 'Forced')])
+        self.assertEqual([os.path.getsize(os.path.join(self.library, rel)) for rel in self.files],
+                         sizes)
+        self.assertEqual(self.coordinator.queue_manager.held, {})
+        self.assertEqual(len(self.coordinator.queue_manager.released), 1)
+
+        # Explore: still what the edit left, at its size before.
+        entries = [(rel, os.path.getsize(os.path.join(self.library, rel)),
+                    int(os.path.getmtime(os.path.join(self.library, rel)))) for rel in self.files]
+        self.assertEqual(self.service.edited_sizes('tvshows', entries),
+                         dict(zip(self.files, sizes)))
+        self.assertEqual(self.service.saved_words(), ['GROUP'])
+
+        undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 2), undo)
+        title, tracks = self.tracks(self.files[0])
+        self.assertEqual(title, 'Example.Show.S01E01-GROUP')
+        self.assertEqual(tracks, [('eng', '[GROUP] English'), ('fre', 'French'),
+                                  ('ger', 'Forced@GROUP')])
+        self.assertFalse(self.service.job(job['id'])['can_undo'])
+        with self.assertRaises(TrackEditError):
+            self.service.undo(job['id'])
+
+    def test_remove_subtitles_keeps_the_original_and_undo_puts_it_back(self):
+        rel = self.files[0]
+        full = os.path.join(self.library, rel)
+        self.age(rel)
+        size = os.path.getsize(full)
+        recipe = self.recipe(remove=['French|full'])
+        preview = self.service.preview('tvshows', [rel], recipe, {})
+        job = self.wait(self.service.apply('tvshows', [rel], recipe, {}, self.stamps(preview)))
+        self.assertEqual(job['status'], 'done', job)
+        title, tracks = self.tracks(rel)
+        self.assertEqual(tracks, [('eng', 'English'), ('ger', 'Forced')])
+        self.assertIsNone(title)
+        self.assertEqual(os.stat(full).st_nlink, 1)
+        kept = os.path.join(self.backup, 'kept', 'cap1__tracks', os.path.basename(full))
+        self.assertEqual(os.path.getsize(kept), size)
+        self.assertEqual(os.listdir(os.path.join(self.backup, '.track-edits')), [])
+
+        st = os.stat(full)
+        self.assertEqual(self.service.edited_sizes('tvshows', [(rel, st.st_size, int(st.st_mtime))]),
+                         {rel: size})
+
+        undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual(undo['status'], 'done', undo)
+        self.assertEqual(os.path.getsize(full), size)
+        self.assertEqual(self.tracks(rel)[1][1], ('fre', 'French'))
+        self.assertEqual(self.coordinator.backups.discarded, ['cap1__tracks'])
+        self.assertEqual(os.stat(full).st_nlink, 1)
+        st = os.stat(full)
+        self.assertEqual(self.service.edited_sizes('tvshows', [(rel, st.st_size, int(st.st_mtime))]),
+                         {})
+
+    def test_test_mode_rehearses(self):
+        self.test_mode = True
+        before = [self.tracks(rel) for rel in self.files]
+        preview = self.service.preview('tvshows', self.files, self.recipe(remove=['French|full']), {})
+        self.assertTrue(preview['test_mode'])
+        job = self.wait(self.service.apply('tvshows', self.files, self.recipe(remove=['French|full']),
+                                           {}, self.stamps(preview)))
+        self.assertEqual(job['status'], 'done')
+        self.assertTrue(job['dry_run'])
+        self.assertIn('Test mode', job['summary'])
+        self.assertEqual({f['status'] for f in job['files']}, {'rehearsed'})
+        self.assertFalse(job['can_undo'])
+        self.assertEqual([self.tracks(rel) for rel in self.files], before)
+        self.assertEqual(self.coordinator.backups.captures.rows, {})
+        with self.db.get_connection() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM media_edit').fetchone()[0], 0)
+
+    def test_a_changed_file_is_refused(self):
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+        stamps = self.stamps(preview)
+        stamps[self.files[0]]['size'] += 1
+        with self.assertRaises(TrackEditError) as caught:
+            self.service.apply('tvshows', self.files, self.recipe(), {}, stamps)
+        self.assertEqual(caught.exception.status, 409)
+
+    def test_a_title_being_synced_is_refused(self):
+        self.coordinator.queue_manager.busy.add(os.path.join(os.path.realpath(self.library),
+                                                             SHOW, 'Season 01'))
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+        self.assertIn('sync', preview['blocker'])
+        with self.assertRaises(TrackEditError):
+            self.service.apply('tvshows', self.files, self.recipe(), {}, self.stamps(preview))
+
+    def test_nothing_to_change(self):
+        recipe = self.recipe(names={'video': 'keep', 'audio': 'keep', 'subtitles': 'keep'},
+                             title='keep')
+        preview = self.service.preview('tvshows', self.files, recipe, {})
+        self.assertEqual(preview['totals']['changed_files'], 0)
+        with self.assertRaises(TrackEditError):
+            self.service.apply('tvshows', self.files, recipe, {}, self.stamps(preview))
+
+
+# ------------------------------------------------------------------ Explore + queue
+
+class ExploreSeesEditsTests(unittest.TestCase):
+    def test_an_edited_file_is_in_sync_and_marked(self):
+        from services.explore import compare as cmp
+        from services.explore.identity import EpisodeKey
+        from services.explore.inventory import FileEntry
+
+        def entry(size, edited_from=None):
+            return FileEntry(
+                relative_path=f'{SHOW}/Season 01/{SHOW} - S01E01.mkv', series=SHOW,
+                season_folder='Season 01', season=1, name=f'{SHOW} - S01E01.mkv', size=size,
+                mtime=1, is_media=True, is_ancillary=False, keys=(EpisodeKey(1, 1),),
+                absolute_number=None, misplaced=False, edited_from=edited_from)
+
+        diff = cmp.compare_season('tvshows', SHOW, 1, [entry(1000)], [entry(900, 1000)],
+                                  'Season 01', 'Season 01')
+        self.assertEqual(diff.episodes[0].label, cmp.IN_SYNC)
+        self.assertTrue(diff.episodes[0].to_dict()['local_edited'])
+        self.assertEqual(diff.episodes[0].to_dict()['local_size'], 900)
+
+        diff = cmp.compare_season('tvshows', SHOW, 1, [entry(1000)], [entry(900)],
+                                  'Season 01', 'Season 01')
+        self.assertEqual(diff.episodes[0].label, cmp.UPGRADED)
+        self.assertFalse(diff.episodes[0].to_dict()['local_edited'])
+
+
+class HoldFolderTests(unittest.TestCase):
+    def test_a_hold_keeps_syncs_out_without_a_slot(self):
+        from services.queue_manager import QueueManager
+
+        class Model:
+            def get_all(self, statuses=None, include_logs=False):
+                return []
+
+        queue = QueueManager(Model())
+        held, _ = queue.hold_folder('trackedit_1', '/lib/Show')
+        self.assertTrue(held)
+        self.assertEqual(queue.running_transfers, {})
+        self.assertTrue(queue.check_duplicate_destination('/lib/Show/Season 01', 'sync')[0])
+        self.assertFalse(queue.hold_folder('trackedit_2', '/lib/Show/Season 02')[0])
+        queue.unregister_transfer('trackedit_1', '/lib/Show')
+        self.assertFalse(queue.check_duplicate_destination('/lib/Show/Season 01', 'sync')[0])
+
+
+if __name__ == '__main__':
+    unittest.main()

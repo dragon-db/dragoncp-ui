@@ -50,9 +50,12 @@ from routes.media_library import init_media_library_routes, media_library_bp
 from routes.jellyfin import init_jellyfin_routes, jellyfin_bp
 from routes.seerr import init_seerr_routes, seerr_bp
 from routes.prowlarr import init_prowlarr_routes, prowlarr_bp
+from routes.media_tools import init_media_tools_routes, init_track_edit_routes, media_tools_bp
 from services.jellyfin import JellyfinService
 from services.seerr import SeerrService
 from services.prowlarr import ProwlarrService
+from services.media_tools import MediaToolsService
+from services.media_tools.track_edits import TrackEditService
 from services.connectors import configure as configure_connectors
 from models.connector import ConnectorStore
 
@@ -357,6 +360,24 @@ remote_session = RemoteSession(config, settings=transfer_coordinator.settings_se
                                on_change=_session_changed)
 explore_service.set_session(remote_session)
 
+# Media tools (TASK-029 ground work): which of MKVToolNix, ffprobe and MediaInfo
+# each server has, and whether they read the library. Read only on both; the
+# remote server is read through the same browse session, never a new login of
+# its own.
+media_tools_service = MediaToolsService(config, remote_session)
+init_media_tools_routes(media_tools_service)
+
+# Track edits from Explore: tidy track names, remove subtitle tracks. The one
+# writing part of the media tools, on the media server only. A rewritten file's
+# original is kept in Backups; while a job runs the title's folder is held in
+# the transfer queue. Explore reads its record so an edited file is not an
+# "Upgrade".
+track_edit_service = TrackEditService(config, db_manager, media_tools_service,
+                                      coordinator=transfer_coordinator)
+track_edit_service.purge_work_dir()
+init_track_edit_routes(track_edit_service)
+explore_service.set_edit_ledger(track_edit_service.edited_sizes)
+
 # The transfer server on the remote host — the fast route past SSH's own speed
 # limit. The coordinator owns it so the Settings panel and the transfers share
 # ONE instance: it caches the health answer and holds the lock that keeps an
@@ -422,6 +443,7 @@ app.register_blueprint(sync_engine_bp, url_prefix='/api')
 app.register_blueprint(jellyfin_bp, url_prefix='/api')
 app.register_blueprint(seerr_bp, url_prefix='/api')
 app.register_blueprint(prowlarr_bp, url_prefix='/api')
+app.register_blueprint(media_tools_bp, url_prefix='/api')
 
 logger.info('Backend logging file: %s', LOG_FILE_PATH)
 

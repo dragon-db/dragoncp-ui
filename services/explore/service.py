@@ -16,6 +16,7 @@ running, shares it. This side is re-read on every view: it is a local walk and
 it is where syncs land, so a finished copy shows at once.
 """
 
+import logging
 import os
 import threading
 import time
@@ -38,6 +39,8 @@ from .executor import ExploreExecutor, build_execution_spec
 from .identity import season_number_from_folder
 from .inventory import LocalInventory, RemoteInventory
 from .store import ExploreStore
+
+log = logging.getLogger('dragoncp.explore')
 
 MEDIA_TYPES = ('movies', 'tvshows', 'anime')
 
@@ -114,6 +117,30 @@ class ExploreService:
         self.executor = ExploreExecutor(config, coordinator, self.store)
         self._remote: Dict[str, _RemoteRead] = {}
         self._walk_locks = {media_type: threading.Lock() for media_type in MEDIA_TYPES}
+        #: Track edits made here (media tools): which local files are still
+        #: exactly what an edit left, and their size before it. Unset in tests.
+        self._edited_sizes = None
+
+    def set_edit_ledger(self, edited_sizes) -> None:
+        """`edited_sizes(media_type, [(path, size, mtime)]) -> {path: size before}`."""
+        self._edited_sizes = edited_sizes
+
+    def _mark_edited(self, media_type: str, local) -> None:
+        """
+        A file whose tracks were edited here is compared at its size before the
+        edit, so a remux that removed subtitles reads In sync, not Upgrade.
+        """
+        if self._edited_sizes is None or not local.files:
+            return
+        try:
+            before = self._edited_sizes(
+                media_type, [(e.relative_path, e.size, e.mtime) for e in local.files if e.is_media])
+        except Exception:  # noqa: BLE001 - a missing ledger must not break Explore
+            log.exception('Could not read the track edit record')
+            return
+        for entry in local.files:
+            if entry.relative_path in before:
+                entry.edited_from = before[entry.relative_path]
 
     def set_ssh_manager(self, ssh_manager) -> None:
         """The browse session is recreated on connect; keep the pointer fresh."""
@@ -235,6 +262,7 @@ class ExploreService:
         remote_root, local_root = self._roots(media_type)
         read, walked = self._read_remote(media_type, remote_root, max_age)
         local = LocalInventory().read(media_type, local_root)
+        self._mark_edited(media_type, local)
         diff = cmp.compare_library(media_type, read.inventory, local)
         if walked:
             self.store.save_snapshot(

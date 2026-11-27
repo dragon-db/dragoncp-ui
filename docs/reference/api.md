@@ -2456,6 +2456,222 @@ Prowlarr answers with a magnet link instead, `{"success": true, "magnet": …}`.
 
 ---
 
+## Media tools
+
+Which media tools each machine has, and one file's basic information
+(`routes/media_tools.py`, `services/media_tools/`). Behaviour:
+[Media tools](../features/media-tools/README.md).
+
+Every endpoint needs a sign-in. Everything is read only, on both machines. A
+refusal answers `{"success": false, "error": "…", "message": "…"}` with `400`
+(bad input, or a tool that is not a reader), `403` (a path outside the library
+folder), `404` (unknown machine or library, or no such file), `409` (no folder
+set for the library, the tool is not installed, or the remote server cannot be
+reached: the message says which), `429` (another file is being read on that
+machine) or `502` (the remote server did not answer).
+
+### GET `/media-tools`
+The last check on each machine. Runs nothing.
+
+```json
+{
+  "success": true,
+  "local": {
+    "side": "local", "label": "Media server",
+    "state": "not_checked | ready | limited | not_ready | unavailable",
+    "summary": "MKVToolNix 98.0 reads your media here; not installed or not working: ffprobe, ffmpeg.",
+    "checked_at": "2026-11-14T15:00:05+00:00", "checking": false,
+    "tools": [{
+      "name": "mkvmerge", "family": "MKVToolNix", "role": "read | write | helper",
+      "purpose": "…", "required": true, "install": "sudo apt install mkvtoolnix",
+      "found": true, "path": "/usr/bin/mkvmerge", "version": "98.0",
+      "version_text": "mkvmerge v98.0 (…) 64-bit",
+      "state": "ok | missing | broken", "error": null, "note": null
+    }],
+    "helpers": [{"name": "nice", "…": "same shape as a tool"}],
+    "samples": [{
+      "library": "tvshows", "label": "TV Shows",
+      "file": "Example Show (2024)/Season 01/Example Show - S01E01 - Pilot.mkv",
+      "size": 1798560092, "problem": null,
+      "writable": true, "links": 1,
+      "reads": [{"tool": "mkvmerge", "tool_version": "98.0", "ok": true,
+                 "seconds": 0.114, "error": null, "info": {"…": "as in probe"}}]
+    }]
+  },
+  "remote": {"…": "same shape, plus", "session": {"connected": false, "configured": true}}
+}
+```
+
+`writable` and `links` are on media-server samples only. `links` above 1 means
+a backup shares the file's data through a hard link.
+
+### POST `/media-tools/check`
+`{"side": "local" | "remote", "auto": false}`. Finds the tools and reads one
+file per library with every reader found. Answers `{"success": true,
+"result": <one side, as above>}`.
+
+- `auto: true` is the page asking by itself. On the remote server it uses the
+  browse session only when that session is already open. Otherwise the answer
+  is `state: "not_checked"`, and nothing is attempted.
+- Without `auto`, the remote check opens the browse session under its usual
+  rules. When that is not possible, `state` is `unavailable` and `summary` is
+  the session's reason.
+- A remote check within 30 s of the last one returns the last result with
+  `"throttled": true` and `"next_check_at"`.
+
+### POST `/media-tools/probe`
+`{"side": "local" | "remote", "library": "movies | tvshows | anime", "path":
+"<relative to the library folder>", "tool": "mkvmerge | ffprobe | mediainfo"
+(optional), "raw": false}`. The reader is picked by extension unless named.
+With `raw: true` the tool's own JSON comes back too, as `raw`. When no check
+has run since DragonCP started, the first probe on a server only looks up the
+tools (one command), not the sample reads. Explore's **What's inside** window
+calls this once per server for each file it opens.
+
+```json
+{
+  "success": true, "side": "remote", "library": "tvshows",
+  "path": "Example Show/Season 01/Example Show - S01E01.mkv", "size": 2276033364,
+  "tool": "mkvmerge", "tool_version": "100.0", "ok": true, "seconds": 0.104,
+  "error": null,
+  "info": {
+    "container": "Matroska", "title": null, "duration_seconds": 2201.074,
+    "tracks": [{"index": 1, "type": "audio", "codec": "E-AC-3", "format": "DD+",
+                "language": "eng", "language_ietf": "en", "name": null,
+                "default": true, "forced": false, "hearing_impaired": null,
+                "visual_impaired": null, "commentary": null, "original": true,
+                "channels": 6, "width": null, "height": null, "frame_rate": null,
+                "hdr": null, "bitrate": 640000}],
+    "counts": {"video": 1, "audio": 1, "subtitles": 4},
+    "attachments": 0, "fonts": 0, "chapters": 5, "errors": [], "warnings": []
+  }
+}
+```
+
+`type` is `video | audio | subtitles | other`. A value the tool does not report
+is `null`. MediaInfo, for one, does not count attachments or fonts and has no
+hearing-impaired flag. `format` is the name a person knows (`HEVC`, `H.264`,
+`DD+`, `TrueHD Atmos`, `SRT`, `ASS`, `PGS`); `codec` is the tool's own.
+`hdr` (video only) is `HDR10`, `HDR10+`, `HLG`, `Dolby Vision` or `null`;
+mkvmerge reads only the colour information, so a Dolby Vision file with an
+HDR10 base says `HDR10` there. `bitrate` is bits a second; `language_ietf`
+comes from mkvmerge only (`es-419`, `pt-BR`). `ok: false` with
+`error` means the tool ran but its answer could not be used. The status is
+still `200`.
+
+### Track edits
+
+Tidy track names and remove subtitle tracks in the media server's library
+(Explore → Edit tracks). The only media tools endpoints that write. How each
+choice works: [Media tools → Edit tracks](../features/media-tools/README.md#edit-tracks).
+Errors: `{"success": false, "error", "message"}` with `400` (a bad request),
+`404` (unknown library or job), `409` (a sync is copying into the title,
+another edit is running, a file changed since the preview, nothing to undo).
+
+#### POST `/media-tools/edits/preview`
+
+What an edit would do. Reads every file (`mkvmerge -J`), writes nothing.
+
+```json
+{
+  "library": "tvshows",
+  "paths": ["Example Show (2024)/Season 01/Example Show (2024) - S01E01 - Pilot.mkv"],
+  "recipe": {
+    "names": {"video": "clear", "audio": "clean", "subtitles": "rewrite"},
+    "title": "clear",
+    "channels": false,
+    "words": ["GROUP"],
+    "replace": [{"find": "subs", "replace": "", "regex": false}],
+    "remove": ["French|full", "English|sdh"]
+  },
+  "overrides": {"Example Show (2024)/Season 01/…S01E01 - Pilot.mkv": {"<track uid>": {"name": "English", "remove": false}}}
+}
+```
+
+- `paths`: relative to the library folder, up to 300, all in one series or
+  film folder.
+- `names`: per track type `keep`, `clean`, `rewrite` (audio and subtitles
+  only) or `clear`. `title`: `keep` or `clear`. `replace`: up to 5 rules.
+- `remove`: subtitle groups, `<Language>|<kind>` with kind `full`, `forced`,
+  `signs`, `sdh` or `commentary`, as `subtitle_groups` lists them.
+- `overrides`: per file, per track key (its UID): a name (`null` clears it)
+  and/or `remove`.
+
+Answer (`200`):
+
+```json
+{
+  "success": true,
+  "library": "tvshows", "library_label": "TV Shows", "folder": "Example Show (2024)",
+  "files": [{
+    "path": "…", "name": "…", "size": 1200000000, "mtime": 1763190000, "links": 1,
+    "blocked": null, "action": "propedit", "why": null,
+    "title": {"old": "Example.Show.S01E01-GROUP", "new": null, "changed": true},
+    "tracks": [{"key": "4516974618681031320", "id": 2, "uid": 4516974618681031320,
+                "type": "subtitles", "format": "SRT", "language": "eng", "language_ietf": "en",
+                "language_name": "English", "channels": null, "default": true, "forced": false,
+                "hearing_impaired": false, "old_name": "[GROUP] English", "new_name": "English",
+                "changed": true, "remove": false, "group": "English|full", "overridden": false}],
+    "renames": 1, "removals": 0, "duration_seconds": 1420.5
+  }],
+  "subtitle_groups": [{"key": "French|full", "language": "French", "kind": "full",
+                       "kind_label": "Full", "files": 24, "tracks": 24, "default_tracks": 0,
+                       "checked": true}],
+  "suggestions": [{"word": "GROUP", "files": 24, "ticked": true, "source": "release group"}],
+  "totals": {"files": 24, "blocked": 0, "changed_files": 24, "renames": 72, "title_changes": 24,
+             "removals": 24, "propedit_files": 0, "remux_files": 24,
+             "remux_bytes": 26100000000, "remux_seconds": 174},
+  "free_bytes": 812000000000,
+  "blocker": null,
+  "test_mode": false,
+  "tools": {"mkvmerge": "98.0", "mkvpropedit": "98.0"}
+}
+```
+
+`action` is `none`, `propedit` (in place) or `remux` (a new file; `why`
+`remove` or `linked`). `blocked` says why a file cannot be edited. `blocker`
+says why Apply cannot run at all. `source` is `release group`, `credit`
+(in brackets or after `@`), `saved`, `track names` or `yours`.
+
+#### POST `/media-tools/edits`
+
+The preview's body plus `stamps`, each file's `{"size", "mtime"}` from the
+preview. Answers `202` with the job at once; the files are edited in the
+background. Ticked words are saved; offered ones left unticked are forgotten.
+
+#### GET `/media-tools/edits/<job_id>`
+
+```json
+{
+  "success": true,
+  "job": {
+    "id": "a1b2c3d4e5f6", "library": "tvshows", "folder": "Example Show (2024)",
+    "kind": "apply", "undo_of": null, "dry_run": false, "status": "running",
+    "started_at": "2026-11-15T10:07:58+00:00", "finished_at": null, "actor": "admin",
+    "total": 24, "done": 5, "failed": 0, "skipped": 0,
+    "current": {"path": "…S01E06….mkv", "progress": 42},
+    "summary": null, "undone_by": null, "can_undo": false,
+    "files": [{"path": "…", "name": "…", "action": "remux", "status": "done",
+               "message": "Rename 3 tracks, remove 1 subtitle track (rewritten; the original is kept in Backups)."}]
+  }
+}
+```
+
+`status`: `running`, `done`, `partial` (some failed or skipped) or `failed`.
+A file's `status`: `waiting`, `running`, `done`, `failed`, `skipped` (changed
+since the preview or the edit) or `rehearsed` (test mode).
+
+#### POST `/media-tools/edits/<job_id>/undo`
+
+Starts a job (`kind: "undo"`, `202`) that puts back what `job_id` changed:
+old names with `mkvpropedit`, a rewritten file from its copy in Backups.
+
+#### GET `/media-tools/edits?library=<id>&folder=<title folder>`
+
+The title's last 5 jobs, newest first, each shaped as above.
+
+---
+
 ## 8) Backup Endpoints
 
 Backups are organised by **slot** — one movie, or one episode — with a version

@@ -95,6 +95,8 @@ tags:
     description: What Jellyfin is playing, and DragonCP's own record of every play
   - name: Seerr
     description: Seerr's admin side - requests, where approved ones have got to, and issues
+  - name: Media Tools
+    description: Which of MKVToolNix, ffprobe and MediaInfo each machine has, and one file's basic information. Read only
 
 security:
   - bearerAuth: []
@@ -259,6 +261,212 @@ components:
         maximum: 200
 
   schemas:
+    MediaTool:
+      type: object
+      properties:
+        name: { type: string }
+        family: { type: string }
+        role: { type: string, enum: [read, write, helper] }
+        purpose: { type: string }
+        required: { type: boolean }
+        install: { type: string }
+        found: { type: boolean }
+        path: { type: string, nullable: true }
+        version: { type: string, nullable: true }
+        version_text: { type: string, nullable: true }
+        state: { type: string, enum: [ok, missing, broken] }
+        error: { type: string, nullable: true }
+        note: { type: string, nullable: true }
+    TrackEditRequest:
+      type: object
+      required: [library, paths, recipe]
+      properties:
+        library: { type: string, enum: [movies, tvshows, anime] }
+        paths:
+          type: array
+          maxItems: 300
+          items: { type: string, description: Relative to the library folder; all in one title folder }
+        recipe:
+          type: object
+          properties:
+            names:
+              type: object
+              properties:
+                video: { type: string, enum: [keep, clean, clear] }
+                audio: { type: string, enum: [keep, clean, rewrite, clear] }
+                subtitles: { type: string, enum: [keep, clean, rewrite, clear] }
+            title: { type: string, enum: [keep, clear] }
+            channels: { type: boolean, description: Rewritten audio names say the channels }
+            words: { type: array, items: { type: string } }
+            replace:
+              type: array
+              maxItems: 5
+              items:
+                type: object
+                properties:
+                  find: { type: string }
+                  replace: { type: string }
+                  regex: { type: boolean }
+            remove: { type: array, items: { type: string, description: 'Subtitle group: Language|kind' } }
+        overrides:
+          type: object
+          description: Per file path, per track key (UID)
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                name: { type: string, nullable: true }
+                remove: { type: boolean }
+    TrackEditPreview:
+      type: object
+      properties:
+        success: { type: boolean }
+        library: { type: string }
+        library_label: { type: string }
+        folder: { type: string }
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              path: { type: string }
+              name: { type: string }
+              size: { type: integer, nullable: true }
+              mtime: { type: integer, nullable: true }
+              links: { type: integer, nullable: true }
+              blocked: { type: string, nullable: true }
+              action: { type: string, enum: [none, propedit, remux] }
+              why: { type: string, nullable: true, enum: [remove, linked, null] }
+              title: { type: object }
+              tracks: { type: array, items: { type: object } }
+              renames: { type: integer }
+              removals: { type: integer }
+        subtitle_groups: { type: array, items: { type: object } }
+        suggestions: { type: array, items: { type: object } }
+        totals: { type: object }
+        free_bytes: { type: integer, nullable: true }
+        blocker: { type: string, nullable: true }
+        test_mode: { type: boolean }
+        tools: { type: object }
+    TrackEditJob:
+      type: object
+      properties:
+        id: { type: string }
+        library: { type: string }
+        folder: { type: string }
+        kind: { type: string, enum: [apply, undo] }
+        undo_of: { type: string, nullable: true }
+        dry_run: { type: boolean }
+        status: { type: string, enum: [running, done, partial, failed] }
+        started_at: { type: string }
+        finished_at: { type: string, nullable: true }
+        actor: { type: string, nullable: true }
+        total: { type: integer }
+        done: { type: integer }
+        failed: { type: integer }
+        skipped: { type: integer }
+        current:
+          type: object
+          nullable: true
+          properties:
+            path: { type: string }
+            progress: { type: integer }
+        summary: { type: string, nullable: true }
+        undone_by: { type: string, nullable: true }
+        can_undo: { type: boolean }
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              path: { type: string }
+              name: { type: string }
+              action: { type: string }
+              status: { type: string, enum: [waiting, running, done, failed, skipped, rehearsed] }
+              message: { type: string, nullable: true }
+    MediaRead:
+      type: object
+      properties:
+        tool: { type: string }
+        tool_version: { type: string, nullable: true }
+        ok: { type: boolean }
+        seconds: { type: number, nullable: true }
+        error: { type: string, nullable: true }
+        info:
+          type: object
+          nullable: true
+          properties:
+            container: { type: string, nullable: true }
+            title: { type: string, nullable: true }
+            duration_seconds: { type: number, nullable: true }
+            tracks:
+              type: array
+              items:
+                type: object
+                properties:
+                  index: { type: integer, nullable: true }
+                  type: { type: string, enum: [video, audio, subtitles, other] }
+                  codec: { type: string, nullable: true, description: the tool's own name for the format }
+                  format: { type: string, nullable: true, description: 'the name a person knows, e.g. HEVC, DD+, SRT' }
+                  language: { type: string, nullable: true }
+                  language_ietf: { type: string, nullable: true, description: mkvmerge only }
+                  name: { type: string, nullable: true }
+                  default: { type: boolean, nullable: true }
+                  forced: { type: boolean, nullable: true }
+                  hearing_impaired: { type: boolean, nullable: true }
+                  visual_impaired: { type: boolean, nullable: true }
+                  commentary: { type: boolean, nullable: true }
+                  original: { type: boolean, nullable: true }
+                  channels: { type: integer, nullable: true }
+                  width: { type: integer, nullable: true }
+                  height: { type: integer, nullable: true }
+                  frame_rate: { type: number, nullable: true }
+                  hdr: { type: string, nullable: true, enum: [HDR10, HDR10+, HLG, Dolby Vision, null] }
+                  bitrate: { type: integer, nullable: true, description: bits a second }
+            counts:
+              type: object
+              properties:
+                video: { type: integer }
+                audio: { type: integer }
+                subtitles: { type: integer }
+            attachments: { type: integer, nullable: true, description: null when the tool does not count them (MediaInfo) }
+            fonts: { type: integer, nullable: true, description: fonts among the attachments; null for MediaInfo }
+            chapters: { type: integer, nullable: true }
+            errors: { type: array, items: { type: string } }
+            warnings: { type: array, items: { type: string } }
+    MediaToolsSide:
+      type: object
+      properties:
+        side: { type: string, enum: [local, remote] }
+        label: { type: string }
+        state: { type: string, enum: [not_checked, ready, limited, not_ready, unavailable] }
+        summary: { type: string }
+        checked_at: { type: string, format: date-time, nullable: true }
+        checking: { type: boolean }
+        tools: { type: array, items: { $ref: '#/components/schemas/MediaTool' } }
+        helpers: { type: array, items: { $ref: '#/components/schemas/MediaTool' } }
+        samples:
+          type: array
+          items:
+            type: object
+            properties:
+              library: { type: string }
+              label: { type: string }
+              file: { type: string, nullable: true }
+              size: { type: integer, nullable: true }
+              problem: { type: string, nullable: true }
+              writable: { type: boolean, description: Media server only }
+              links: { type: integer, description: Media server only; above 1 a backup shares the data }
+              reads: { type: array, items: { $ref: '#/components/schemas/MediaRead' } }
+        session:
+          type: object
+          description: Remote server only
+          properties:
+            connected: { type: boolean }
+            configured: { type: boolean }
+        throttled: { type: boolean }
+        next_check_at: { type: string, format: date-time, nullable: true }
     SuccessResponse:
       type: object
       properties:
@@ -5852,3 +6060,212 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LibraryError'
+  /media-tools:
+    get:
+      tags: [Media Tools]
+      summary: The last check on the media server and the remote server. Runs nothing
+      responses:
+        '200':
+          description: One object per machine
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  local: { $ref: '#/components/schemas/MediaToolsSide' }
+                  remote: { $ref: '#/components/schemas/MediaToolsSide' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-tools/check:
+    post:
+      tags: [Media Tools]
+      summary: Find the tools on one machine and read one file per library with each reader
+      description: >-
+        `auto` is the page asking by itself; on the remote server it then uses the
+        browse session only if it is already open. A remote check within 30 s of the
+        last returns the last result with `throttled: true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [side]
+              properties:
+                side: { type: string, enum: [local, remote] }
+                auto: { type: boolean, default: false }
+      responses:
+        '200':
+          description: The machine's new state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  result: { $ref: '#/components/schemas/MediaToolsSide' }
+        '400': { description: Not a JSON object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: Unknown machine }
+  /media-tools/probe:
+    post:
+      tags: [Media Tools]
+      summary: One file's container, length and tracks, on either machine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [side, library, path]
+              properties:
+                side: { type: string, enum: [local, remote] }
+                library: { type: string, enum: [movies, tvshows, anime] }
+                path: { type: string, description: Relative to the library folder on that machine }
+                tool: { type: string, enum: [mkvmerge, ffprobe, mediainfo] }
+                raw: { type: boolean, default: false }
+      responses:
+        '200':
+          description: The reading. `ok` false with `error` when the tool's answer was unusable
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/MediaRead'
+                  - type: object
+                    properties:
+                      success: { type: boolean }
+                      side: { type: string }
+                      library: { type: string }
+                      path: { type: string }
+                      size: { type: integer, nullable: true }
+                      raw: { type: object, description: The tool's own JSON, with raw true }
+        '400': { description: Bad input, or a tool that is not a reader }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403': { description: The path leaves the library folder }
+        '404': { description: Unknown machine or library, or no such file (or a link) }
+        '409': { description: No folder set, tool not installed, or the remote server cannot be reached }
+        '429': { description: Another file is being read on that machine }
+        '502': { description: The remote server did not answer }
+  /media-tools/edits/preview:
+    post:
+      tags: [Media Tools]
+      summary: What a track edit would do to each file (reads only)
+      description: >-
+        Explore's Edit tracks. Reads every file with mkvmerge -J and says per
+        track what the recipe changes, and per file whether it is edited in
+        place or rewritten. See docs/features/media-tools/README.md#edit-tracks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrackEditRequest'
+      responses:
+        '200':
+          description: The preview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackEditPreview'
+        '400': { description: Bad recipe, paths in more than one title, or too many files }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: Unknown library }
+        '409': { description: No local folder, or MKVToolNix not installed }
+  /media-tools/edits:
+    post:
+      tags: [Media Tools]
+      summary: Start a track edit job on the media server
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TrackEditRequest'
+                - type: object
+                  required: [stamps]
+                  properties:
+                    stamps:
+                      type: object
+                      description: Each file's size and mtime from the preview
+                      additionalProperties:
+                        type: object
+                        properties:
+                          size: { type: integer }
+                          mtime: { type: integer }
+      responses:
+        '202':
+          description: The job, started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  job: { $ref: '#/components/schemas/TrackEditJob' }
+        '400': { description: Bad request, or nothing would change }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409': { description: A sync is copying into the title, another edit is running, not enough space, or a file changed since the preview }
+    get:
+      tags: [Media Tools]
+      summary: The last five track edits of one title
+      parameters:
+        - { name: library, in: query, required: true, schema: { type: string, enum: [movies, tvshows, anime] } }
+        - { name: folder, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  jobs: { type: array, items: { $ref: '#/components/schemas/TrackEditJob' } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-tools/edits/{job_id}:
+    get:
+      tags: [Media Tools]
+      summary: One track edit job's progress, file by file
+      parameters:
+        - { name: job_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The job
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  job: { $ref: '#/components/schemas/TrackEditJob' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: No such job }
+  /media-tools/edits/{job_id}/undo:
+    post:
+      tags: [Media Tools]
+      summary: Put back what a track edit changed
+      parameters:
+        - { name: job_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '202':
+          description: The undo job, started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  job: { $ref: '#/components/schemas/TrackEditJob' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: No such job }
+        '409': { description: Still running, already undone, a rehearsal, or nothing to undo }

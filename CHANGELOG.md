@@ -11,6 +11,29 @@ Newest first.
 
 ---
 
+## 2.3.6
+
+Media tools: see what is inside a video file, and tidy its tracks.
+
+- **New: Settings → Tools.** Finds MKVToolNix, MediaInfo and ffprobe on the
+  media server and the remote server (including ones installed outside the
+  usual path), and checks they can read a file from each library. On the
+  remote server it only reads; nothing there is changed.
+- **New in Explore: What's inside.** The ⓘ at the end of a file row (or `i`)
+  compares the copy here with the remote copy: a verdict first (same,
+  better, loses something, mixed), then picture, length, size, audio,
+  subtitles and extras side by side, with languages only one side has
+  marked.
+- **Bitrate:** video, audio and total for both copies, with bars on one
+  scale and "52% lower video bitrate than yours" on the remote side.
+- **New in Explore: Edit tracks** for one file, several episodes or a season.
+  Tidy track names (drop release group names Jellyfin would show), remove
+  subtitle tracks you don't want, preview every change first, then Undo.
+  The original of a rewritten file is kept in Backups. Syncs to that folder
+  wait while an edit runs. In test mode it only rehearses.
+- An edited file shows as **In sync** with a "tracks edited" note instead of
+  being offered for replacing.
+
 ## 2.3.5
 
 Prowlarr search, built for a phone.

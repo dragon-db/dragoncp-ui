@@ -96,6 +96,14 @@ for one series folder), `title_link` (which TMDB show a series folder is) and
 them up empty; the first title check fills `title_check`. See
 `../features/renames/README.md`.
 
+### Media Edit Tables
+
+Added 2026-11-15 by `DatabaseManager._create_media_edit_tables` (TASK-029),
+all with `CREATE TABLE IF NOT EXISTS`: `media_edit_job` (one Apply or Undo of
+Edit tracks), `media_edit` (one edited file) and `media_name_word` (words to
+strip from track names). See `../features/media-tools/README.md#edit-tracks`
+and [the tables in full](#media-edit-tables-in-full).
+
 ### Jellyfin Table
 
 Added in 2.3.4 by `DatabaseManager._create_jellyfin_tables`, with
@@ -1991,6 +1999,107 @@ CREATE TABLE seerr_title (
 - `fetched_at` - UTC ISO; older than three days is asked again
 
 **Model:** `TitleCache` in `services/seerr/titles.py`
+
+---
+
+## Media edit tables in full
+
+### Table: `media_edit_job`
+
+**Purpose:** One press of Apply or Undo in Explore's Edit tracks: which
+title, what was asked, by whom, and how it went. Undo is offered from here
+after a reload.
+
+```sql
+CREATE TABLE media_edit_job (
+    id TEXT PRIMARY KEY,
+    library TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    undo_of TEXT,
+    recipe TEXT,
+    actor TEXT,
+    dry_run INTEGER DEFAULT 0,
+    status TEXT NOT NULL,
+    total INTEGER DEFAULT 0,
+    done INTEGER DEFAULT 0,
+    failed INTEGER DEFAULT 0,
+    skipped INTEGER DEFAULT 0,
+    summary TEXT,
+    started_at DATETIME,
+    finished_at DATETIME,
+    undone_by TEXT
+)
+```
+
+**Columns:**
+- `id` - 12 hex characters
+- `library` - `movies`, `tvshows` or `anime`; `folder` - the series or movie folder
+- `kind` - `apply` or `undo`; `undo_of` - the job an undo puts back
+- `recipe` - the choices as JSON (apply only)
+- `actor` - who pressed it, as the activity log names them
+- `dry_run` - 1 for a test-mode rehearsal (nothing was written)
+- `status` - `running`, `done`, `partial` or `failed`; `done`, `failed`, `skipped` - file counts
+- `undone_by` - the undo job, once one has run
+
+**Index:** `idx_media_edit_job_folder (library, folder, started_at DESC)`
+
+### Table: `media_edit`
+
+**Purpose:** One file an edit changed (or an undo put back). Holds the names
+before and after for Undo, and the size and time the edit left, so Explore can
+tell the file is still exactly that and compare it at its size before.
+
+```sql
+CREATE TABLE media_edit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    library TEXT NOT NULL,
+    path TEXT NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL,
+    message TEXT,
+    before TEXT,
+    after TEXT,
+    size_before INTEGER,
+    mtime_before INTEGER,
+    size_after INTEGER,
+    mtime_after INTEGER,
+    origin_size INTEGER,
+    capture_id TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)
+```
+
+**Columns:**
+- `path` - relative to the library folder
+- `action` - `propedit` (names in place), `remux` (rewritten), `revert` /
+  `restore` (an undo of each)
+- `status` - `done`, or `undone` once an undo put it back
+- `before`, `after` - JSON: the file title and each track's key, UID, id,
+  type, language and name; `after` also lists the removed tracks
+- `size_after`, `mtime_after` - what the edit left; the row only counts while
+  the file still has both
+- `origin_size` - the size before the first of a run of edits: what Explore
+  compares with the remote copy
+- `capture_id` - the Backups copy of the original (rewrites only)
+
+**Indexes:** `idx_media_edit_path (library, path, id DESC)`,
+`idx_media_edit_job_id (job_id)`
+
+### Table: `media_name_word`
+
+**Purpose:** Words the operator strips from track names (release groups,
+credits). Pre-ticked the next time Edit tracks finds them.
+
+```sql
+CREATE TABLE media_name_word (
+    word TEXT PRIMARY KEY COLLATE NOCASE,
+    added_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)
+```
+
+**Model:** `TrackEditService` in `services/media_tools/track_edits.py`
 
 ---
 

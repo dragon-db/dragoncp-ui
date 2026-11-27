@@ -258,6 +258,24 @@ class QueueManager:
                 print(f"   Destination reserved to prevent duplicates")
                 return (False, 'queued')
     
+    def hold_folder(self, hold_id: str, dest_path: str) -> Tuple[bool, Optional[str]]:
+        """
+        Keep syncs out of a folder while something other than a transfer writes
+        in it (a track edit rewriting files), without taking a transfer slot.
+
+        A sync for the same folder, a season inside it or the series around it
+        is queued behind the hold like behind any transfer, and starts by itself
+        when `unregister_transfer(hold_id, dest_path)` releases it. Returns
+        (held, the id already writing there). Held in memory only: a restart
+        ends the edit too, and the rebuild at start-up drops the hold with it.
+        """
+        with self.lock:
+            is_duplicate, existing = self._check_duplicate_destination_internal(dest_path, hold_id)
+            if is_duplicate:
+                return False, existing
+            self.active_destinations[self._normalize_path(dest_path)] = hold_id
+            return True, None
+
     def unregister_transfer(self, transfer_id: str, dest_path: str = None):
         """
         Unregister a completed/failed/cancelled transfer and promote next queued transfer

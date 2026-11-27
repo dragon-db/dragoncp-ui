@@ -97,6 +97,8 @@ class EpisodeDiff:
             'local_size': self.local.size if self.local else None,
             'local_mtime': self.local.mtime if self.local else None,
             'local_path': self.local.relative_path if self.local else None,
+            # Its tracks were edited here (names tidied, subtitles removed).
+            'local_edited': bool(self.local and self.local.edited_from is not None),
             # Whatever the label: an upgrade or a local-only file can be
             # stranded in a nested folder too.
             'local_nested': bool(self.local and self.local.misplaced),
@@ -357,7 +359,9 @@ def _pick_match(remote: FileEntry, candidates: List[FileEntry]) -> Tuple[FileEnt
     """
     ordered = sorted(candidates, key=lambda c: c.misplaced)
     for candidate in ordered:
-        if candidate.size == remote.size:
+        # A file whose tracks DragonCP edited here is compared at its size
+        # before the edit: it is still the remote server's copy.
+        if candidate.match_size == remote.size:
             return candidate, True
     return max(ordered, key=lambda c: (not c.misplaced, c.mtime)), False
 
@@ -468,11 +472,11 @@ def compare_season(media_type: str, series: str, season: Optional[int],
         if name not in local_plain:
             continue
         local_file = local_plain[name]
-        if local_file.size == remote_file.size and local_file.misplaced:
+        if local_file.match_size == remote_file.size and local_file.misplaced:
             diff.episodes.append(EpisodeDiff(
                 label=NESTED, remote=remote_file, local=local_file))
             diff.counts.nested += 1
-        elif local_file.size == remote_file.size:
+        elif local_file.match_size == remote_file.size:
             diff.episodes.append(EpisodeDiff(
                 label=IN_SYNC, remote=remote_file, local=local_file))
             diff.counts.in_sync += 1

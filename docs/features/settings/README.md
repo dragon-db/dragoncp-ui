@@ -1,7 +1,7 @@
 # Settings Screen
 
 Last updated: 2026-10-21
-Primary files: `frontend/src/components/pages/settings.tsx`, `frontend/src/components/settings/` (`remote-server-tab.tsx`, `syncing-tab.tsx`, `account-tab.tsx`, `system-tab.tsx`, `logs-tab.tsx`, `websocket-panel.tsx`, `remote-transfer-panel.tsx`, `backend-log-panel.tsx`, `settings-bits.tsx`, `settings-model.ts`), `frontend/src/routes/_authenticated/settings.tsx`, `settings_registry.py`, `services/settings_service.py`, `frontend/src/hooks/useConfig.ts`, `frontend/src/stores/socket-diagnostics.ts`, `app.py`, `config.py`, `routes/webhooks.py`, `routes/logs.py`, `models/settings.py`, `websocket.py`
+Primary files: `frontend/src/components/pages/settings.tsx`, `frontend/src/components/settings/` (`remote-server-tab.tsx`, `syncing-tab.tsx`, `media-tools-tab.tsx`, `account-tab.tsx`, `system-tab.tsx`, `logs-tab.tsx`, `websocket-panel.tsx`, `remote-transfer-panel.tsx`, `backend-log-panel.tsx`, `settings-bits.tsx`, `settings-model.ts`), `frontend/src/routes/_authenticated/settings.tsx`, `settings_registry.py`, `services/settings_service.py`, `frontend/src/hooks/useConfig.ts`, `frontend/src/stores/socket-diagnostics.ts`, `app.py`, `config.py`, `routes/webhooks.py`, `routes/logs.py`, `models/settings.py`, `websocket.py`
 
 ## Where a setting lives
 
@@ -37,14 +37,15 @@ environment file sets was drawn as a greyed-out input.
 **Header:** the title only. No buttons, no description.
 
 **Tabs**, each a stack of section cards. The tab is in the address
-(`/settings?tab=remote|syncing|account|system|logs`; anything else opens Remote
-server), so other pages can link to one. On a phone the first reads **Remote**;
-the row scrolls sideways if all five do not fit.
+(`/settings?tab=remote|syncing|tools|account|system|logs`; anything else opens
+Remote server), so other pages can link to one. On a phone the first reads
+**Remote**. The row scrolls sideways if all six do not fit.
 
 | Tab | Sections |
 | --- | --- |
 | Remote server | Connection, Fast transfers |
 | Syncing | Automatic sync, Library folders, Backup retention |
+| Tools | Media server, Remote server: the media tools (added 2026-11-14) |
 | Account | Signed in as, Password, Administrators, Sign-in and access |
 | System | Runtime, Disk usage, Other settings |
 | Logs | Live-connection tiles, WebSocket sessions, Backend log |
@@ -184,6 +185,19 @@ scan and what the last one found.
   username (`DRAGONCP_USERNAME`, used only while no account exists), Webhook senders
   (`WEBHOOK_ALLOWED_IPS`, with what happens when it and the webhook secret are set or
   not), Allowed origins (`CORS_ORIGINS`).
+
+## Tools tab
+
+Added 2026-11-14 (TASK-029 ground work). There are two cards, **Media server**
+and **Remote server**. Each shows a state icon with one sentence, **Check** /
+**Check again**, and the time of the last check. Below that come the tools,
+each with its version chip or **Not installed** and its install command. Then a
+**Low priority and time limits** line with the helpers found. Last comes
+**Tried on your media**, with one row per library: the file tried, a chip per
+reader with its time, and what the file holds. The media server checks by
+itself on the first visit after a start. The remote server checks by itself
+only when the browse session is already open. Everything else is in
+[Media tools](../media-tools/README.md).
 
 ## System tab
 

@@ -1,6 +1,6 @@
 # Test mode
 
-Last updated: 2026-10-06
+Last updated: 2026-11-15
 
 What `TEST_MODE` guarantees, path by path. This is the lookup you check before
 trusting a test installation with a real media library — or before deciding
@@ -54,7 +54,7 @@ the real coordinator with test mode on, starts each kind of sync through the
 engine, and fails if any rsync it launches lacks `--dry-run` or any destination
 folder appears — simulations excepted, below.
 
-Re-audited 2026-10-23 for renames from Explore, 2026-10-06 before that; first audited 2026-07-31 by reading every `os.rename`, `os.remove`, `os.unlink`,
+Re-audited 2026-11-15 for Edit tracks, 2026-10-23 for renames from Explore, 2026-10-06 before that; first audited 2026-07-31 by reading every `os.rename`, `os.remove`, `os.unlink`,
 `shutil.rmtree`, `shutil.move`, `os.makedirs` and `subprocess` call under
 `services/`, `routes/` and `config.py`. Nothing outside this table touches
 media.
@@ -75,6 +75,9 @@ media.
 | Explore — moving superseded/removed local files into backup before a run | `services/explore/executor.py:87` | Skipped, printed as `TEST_MODE: would move to backup`. **This gate is load-bearing:** the rsync is dry, so moving the local copies anyway would strand them — old copy gone, new one never fetched |
 | Explore transfer rsync | `services/transfer_service.py:838` | `--dry-run` inserted into the same command the real run uses |
 | Explore **Repair** — moving stranded files back into place, deleting a redundant copy, replacing one | `services/explore/repair.py` (`apply_repair`) | Rehearsed since 2026-10-06: the same checks and the same report of what it would move, delete or replace, `dry_run: true` in the answer, and no file kept, moved, renamed or removed. Until then it ran for real in test mode — the one media-writing path the gate missed |
+| Explore **Edit tracks** — `mkvpropedit` renaming tracks in place; `mkvmerge` rewriting a file without some subtitles, keeping the original in Backups and renaming the new file over it | `services/media_tools/track_edits.py` (`_edit_one`) | Rehearsed (added 2026-11-15): the same reads, checks and per-file report (*Would rename 3 tracks, …*), `dry_run: true`; no tool run, no copy kept, no folder held, no per-file record |
+| Edit tracks **Undo** — `mkvpropedit` putting old names back; a kept original linked back over the edited file | `services/media_tools/track_edits.py` (`_undo_one`) | Rehearsed the same way. A rehearsed edit has nothing to undo |
+| Edit tracks work folder — leftovers of a rewrite cut short, removed at start-up | `services/media_tools/track_edits.py` (`purge_work_dir`) | Unchanged by test mode; only ever `BACKUP_PATH/.track-edits`, never a media directory |
 | Config file write | `config.py:124` | Printed; in-memory config still updates |
 | React production build | `start.py:build_frontend` | Unchanged by test mode; writes production assets under `frontend/dist/` and may regenerate `frontend/src/routeTree.gen.ts`; neither location is a media path |
 
@@ -86,6 +89,8 @@ Two paths need no gate because they are never destructive:
 | Explore dry run, behind `POST /api/explore/dry-run` | `services/transfer_service.py` (`run_explore_dry_run`) | `--dry-run` is inserted unconditionally; the plan is read without being consumed |
 | Explore plan and dry-run file lists | `services/explore/executor.py` (`_work_dir`), `services/explore/service.py` (`_files_from`) | Writes only a list of filenames under `BACKUP_PATH/.explore-plans/`; never touches a media directory |
 | Disk and tooling probes — `df -h`, `which rsync`, `rsync --version` | `routes/debug.py:134`, `:135`, `:288` | Read-only commands |
+| Media tools — finding MKVToolNix, ffprobe and MediaInfo, and reading files with them (`mkvmerge -J`, `ffprobe`, `mediainfo --Output=JSON`) on the media server and the remote server | `services/media_tools/service.py` | Read only. `ffmpeg` is only asked for its version |
+| Edit tracks preview — reading the picked files with `mkvmerge -J` | `services/media_tools/track_edits.py` (`preview`) | Read only in every mode |
 
 Nothing deletes media on the remote server. Remote access is paramiko for
 browsing (`ssh.py`), rsync pulling *from* the remote, and — since fast transfers
