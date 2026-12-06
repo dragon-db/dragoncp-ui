@@ -44,18 +44,23 @@ from services.simulation_service import SimulationService
 from services.explore.service import ExploreService
 from services.renames.service import RenamesService
 from models.title_store import TitleStore
-from models.media_item import MediaItemStore
+from models.media_title import MediaTitleStore
 from routes.renames import init_renames_routes, renames_bp
 from routes.media_library import init_media_library_routes, media_library_bp
 from routes.jellyfin import init_jellyfin_routes, jellyfin_bp
 from routes.seerr import init_seerr_routes, seerr_bp
 from routes.prowlarr import init_prowlarr_routes, prowlarr_bp
 from routes.media_tools import init_media_tools_routes, init_track_edit_routes, media_tools_bp
+from routes.media_titles import init_media_titles_routes, media_titles_bp
+from routes.media_files import init_media_files_routes, media_files_bp
 from services.jellyfin import JellyfinService
 from services.seerr import SeerrService
 from services.prowlarr import ProwlarrService
 from services.media_tools import MediaToolsService
 from services.media_tools.track_edits import TrackEditService
+from services.media_titles import MediaTitlesService
+from services.media_files import configure as configure_media_files
+from services.media_files.service import MediaFilesService
 from services.connectors import configure as configure_connectors
 from models.connector import ConnectorStore
 
@@ -233,6 +238,14 @@ ssh_manager = None
 db_manager = DatabaseManager()
 transfer_coordinator = TransferCoordinator(config, db_manager, socketio)
 
+# The master media table: every video file on the media server and what
+# happened to it. Registered before anything that changes a file can run, so
+# the sync, Explore, Edit tracks, renames and Restore all record into it. The
+# Index button reads only the local disks and waits while a transfer copies.
+media_files_service = MediaFilesService(
+    db_manager, config, should_pause=transfer_coordinator.transfers_copying)
+configure_media_files(media_files_service)
+
 # Who is allowed to sign in. Accounts live in the database and are maintained
 # from the server with scripts/manage_admins.py; the credentials in the
 # environment file stay as a fallback for as long as no account there can sign
@@ -336,7 +349,7 @@ init_explore_routes(explore_service)
 renames_service = RenamesService(
     config, db_manager, rename_model, TitleStore(db_manager),
     active_transfers=transfer_coordinator.get_active_transfers,
-    media_items=MediaItemStore(db_manager), socketio=socketio,
+    media_titles=MediaTitleStore(db_manager), socketio=socketio,
     notification_service=transfer_coordinator.notification_service,
     alerts=transfer_coordinator.alerts)
 init_renames_routes(renames_service)
@@ -377,6 +390,15 @@ track_edit_service = TrackEditService(config, db_manager, media_tools_service,
 track_edit_service.purge_work_dir()
 init_track_edit_routes(track_edit_service)
 explore_service.set_edit_ledger(track_edit_service.edited_sizes)
+
+# The title table: every show and film folder on the media server, with its
+# TMDB id. A scan reads Sonarr's and Radarr's title lists (one request each),
+# lists the library folders (no file is opened) and asks TMDB about the ones it
+# cannot name. No SSH, no walk of the remote server.
+media_titles_service = MediaTitlesService(db_manager, config,
+                                          media_index=transfer_coordinator.media_index)
+init_media_titles_routes(media_titles_service)
+init_media_files_routes(media_files_service)
 
 # The transfer server on the remote host — the fast route past SSH's own speed
 # limit. The coordinator owns it so the Settings panel and the transfers share
@@ -444,6 +466,8 @@ app.register_blueprint(jellyfin_bp, url_prefix='/api')
 app.register_blueprint(seerr_bp, url_prefix='/api')
 app.register_blueprint(prowlarr_bp, url_prefix='/api')
 app.register_blueprint(media_tools_bp, url_prefix='/api')
+app.register_blueprint(media_titles_bp, url_prefix='/api')
+app.register_blueprint(media_files_bp, url_prefix='/api')
 
 logger.info('Backend logging file: %s', LOG_FILE_PATH)
 

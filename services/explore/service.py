@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from actor import current_actor
 from env_flags import test_mode_enabled
 from security import (
     PathTraversalError, assert_path_within_bounds, validate_path_component,
@@ -35,6 +36,7 @@ from . import dryrun
 from . import planner
 from . import repair as repair_mod
 from services.backups import identity as backups_identity
+from services.media_files import recorder as media_files_recorder
 from .executor import ExploreExecutor, build_execution_spec
 from .identity import season_number_from_folder
 from .inventory import LocalInventory, RemoteInventory
@@ -724,17 +726,20 @@ class ExploreService:
         # makes. Without it a file can only be found by someone who already
         # knows a repair happened.
         kept: List[str] = []
+        kept_from: Dict[str, str] = {}
         try:
             # Test mode rehearses: the same checks and the same report, and no
             # file in the library is moved, kept, replaced or removed.
             result = repair_mod.apply_repair(
                 local_root, plan, self.config.get_all_allowed_paths(),
                 decisions=decisions,
-                keep_a_copy=self._keep_a_copy(media_type, kept),
+                keep_a_copy=self._keep_a_copy(media_type, kept, kept_from),
                 dry_run=test_mode_enabled(),
             )
         except PathTraversalError as error:
             raise ExploreError(str(error), 400) from error
+        if not result.get('dry_run'):
+            self._record_repair(local_root, result, kept_from)
 
         backups = getattr(self.coordinator, 'backups', None)
         if backups is not None and kept:
@@ -749,7 +754,24 @@ class ExploreService:
         result['blocked'] = [b.as_dict() for b in plan.blocked]
         return result
 
-    def _keep_a_copy(self, media_type: str, kept: Optional[List[str]] = None):
+    @staticmethod
+    def _record_repair(local_root: str, result: Dict, kept_from: Dict[str, str]) -> None:
+        """Tell the master media table what the repair moved and removed."""
+        files = media_files_recorder()
+        if files is None:
+            return
+        actor = current_actor()
+        for entry in result.get('deleted', []) + result.get('replaced', []):
+            path = os.path.join(local_root, entry['relative_path'])
+            files.removed(path, actor=actor, summary='Removed by an Explore repair',
+                          links={'backup_capture_id': kept_from.get(os.path.normpath(path))})
+        for entry in result.get('moved', []):
+            files.renamed(os.path.join(local_root, entry['relative_path']),
+                          os.path.join(local_root, entry['destination']),
+                          actor=actor, summary='Moved by an Explore repair')
+
+    def _keep_a_copy(self, media_type: str, kept: Optional[List[str]] = None,
+                     kept_from: Optional[Dict[str, str]] = None):
         """
         Hands the repair a way to preserve a file it is about to remove.
 
@@ -769,6 +791,8 @@ class ExploreService:
                 library, relative_path, absolute_path, 'explore_repair')
             if ok and capture_id and kept is not None:
                 kept.append(capture_id)
+            if ok and capture_id and kept_from is not None:
+                kept_from[os.path.normpath(absolute_path)] = capture_id
             if not ok:
                 return ok, message
 

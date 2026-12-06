@@ -13,7 +13,8 @@ Newest first.
 
 ## 2.3.6
 
-Media tools: see what is inside a video file, and tidy its tracks.
+Media tools: see what is inside a video file, tidy its tracks, and keep a
+record of every file on the media server.
 
 - **New: Settings → Tools.** Finds MKVToolNix, MediaInfo and ffprobe on the
   media server and the remote server (including ones installed outside the
@@ -33,6 +34,40 @@ Media tools: see what is inside a video file, and tidy its tracks.
   wait while an edit runs. In test mode it only rehearses.
 - An edited file shows as **In sync** with a "tracks edited" note instead of
   being offered for replacing.
+- **New page: Media index** (Library in the menu). It opens on **Needs
+  you**: one card per thing to look at (files moved, added, gone or changed
+  outside DragonCP, a show in two folders, titles to pick on TMDB). Each
+  card opens a pop-up with DragonCP's list and the disks side by side and
+  one button. Below it, **At a glance** (shows and films, video files, space
+  used) and the **Library**. Details open in pop-ups, which rise from the
+  bottom on a phone. **Titles:** every show
+  and film folder on the media server, whether Sonarr or Radarr has it or
+  not, with its TMDB id: from Sonarr and Radarr, or from a TMDB search when
+  a key is set. Search, filter and sort them, as a list or as posters,
+  each with a link to TMDB; a title TMDB can't match clearly waits under
+  Need a pick, and any match can be changed by hand. Each title
+  shows its TMDB poster, and so does every result in the pick window and a
+  file's window; posters load only as their rows come on screen. TMDB is
+  asked one request at a time, at most 4 a second; an unanswered read is
+  tried again, a missed poster gets a second round, and TMDB asking to slow
+  down pauses every TMDB request. A show whose files are in two folders is
+  named on the card and both rows, and the pick window warns before a pick
+  takes a match from another folder. Titles only in Sonarr or Radarr stay
+  out of this list.
+- **Files:** every video file on the media server, with a history of what
+  DragonCP did to it: arrived, replaced, upgraded, edited, undone, renamed,
+  removed, restored. Search and filter them, see what DragonCP changed,
+  and open one for its whole history. **Index files** fills it once from
+  the media server's own disks; after that it checks the table against the
+  disks and changes nothing. What the check finds (files moved, added,
+  deleted or changed outside DragonCP) is recorded with a **Record** button
+  in its pop-up, after a confirm, with a history line naming who
+  approved it; a moved file keeps its history under its new name. Syncs, Explore, Edit tracks, renames and Restore keep it up to
+  date, and only with what the disk shows: a file a sync didn't really
+  write, or a file missing without proof it was removed, is left for the
+  check. In test mode nothing is added to a file's history; Index files and
+  the check work as normal.
+- What's inside keeps what it read from a file here until the file changes.
 
 ## 2.3.5
 

@@ -25,10 +25,13 @@ export function ToneIcon({
   icon: Icon,
   tone,
   size = "md",
+  spin = false,
 }: {
   icon: ComponentType<{ className?: string }>;
   tone: Tone;
   size?: "md" | "lg";
+  /** Turns the icon while work runs; still under reduced motion. */
+  spin?: boolean;
 }) {
   return (
     <span
@@ -38,7 +41,12 @@ export function ToneIcon({
         TONE_CHIP[tone]
       )}
     >
-      <Icon className={size === "lg" ? "size-5" : "size-4"} />
+      <Icon
+        className={cn(
+          size === "lg" ? "size-5" : "size-4",
+          spin && "animate-spin motion-reduce:animate-none"
+        )}
+      />
     </span>
   );
 }

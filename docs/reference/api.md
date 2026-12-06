@@ -2672,6 +2672,270 @@ The title's last 5 jobs, newest first, each shaped as above.
 
 ---
 
+## Media index: titles
+
+Every show and film on the media server, with its TMDB id
+(`routes/media_titles.py`, `services/media_titles.py`, table `media_title`).
+Behaviour: [Media index](../features/media-index/README.md#titles-and-scan-folders).
+
+Every endpoint needs a sign-in. Reading never walks the disk or asks TMDB. A
+refusal answers `{"success": false, "error": "…", "message": "…"}` with `400`
+(bad input), `404` (no such title, or TMDB has no such entry), `409` (no TMDB
+key is set, or another title already has that TMDB id), `502` (TMDB did not
+answer) or `503` (the service is not set up).
+
+A title, wherever one appears:
+```json
+{"id": 12, "source": "local", "media_type": "movies",
+ "folder": "Example Film (2024)", "title": "Example Film", "year": 2024,
+ "in_service": false,
+ "tmdb": {"kind": "movie", "id": 11, "name": "Example Film", "year": 2024,
+          "matched_by": "auto", "matched_at": "2026-11-27T09:00:00", "picked_by": null,
+          "poster": "/abc123.jpg"},
+ "tmdb_none": false, "searched_at": null}
+```
+`source` is `sonarr`, `radarr` or `local`; `tmdb` is null without an id;
+`matched_by` is `radarr`, `sonarr`, `auto` or `admin`; `tmdb_none` means a
+person said it is not on TMDB. `tmdb.poster` is TMDB's poster path, null
+when TMDB has none or it has not been looked up yet; the picture is
+`https://image.tmdb.org/t/p/<width><path>` (the page uses `w92` and `w154`).
+
+### GET `/media-titles`
+Counts and the scan's state. The counts cover titles with a folder on the
+media server only (`presence` `local`); titles only in Sonarr's or Radarr's
+list are left out, as they are from the list below.
+```json
+{"success": true,
+ "summary": {"total": 435, "by_source": {"local": 185, "radarr": 107, "sonarr": 143},
+             "by_type": {"movies": 260, "tvshows": 95, "anime": 80},
+             "tmdb": {"matched": 250, "by": {"radarr": 107, "sonarr": 143},
+                      "needs_pick": 0, "waiting": 185, "none": 0, "split": 1}},
+ "splits": [{"tmdb": {"kind": "tv", "id": 4242, "name": "Example Show", "year": 2020,
+                      "poster": "/abc123.jpg"},
+             "titles": [{"id": 40, "folder": "Example Show (2020)", "media_type": "tvshows",
+                         "source": "local"},
+                        {"id": 7, "folder": "Example Show", "media_type": "tvshows",
+                         "source": "sonarr"}]}],
+ "scan": {"running": false, "phase": "done", "started_at": "…", "finished_at": "…",
+          "started_by": "admin", "done": 185, "total": 185,
+          "result": {"catalogues": {"sonarr": 143, "radarr": 107},
+                     "folders": {"ok": true, "folders": 414, "added": 0, "learned": 16,
+                                 "typed": 0, "forgotten": 0},
+                     "tmdb": {"total": 185, "matched": 150, "needs_pick": 35, "failed": 0},
+                     "posters": {"total": 250, "found": 248, "none": 2, "failed": 0}},
+          "error": null},
+ "tmdb_key": true}
+```
+`needs_pick`: looked up, no single clear match. `waiting`: not looked up yet.
+`split`: titles with no TMDB id because another folder here holds their show.
+`splits` names them: per TMDB entry, the title holding it first, then the
+folders that were refused it or lost it (one show in two folders, or a wrong
+match on one of them). `result.tmdb.split` counts the scan's lookups that
+found such a show; they are asked again each scan, never searched by name.
+`scan.phase` is `catalogues`, `folders`, `tmdb`, `posters`, `posters-again`
+(the second round over missed posters), `done` or `failed`; `result.tmdb` is
+`{"skipped": "No TMDB key is set"}` without a key, and has `stopped` when
+TMDB rejected the key, asked us to slow down, or did not answer 3 searches
+in a row. `result.posters` counts the last pass (posters of matched titles
+with a folder here that had none recorded): `found`, `none` (TMDB has no
+poster), `again` (how many went to the second round, when any did), `failed`
+(still not answered after it; the next scan asks again); `stopped` is `TMDB
+rejected the key`, `TMDB asked us to slow down` or `TMDB did not answer` (3
+reads in a row). It is absent when the TMDB pass stopped or had no key.
+
+### POST `/media-titles/scan`
+Starts the scan in the background: Sonarr's and Radarr's title lists, the
+library folders, TMDB, then posters. `202` with `{"success": true, "started": true,
+"scan": {…}}`; `started` is false while one is already running.
+
+### GET `/media-titles/list?q=&library=&state=&sort=name&limit=50&offset=0`
+One page of titles with a folder on the media server (`presence` `local`)
+for the Media index list, sorted by folder name unless `sort` says otherwise, each with how many files
+the master media table holds for it here. Titles only in Sonarr's or
+Radarr's list are not listed; the Library tab shows them.
+```json
+{"success": true,
+ "titles": [{"id": 40, "source": "local", "media_type": "tvshows",
+             "folder": "Example Show (2020)", "title": "Example Show", "year": 2020,
+             "in_service": false, "tmdb": {"kind": "tv", "id": 4242, "name": "Example Show",
+             "year": 2020, "matched_by": "auto", "matched_at": "…", "picked_by": null,
+             "poster": "/abc123.jpg"},
+             "tmdb_none": false, "searched_at": null,
+             "files": {"count": 24, "bytes": 36000000000}}],
+ "total": 1, "limit": 50, "offset": 0,
+ "counts": {"all": 414, "matched": 380, "pick": 12, "waiting": 20, "none": 2}}
+```
+`q` matches the folder, the title or the TMDB name (`%` and `_` are plain
+characters), or a TMDB id when it is a number. `library` is `movies`,
+`tvshows` or `anime`. `state` is `matched` (a TMDB id), `pick` (looked up, no
+single clear match), `waiting` (not looked up yet), `none` (a person said
+not on TMDB) or `split` (both folders of a show in two folders, the matched
+one included); anything else, or none, is every title. Each title also has
+`split_with`: the other folders of its show (`[{"id", "folder"}]`, empty for
+most). `counts` follow `q` and `library` but not `state`. `sort` is `name`
+(the default), `size` or `files` (biggest first) or `year` (newest first,
+titles without a year last); the folder name breaks ties. Anything else is a
+`400`. `limit` is 1 to 200.
+
+### GET `/media-titles/unmatched`
+`{"success": true, "titles": [title, …]}`: titles with a folder here and no
+TMDB id that nobody has ruled out, by library and folder name.
+
+### GET `/media-titles/<id>/tmdb-search?q=<name>&year=<year>`
+What TMDB has for one title (`/search/movie` for a film, `/search/tv`
+otherwise). Without `q`, the folder's name and year; with no result for that
+year, the same name without it.
+```json
+{"success": true, "title": {…}, "query": "Remake", "kind": "movie",
+ "results": [{"tmdb_id": 21, "name": "Remake", "original_name": "Remake",
+              "year": 2020, "first_air_date": "2020-03-01", "overview": "…",
+              "poster_path": "/x.jpg", "held_by": null}]}
+```
+`held_by` is `{"id", "folder", "source"}` when another folder here already has
+that entry: picking it takes it away from that folder.
+
+### PUT `/media-titles/<id>/tmdb`
+Body `{"tmdb_id": 21}`: a person's pick. Checked with TMDB first; nothing
+automatic replaces it. Answers `{"success": true, "title": {…}, "took_from":
+null}`; `took_from` is `{"id", "folder"}` when another folder here held the
+entry and lost it to this pick (both then show under `split`). `409` when
+another folder holds it by a pick of its own; the error names that folder.
+
+### DELETE `/media-titles/<id>/tmdb`
+`?none=1`: not on TMDB; the scan stops asking. Without it: forget the id or
+the "not on TMDB", so the next scan looks again. Answers the title.
+
+## Media index: files
+
+The master media table: every video file on the media server and its history
+(`routes/media_files.py`, `services/media_files/`, tables `media_file`,
+`media_file_event`, `media_file_metadata`). Behaviour:
+[Media index](../features/media-index/README.md#files-index-files-and-check-files).
+
+Every endpoint needs a sign-in. Reading never walks the disk. The index reads
+only the media server's own disks. A refusal answers
+`{"success": false, "error": "…", "message": "…"}` with `404` (no such file),
+`500` or `503` (the service is not set up).
+
+### GET `/media-files`
+Counts, the index's state and which libraries have had their first fill.
+```json
+{"success": true,
+ "summary": {"files": 4950, "bytes": 7800000000000, "edited": 12, "removed": 3,
+             "full_hashed": 0, "no_title": 0, "events": 4990,
+             "last_event_at": "2026-11-27T10:00:00",
+             "libraries": {"movies": {"files": 234, "bytes": 1027000000000, "edited": 0,
+                                      "removed": 0, "full_hashed": 0, "no_title": 0}}},
+ "index": {"running": false, "phase": "done", "started_at": "…", "finished_at": "…",
+           "started_by": "admin", "listed": 4950, "done": 4950, "total": 4950,
+           "paused": null,
+           "result": {"libraries": {
+             "movies": {"found": 234, "already": 0, "added": 234, "unreadable": 0,
+                        "complete": true},
+             "tvshows": {"checked": 1688, "new": 1, "missing": 0, "changed": 0, "moved": 0,
+                         "examples": {"new": ["Example Show (2020)/Season 01/…"],
+                                      "missing": [], "changed": [], "moved": []}}}},
+           "error": null},
+ "filled": {"movies": "2026-11-27T10:00:00"},
+ "last_run": {"finished_at": "…", "ok": true, "result": {…}},
+ "libraries": ["movies", "tvshows", "anime"],
+ "test_mode": false}
+```
+`summary` counts files not removed, except `removed`. `index` is this
+process's run (`phase`: `listing`, `reading`, `done` or `failed`; `paused`
+says why it waits, e.g. a sync is copying); `last_run` is the last one kept in
+`scheduled_job`, so it survives a restart. A library outcome is a first fill
+(`found` / `added`), a check (`checked` / `new` / `missing` / `changed` /
+`moved`, with up to 50 `examples` of each) or `{"skipped": "…"}`. While
+`POST /media-files/fix` runs, `index.fix` is its job and `phase` goes
+`listing` then `fixing` (`done` of `total` recorded); its `result` then also
+has `fixed`: `{"library", "finding", "expect", "found", "done", "skipped",
+"refused"}`. `refused` is null, or why nothing was recorded (the count was no
+longer `expect`, or the library read as empty); `skipped` counts files no
+longer as the check saw them.
+`libraries` lists the library folders that are set and readable.
+`test_mode` is true when no change to a file is being recorded (the index
+and its check still run).
+
+### POST `/media-files/index`
+Starts the index in the background: libraries not filled yet get their first
+fill (a `stat` and a 2 MiB read per file); filled ones get a check (`stat`
+only, nothing changed). `202` with `{"success": true, "started": true,
+"index": {…}}`; `started` is false while one is already running.
+
+### POST `/media-files/fix`
+Records one kind of check finding in one library, in the background. Body
+`{"library": "anime", "finding": "moved", "expect": 24}`: `finding` is
+`moved`, `new`, `missing` or `changed`; `expect` is how many the check
+listed. The job lists every library again, records nothing if that kind's
+count is no longer `expect`, then records each file after one more look at
+the disk, and ends with a fresh check of every filled library (its `result`
+replaces the last run's). Each recorded file gets a `fixed` history line by
+the signed-in admin, with `detail.finding`: `moved` keeps the row and its
+history under the new path (and the title of the new folder), `new` adds a
+row read like Index files reads it (`arrived_via` `check`; a removed row at
+that path comes back), `missing` marks the row removed, `changed` stores the
+new size, time and fingerprint. Only the table changes, never a file, so it
+also runs in test mode. `202` with `{"success": true, "started": true,
+"index": {…}}`; `started` is false while the index or another fix runs.
+`400` for an unknown `finding`, a library folder not set, a library Index
+files has not filled, or `expect` below 1. Stopped by
+`DELETE /media-files/index`.
+
+### DELETE `/media-files/index`
+Stops the index. Files already read stay in the table; a library stopped part
+way is filled again (only the files still missing) next time.
+`{"success": true, "stopping": true}`; `stopping` is false when none runs.
+
+### GET `/media-files/list?q=&library=&state=&title=&limit=50&offset=0`
+One page of files for the Media index list, sorted by library and path, each
+with its newest history line.
+```json
+{"success": true,
+ "files": [{"id": 812, "media_type": "tvshows",
+            "rel_path": "Example Show (2020)/Season 01/Example Show - S01E03.mkv",
+            "media_title_id": 40, "season": 1, "episode": 3, "episode_last": null,
+            "size": 1500000000, "state": "arrived", "quality": null,
+            "arrived_at": null, "arrived_via": "index", "last_synced_at": null,
+            "first_seen_at": "…", "updated_at": "…", "title_folder": "Example Show (2020)",
+            "title_poster": "/abc123.jpg", "last_kind": "indexed", "last_at": "…",
+            "last_summary": "Found here when the library was first indexed",
+            "last_actor": "admin", "event_count": 1}],
+ "total": 1, "limit": 50, "offset": 0,
+ "counts": {"all": 4953, "here": 4950, "changed": 14, "edited": 12, "removed": 3}}
+```
+`q` matches part of the path inside the library (`%` and `_` are plain
+characters). `library` is `movies`, `tvshows` or `anime`; `title` a
+`media_title` id. `state` is `here` (not removed), `changed` (here, with a
+history line other than the first fill's `indexed`), `edited` or `removed`;
+anything else, or none, is every file. `counts` follow `q`, `library` and
+`title` but not `state`. `limit` is 1 to 200.
+
+### GET `/media-files/<id>?limit=100`
+One file's row, the title it belongs to (`null` when none), and its history,
+newest first.
+```json
+{"success": true,
+ "file": {"id": 812, "media_type": "tvshows",
+          "rel_path": "Example Show (2020)/Season 01/Example Show - S01E03.mkv",
+          "media_title_id": 40, "slot_key": "shows|example_show_2020|S01E03",
+          "season": 1, "episode": 3, "size": 1500000000, "mtime": 1764230000,
+          "quick_hash": "…", "segment_uid": "…", "state": "edited", "…": "…"},
+ "title": {"id": 40, "folder": "Example Show (2020)", "title": "Example Show",
+           "year": 2020, "source": "local", "tmdb_id": 4242, "tmdb_kind": "tv",
+           "media_type": "tvshows", "poster": "/abc123.jpg"},
+ "events": [{"id": 9001, "kind": "edited", "at": "…", "actor_kind": "admin",
+             "actor_name": "admin", "summary": "Tidied 2 track names.",
+             "path_before": "…", "path_after": "…", "size_before": 1500000000,
+             "size_after": 1499000000, "edit_job_id": "a1b2c3d4e5f6",
+             "detail": {"before": {"state": "arrived"}}}]}
+```
+`title.tmdb_kind` (`movie` or `tv`, `null` without a TMDB id) builds the
+title's TMDB link. The row's columns and the event kinds:
+[database schema](database-schema.md#master-media-table-in-full).
+
+---
+
 ## 8) Backup Endpoints
 
 Backups are organised by **slot** — one movie, or one episode — with a version
@@ -4966,8 +5230,10 @@ This document covers these `/api/*` routes from the backend Python route decorat
   11 rename, title-check and TMDB endpoints in `routes/renames.py`
 - 13 sync engine, alert and scheduler endpoints
 - 7 media library endpoints
+- 6 media index (title) endpoints
 
-Total covered: 163 method+path API endpoints (recounted 2026-10-23).
+Total covered: 163 method+path API endpoints (recounted 2026-10-23), plus the
+media tools and media index sections added since.
 
 Not covered here: the 8 `/remote-transfer/*` endpoints in
 `routes/remote_daemon.py`, which `../features/fast-transfers/README.md` lists.

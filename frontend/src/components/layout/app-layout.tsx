@@ -39,6 +39,9 @@ export function AppLayout({ children }: AppLayoutProps) {
   // Explore is a three-pane console with its own status bar: it fills the inset
   // card edge to edge instead of sitting in the usual page padding.
   const fullBleed = location.pathname.startsWith("/media/");
+  // Redesigned pages use the whole width on a large screen (more columns, more
+  // tickets in a row) instead of stopping at 1920 px.
+  const wide = location.pathname.startsWith("/media-index");
 
   return (
     <SidebarProvider
@@ -63,7 +66,7 @@ export function AppLayout({ children }: AppLayoutProps) {
               "flex min-h-0 w-full flex-1 flex-col",
               fullBleed
                 ? "overflow-hidden"
-                : "mx-auto max-w-[1920px] overflow-auto p-4 sm:p-6 xl:px-8 xl:py-7"
+                : cn("mx-auto overflow-auto p-4 sm:p-6 xl:px-8 xl:py-7", !wide && "max-w-[1920px]")
             )}
           >
             {children}

@@ -139,7 +139,9 @@ routes/
     ├── notifications.tsx   → components/pages/notifications.tsx
     ├── backups.tsx         → components/pages/backups.tsx
     ├── activity.tsx        → components/pages/activity.tsx
-    ├── settings.tsx        → components/pages/settings.tsx
+    ├── settings.tsx        → components/pages/settings.tsx (`?tab=index` redirects to /media-index)
+    ├── media-index/
+    │   └── index.tsx       → components/pages/media-index.tsx (`?tab=titles|files`, `?title=`, `?q=`)
     ├── pipeline/
     │   ├── index.tsx       # redirects to /transfers (the page was retired 2026-10-06)
     │   └── $runId.tsx      # redirects to /transfers?sync=<run id>
@@ -150,6 +152,10 @@ routes/
         ├── index.tsx       # redirects to /media/movies
         └── $type.tsx       → components/pages/explore.tsx (movies, tvshows, anime)
 ```
+
+`media-index/index.tsx` is a folder index, not `media-index.tsx`: the route
+generator names a `media-index.tsx` file and `media/index.tsx` the same
+(`AuthenticatedMediaIndexRoute`) and the build fails on the duplicate.
 
 `pipeline/$runId.tsx` and `integrations/$connector.tsx` key their page on the
 parameter, so moving to a related sync starts from that sync's own stages, and
@@ -316,14 +322,14 @@ The sync engine's three events are bound as refresh hints, never as data:
 
 `components/layout/app-layout.tsx` wraps every signed-in page: a
 `SidebarProvider` carrying the ambient background, the sidebar, then an inset
-containing the navbar, the scrolling `<main>` (capped at 1920px), and the mobile
+containing the navbar, the scrolling `<main>` (capped at 1920px except on Media index), and the mobile
 bottom nav as a flex sibling rather than a fixed overlay. It also mounts
 `BackendUnavailableOverlay`, shown when the runtime-status query errors or the
 store says the backend is unreachable, with a retry that refetches.
 
 | Component | What it is |
 |---|---|
-| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Backups, Activity, Settings) — plus the user footer with a log-out button. Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
+| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime; Media index, flat beside it since 2026-11-29), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Backups, Activity, Settings) — plus the user footer with a log-out button. Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
 | `app-navbar.tsx` | Breadcrumb from a prefix path table, the live metrics pill (realtime status, Active, Queued), the bell and settings links, and a version badge. The bell links to Notifications and shows a dot while any alert is open; until 2026-10-05 it linked to Webhooks and lit for pending webhooks |
 | `mobile-nav.tsx` | Bottom bar below `md`: Home, Transfers, Webhooks and a Menu button that opens the sidebar sheet, which is where Notifications is on a phone; counts come from active transfers and pending notifications |
 | `realtime-status.tsx` | The connection popover — state, session minutes, active WebSocket count, and enable/extend/disable/reconnect |
@@ -370,6 +376,29 @@ so switching library discards the open series, season, expanded rows and ticks
 rather than carrying a TV series into Anime.
 
 Behaviour and endpoints: [`../features/explore/README.md`](../features/explore/README.md).
+
+## Media Index Page
+
+`components/pages/media-index.tsx` (2.3.6 layout): three parts on one page
+and one pop-up, all under `components/media-index/`.
+
+| File | Holds |
+| --- | --- |
+| `needs-you.tsx` | The Needs you cards: one per task from `buildTasks` (`lib/media-index-tasks.ts`: check findings per library, split shows, titles to pick). CSS subgrid keeps each row's cards the same height with the button at the bottom right; `useBalancedColumns` evens out the columns (at least 21rem each) |
+| `glance.tsx` | Shows and films (Scan folders), Video files (Index/Check files, Stop) and Space used |
+| `library.tsx` | Titles (List table with sortable Name/Files/Size, or Posters with a sort menu) and Files, each through `useTitlePages` / `useFilePages` (100 at a time, Show more) with search, library and state chips |
+| `task-pop.tsx` | A task's pop-up: the side-by-side rows and its one action; Record asks in the footer, posts through `useFileFix` and shows progress, then a done view with the next task |
+| `pop.tsx` | `MediaIndexPop` (one Base UI dialog for every pop-up), the title and file pop-ups, and the TMDB pick |
+| `context.ts`, `task-hooks.ts`, `bits.tsx` | The page's shared calls (open a pop-up, show titles, open files), task title lookup, posters and the TMDB link |
+| `media-index.css` | The page's own styles, scoped under `.mi` and `.mi-pop` with `--mi-*` tokens so nothing touches the shadcn theme |
+
+Focus returns to whatever opened a pop-up, or to the Needs you heading when
+that card is gone after Record. The list view and sort live in
+`localStorage` (`dragoncp.media-index.view` / `.sort`), read in try/catch.
+The page lifts the app shell's 1920px cap (`app-layout.tsx`) so the cards use
+a 4K screen. Lists poll every 3 s only while the scan or the index runs.
+Labels and small helpers live in `lib/media-index-format.ts`. Behaviour:
+[features/media-index](../features/media-index/README.md).
 
 ## Transfers Page
 

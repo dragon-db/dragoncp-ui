@@ -56,7 +56,7 @@ Primary files: `services/connectors/`, `models/connector.py`, `routes/connectors
 | Library, Queue and History tabs | `routes/media_library.py`, `services/media_index.py` (the list's verdicts, the detail view, the rows) |
 | One title compared episode by episode | `services/library_compare.py` |
 | What is on this disk, by title, season and episode | `services/local_library.py` |
-| Storage | `models/connector.py`, tables `connector`, `connector_secret`, `connector_target`, `notification_route`, `connector_delivery`; `media_item` (the title index); `scheduled_job` and `sweep_finding` (the auto-scanner) |
+| Storage | `models/connector.py`, tables `connector`, `connector_secret`, `connector_target`, `notification_route`, `connector_delivery`; `media_title` (the title table); `scheduled_job` and `sweep_finding` (the auto-scanner) |
 | API | `routes/connectors.py`, `routes/media_library.py`, `routes/sync_engine.py` (scheduler jobs) |
 | UI | `frontend/src/components/pages/integrations.tsx`, `frontend/src/components/integrations/` (the auto-scanner card is `scanner-status.tsx`; the Library, Queue and History tabs are `library-panel.tsx`, `queue-panel.tsx`, `history-panel.tsx`, the series pop-up `title-dialog.tsx`, their shared pieces `library-bits.tsx` and words `library-vocab.ts`), `frontend/src/hooks/useConnectors.ts`, `frontend/src/hooks/useMediaLibrary.ts`, `frontend/src/hooks/useSync.ts` (`useSchedulerJobs`, `useRunJob`) |
 

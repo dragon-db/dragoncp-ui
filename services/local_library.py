@@ -26,7 +26,7 @@ another was dropped entirely:
 
 Reconstructing one from the other is therefore hopeless. Both sides are instead
 reduced to letters and digits alone, which survives every sanitising rule seen
-here, and the answer is written to `media_item.local_folder` so the match is
+here, and the answer is written to `media_title.local_folder` so the match is
 made once rather than guessed at every read.
 
 Counting episodes, not files

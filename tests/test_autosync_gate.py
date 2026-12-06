@@ -21,7 +21,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from models.database import DatabaseManager
-from models.media_item import SOURCE_RADARR, SOURCE_SONARR, MediaItemStore
+from models.media_title import SOURCE_RADARR, SOURCE_SONARR, MediaTitleStore
 from services.connectors.adapters.radarr import RadarrConnector
 from services.connectors.adapters.sonarr import SonarrConnector
 
@@ -220,13 +220,13 @@ class GateFallbackTests(unittest.TestCase):
 # The title index
 # ===========================================================================
 
-class MediaItemStoreTests(unittest.TestCase):
+class MediaTitleStoreTests(unittest.TestCase):
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = DatabaseManager(os.path.join(tmp.name, 'index_test.db'))
-        self.store = MediaItemStore(self.db)
+        self.store = MediaTitleStore(self.db)
 
     def test_a_title_changing_upstream_does_not_create_a_second_row(self):
         """Observed: one tvdb_id recorded under two spellings a week apart."""

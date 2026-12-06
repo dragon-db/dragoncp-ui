@@ -20,7 +20,7 @@ picked episodes or a whole season, with a preview first and Undo after (see
 [Edit tracks](#edit-tracks) below).
 
 This is TASK-029. Collecting track metadata after a sync and standards checks
-come later: see the plan in `planning/media-tools.md` (local only) and
+come later: see the plan in `planning/media-tools-next.md` (local only) and
 TASK-029 in `../../../TASKS.md`. The remote server is only ever read. DragonCP
 never edits a file there (operator, 2026-11-14).
 
@@ -308,6 +308,15 @@ Each machine's last check is kept in memory until a restart. Edit tracks
 stores its jobs (`media_edit_job`), one row per edited file (`media_edit`)
 and the words to strip (`media_name_word`): see
 [`../../reference/database-schema.md`](../../reference/database-schema.md#media-edit-tables).
+
+The master media table (Media index → Files) also records each
+edited or undone file: an `edited` or `undone` line in the file's history,
+the recipe on the file's row for Re-apply, and `media_edit.media_file_id`
+pointing at the row. After an Undo the file is back in the state it was in
+before that edit (still edited if an earlier edit remains). What's inside
+keeps a local read in `media_file_metadata` for a file the table knows, and
+answers from it (with `cached_at`, and `seconds` null) until the file's size
+or time changes. Remote reads are never kept.
 
 ## API
 

@@ -57,13 +57,14 @@ def _is_media(name: str) -> bool:
     return name.lower().endswith(_MEDIA_EXTENSIONS)
 
 
-def copied_files(logs: List[str]) -> Tuple[List[str], List[str]]:
+def copied_files(logs: List[str], keep_folders: bool = False) -> Tuple[List[str], List[str]]:
     """The media files a transfer copied and removed, from its rsync log.
 
     A folder sync runs `rsync -v`, which names every file it copies on a line
     of its own and every file it removes as `deleting <name>`; an Explore copy
-    logs `%i|%l|%n`. Both are read. Names come back without their folders,
-    once each, in the order rsync wrote them.
+    logs `%i|%l|%n`. Both are read. Names come back without their folders
+    (or, with `keep_folders`, as rsync wrote them: inside the destination
+    folder), once each, in the order rsync wrote them.
     """
     copied: List[str] = []
     removed: List[str] = []
@@ -85,7 +86,7 @@ def copied_files(logs: List[str]) -> Tuple[List[str], List[str]]:
             name, target = line, copied
         if target is None or not _is_media(name):
             continue
-        name = os.path.basename(name.strip())
+        name = name.strip() if keep_folders else os.path.basename(name.strip())
         if name not in target:
             target.append(name)
     return copied, removed

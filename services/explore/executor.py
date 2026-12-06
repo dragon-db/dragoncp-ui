@@ -29,9 +29,11 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+from actor import current_actor
 from env_flags import test_mode_enabled
 from security import PathTraversalError, assert_path_within_bounds, validate_relative_path
 from services.backups.layout import BackupPathNotConfigured
+from services.media_files import recorder as media_files_recorder
 
 
 class ExploreExecutor:
@@ -344,6 +346,12 @@ class ExploreExecutor:
                 backups.sort_after_transfer(transfer_id, reason='explore_prune')
             except Exception as error:  # noqa: BLE001
                 print(f"⚠️  Could not index the backup for {transfer_id}: {error}")
+
+        # The master media table: the removed files, each linked to its copy
+        # in Backups. No rsync ran, so the sync's own hook never sees this run.
+        files = media_files_recorder()
+        if files is not None:
+            files.transfer_finished(transfer_model.get(transfer_id), actor=current_actor())
 
     @staticmethod
     def _clear_emptied_folders(moved: List[Tuple[str, str]], dest_root: str) -> None:

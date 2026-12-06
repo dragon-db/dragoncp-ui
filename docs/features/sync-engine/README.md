@@ -591,6 +591,18 @@ activity trail (`alert.resolve`).
 - **Test mode:** the transfer runs rsync with `--dry-run`; the Transfer stage
   says it was a rehearsal and nothing was written.
 - **Log lines per run are capped at 2,000**; the oldest go first.
+- **A finished transfer is recorded in the master media table** (Media
+  index → Files). One hook in the transfer's completion watcher
+  (`TransferCoordinator._post_transfer_completion`), after Backups has filed
+  what the transfer displaced: `MediaFilesService.transfer_finished` lists
+  the destination folder on the media server and records each file rsync's
+  log says it copied or deleted as arrived, replaced, upgraded or removed,
+  linked to the transfer and to its Backups copy. A copied file must also
+  have changed on disk after the transfer began, and a removed one must be
+  gone and named by rsync or kept by Backups; anything else is left for the
+  index check. Only a completed, real transfer counts; it reads only the
+  local folder and never fails the transfer. In test mode the hook records
+  nothing: a dry run's log names what rsync would have written.
 - **Fast transfers:** the Transfer stage records which route a copy took. The
   next piece of work on fast transfers builds on this record.
 

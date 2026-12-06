@@ -34,6 +34,8 @@ map; `INDEX.md` is the catalogue.
 | Why a transfer is stuck, queued, or not starting | `features/queue/README.md` | `features/transfers/README.md` |
 | Radarr/Sonarr webhook payloads and what they trigger | `features/webhooks/README.md` | `features/sync-engine/README.md` |
 | Which media tools (MKVToolNix, ffprobe, MediaInfo) each machine has, or reading a file's tracks | `features/media-tools/README.md` | `features/settings/README.md` |
+| Every show and film on the media server, local-only ones too, and their TMDB ids (Library → Media index → Titles, table `media_title`) | `features/media-index/README.md` | `reference/database-schema.md` |
+| Every video file on the media server and its history: the master media table (Library → Media index → Files, tables `media_file`, `media_file_event`, `media_file_metadata`; written by the sync, Explore, Edit tracks, renames and Restore) | `features/media-index/README.md` | `reference/database-schema.md`, `reference/api.md` |
 | Searching indexers from a phone, sending a release on, or which Prowlarr indexers work | `features/prowlarr/README.md` | `features/integrations/README.md` |
 | Adding or changing an HTTP endpoint | `reference/api.md` | `reference/openapi.yaml`, then the owning feature doc |
 | Adding or changing a database column | `reference/database-schema.md` | The owning feature doc's `Data` section |

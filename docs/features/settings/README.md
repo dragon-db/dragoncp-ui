@@ -37,9 +37,10 @@ environment file sets was drawn as a greyed-out input.
 **Header:** the title only. No buttons, no description.
 
 **Tabs**, each a stack of section cards. The tab is in the address
-(`/settings?tab=remote|syncing|tools|account|system|logs`; anything else opens
-Remote server), so other pages can link to one. On a phone the first reads
-**Remote**. The row scrolls sideways if all six do not fit.
+(`/settings?tab=remote|syncing|tools|account|system|logs`; anything else
+opens Remote server, and `index` opens the Media index page), so other pages
+can link to one. On a phone the first reads **Remote**. The row scrolls
+sideways if all six do not fit.
 
 | Tab | Sections |
 | --- | --- |
@@ -198,6 +199,13 @@ reader with its time, and what the file holds. The media server checks by
 itself on the first visit after a start. The remote server checks by itself
 only when the browse session is already open. Everything else is in
 [Media tools](../media-tools/README.md).
+
+## Media index (moved)
+
+Media index was a Settings tab from 2026-11-27 to 2026-11-29. It is its own
+page now, under **Library** in the menu: see
+[Media index](../media-index/README.md). `/settings?tab=index` sends an old
+link or bookmark there.
 
 ## System tab
 

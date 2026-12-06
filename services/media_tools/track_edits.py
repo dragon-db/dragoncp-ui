@@ -50,8 +50,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from activity_log import OUTCOME_FAILED, OUTCOME_OK, record as record_activity
+from actor import SYSTEM_ACTOR
 from env_flags import test_mode_enabled
 from services.backups import identity as backups_identity
+from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
 from services.media_tools import track_names as tn
 from services.media_tools.catalog import MATROSKA_EXTENSIONS
@@ -590,6 +592,8 @@ class TrackEditService:
                     log.exception('Track edit failed on %s', entry['path'])
                     status, message = 'failed', f'Unexpected problem: {error}'
                 row['status'], row['message'] = status, message
+                if status == 'done':
+                    self._note_in_file_history(state, plan, entry, actor, message)
                 if status in ('done', 'rehearsed'):
                     state['done'] += 1
                 elif status == 'failed':
@@ -602,6 +606,30 @@ class TrackEditService:
             self._finish(state, actor)
             with self._job_lock:
                 self._running = None
+
+    def _note_in_file_history(self, state: Dict[str, Any], plan: Dict[str, Any],
+                              entry: Dict[str, Any], actor, message: Optional[str]) -> None:
+        """One edited (or put back) file, into the master media table, linked to its edit."""
+        files = media_files_recorder()
+        if files is None:
+            return
+        try:
+            undo = state['kind'] == 'undo'
+            rel = entry['row']['path'] if undo else entry['path']
+            full = _inside_local(plan['root'], rel)
+            file_id = files.edited(
+                full, actor=actor or SYSTEM_ACTOR, edit_job_id=state['id'],
+                recipe=None if undo else plan.get('recipe'), undone=undo,
+                undo_of=state.get('undo_of'), summary=message)
+            if file_id:
+                with self.db.get_connection() as conn:
+                    conn.execute('UPDATE media_edit SET media_file_id = ? '
+                                 'WHERE job_id = ? AND library = ? AND path = ?',
+                                 (file_id, state['id'], plan['library'], rel))
+                    conn.commit()
+        except Exception:  # noqa: BLE001 - the edit itself is done
+            log.exception('Could not record the edit of %s in the file history',
+                          entry.get('path'))
 
     def _finish(self, state: Dict[str, Any], actor) -> None:
         done, failed, skipped = state['done'], state['failed'], state['skipped']

@@ -98,7 +98,8 @@ export function EpisodeMark({ state, className }: { state: EpisodeState; classNa
 /**
  * A poster, or the title's kind of media on a recessed tile when there is none
  * or it will not load. Posters come from the service's image host; a broken
- * one must not leave a hole in the grid.
+ * one must not leave a hole in the grid. Loaded only as it nears the screen,
+ * and without telling the image host which page asked.
  */
 export function TitlePoster({
   src,
@@ -117,7 +118,9 @@ export function TitlePoster({
   interactive?: boolean;
   className?: string;
 }) {
-  const [failed, setFailed] = useState(false);
+  // Remembered per address: a tile reused for another title tries its picture.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = Boolean(src) && failedSrc === src;
   const Fallback = movie ? IconMovie : IconDeviceTv;
   return (
     <div
@@ -136,7 +139,9 @@ export function TitlePoster({
           src={src}
           alt=""
           loading="lazy"
-          onError={() => setFailed(true)}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedSrc(src)}
           className={cn(
             "absolute inset-0 size-full object-cover",
             interactive &&

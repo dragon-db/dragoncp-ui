@@ -47,7 +47,7 @@ export interface RenameTmdb {
   state: "linked" | "unlinked" | "unavailable" | "off";
   tmdb_id: number | null;
   name: string;
-  link_source: "manual" | "sonarr" | null;
+  link_source: "manual" | "sonarr" | "auto" | null;
 }
 
 export interface RenamePlan {
@@ -146,7 +146,7 @@ export interface TmdbLink {
   tmdb_id: number;
   tmdb_name: string;
   tmdb_year: number | null;
-  source: "manual" | "sonarr";
+  source: "manual" | "sonarr" | "auto";
 }
 
 export interface TmdbSearch {

@@ -28,6 +28,7 @@ from services.queue_manager import QueueManager
 from services.path_service import PathService
 from services.settings_service import SettingsService
 from services.remote_daemon import RemoteDaemonService
+from services.media_files import recorder as media_files_recorder
 
 # The model owns the definition of "active"; importing it here keeps one list
 # rather than two that can drift.
@@ -353,6 +354,14 @@ class TransferCoordinator:
         
         return (False, 'failed')  # Shouldn't reach here, but return failure
     
+    def transfers_copying(self) -> bool:
+        """Whether a real transfer is copying right now (background disk work waits)."""
+        try:
+            running = self.transfer_model.get_all(statuses=['running'], include_logs=False)
+            return any(not t.get('is_simulation') for t in running or [])
+        except Exception:  # noqa: BLE001 - unknown reads as "not copying"
+            return False
+
     def _transfers_still_active(self) -> bool:
         """
         Whether any transfer still needs the remote host.
@@ -449,6 +458,15 @@ class TransferCoordinator:
                         print(f"⚠️  Backup sorting: {error}")
                 except Exception as be:
                     print(f"⚠️  Backup sorting error for {transfer_id}: {be}")
+
+                # The master media table: what this transfer put here,
+                # replaced or removed. After the backup sorting, so each line
+                # can point at the copy Backups kept. Reads only the local
+                # folder, and never fails the transfer.
+                if status == 'completed':
+                    files = media_files_recorder()
+                    if files is not None:
+                        files.transfer_finished(self.transfer_model.get(transfer_id))
 
                 # Switch the transfer server off if nothing else needs it. Done
                 # last, and after the queue has had its chance to promote the

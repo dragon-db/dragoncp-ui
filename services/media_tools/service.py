@@ -35,6 +35,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
 from services.media_tools.catalog import (
     EXTRA_SEARCH_DIRS, HELPERS, MATROSKA_EXTENSIONS, READERS, TOOLS, Tool,
@@ -504,10 +505,34 @@ class MediaToolsService:
 
     def _probe_local(self, root, lib, rel, entry, result, raw) -> Dict[str, Any]:
         full = _inside_local(root, rel)
-        prefix = self._local_prefix(result['helpers'])
-        read = self._read_local(entry, prefix, full, raw)
+        read = self._cached_read(full, entry['name'], raw)
+        if read is None:
+            prefix = self._local_prefix(result['helpers'])
+            read = self._read_local(entry, prefix, full, raw)
+            files = media_files_recorder()
+            if files is not None and read.get('ok'):
+                files.save_metadata(full, entry['name'], summary=read.get('info'),
+                                    raw=read.get('raw'), tool_version=read.get('tool_version'))
         return {'side': 'local', 'library': lib[0], 'path': rel,
                 'size': os.stat(full).st_size, **read}
+
+    @staticmethod
+    def _cached_read(full: str, tool: str, raw: bool) -> Optional[Dict[str, Any]]:
+        """
+        What `tool` read from this file last time, kept in the master media
+        table until the file changes. None when there is no such reading, or
+        when the tool's full output is wanted and wasn't kept.
+        """
+        files = media_files_recorder()
+        cached = files.cached_metadata(full, tool) if files is not None else None
+        if not cached or cached.get('summary') is None or (raw and cached.get('raw') is None):
+            return None
+        read = {'tool': tool, 'tool_version': cached.get('tool_version'), 'ok': True,
+                'seconds': None, 'error': None, 'info': cached['summary'],
+                'cached_at': cached.get('read_at')}
+        if raw:
+            read['raw'] = cached['raw']
+        return read
 
     def _probe_remote(self, root, lib, rel, entry, result, raw) -> Dict[str, Any]:
         full = _inside_remote(root, rel)

@@ -20,7 +20,7 @@ from flask import Blueprint, jsonify, request
 
 from auth import require_auth
 from env_flags import test_mode_enabled
-from models.media_item import SOURCES
+from models.media_title import SOURCES
 from services.media_index import HISTORY_FILTERS
 
 media_library_bp = Blueprint('media_library', __name__)

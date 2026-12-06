@@ -33,6 +33,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from actor import (
+    ACTOR_SYSTEM, AUTOMATED_LABEL_PREFIX, Actor, admin_actor, automated_actor, current_actor,
+)
 from env_flags import test_mode_enabled
 from security import (
     PathTraversalError, assert_path_within_bounds, validate_path_component,
@@ -40,6 +43,7 @@ from security import (
 from services.explore.identity import EpisodeKey, is_media_file
 from services.explore.inventory import FileEntry, LocalInventory, build_entry
 from services.local_library import episode_keys, normalise, year_of
+from services.media_files import recorder as media_files_recorder
 
 from . import naming
 from .tmdb import TmdbClient
@@ -104,7 +108,7 @@ class RenamesService:
     def __init__(self, config, db_manager, rename_model, store, *,
                  connectors: Optional[Callable[[], Any]] = None,
                  active_transfers: Optional[Callable[[], List[Dict[str, Any]]]] = None,
-                 media_items=None, socketio=None, notification_service=None,
+                 media_titles=None, socketio=None, notification_service=None,
                  alerts=None, sleep: Callable[[float], None] = time.sleep):
         self.config = config
         self.db = db_manager
@@ -112,7 +116,7 @@ class RenamesService:
         self.store = store
         self._connectors = connectors or _default_connectors
         self._active_transfers = active_transfers
-        self.media_items = media_items
+        self.media_titles = media_titles
         self.socketio = socketio
         self.notification_service = notification_service
         self.alerts = alerts
@@ -193,9 +197,9 @@ class RenamesService:
         for row in rows:
             if os.path.basename(str(row.get('path') or '').rstrip('/\\')) == folder:
                 return row
-        if self.media_items is not None:
+        if self.media_titles is not None:
             try:
-                item = self.media_items.get_by_folder(folder)
+                item = self.media_titles.get_by_folder(folder)
             except Exception:  # noqa: BLE001
                 item = None
             if item and item.get('source') == 'sonarr':
@@ -691,10 +695,16 @@ class RenamesService:
         # The history row exists before anything moves, and each file is saved
         # as it is renamed: whatever happens next, Undo knows what changed.
         notification_id = self._open_record(media_type, folder, src, results, trigger, actor)
+        file_actor = _file_actor(actor)
         for index, (item, result) in enumerate(zip(chosen, results)):
             self._rename_one(root, folder, item, result)
             if dry_run or result['status'] != 'success':
                 continue
+            history = media_files_recorder()
+            if history is not None:
+                history.renamed(result['local_previous_path'], result['local_new_path'],
+                              actor=file_actor, links={'webhook_source': 'rename'},
+                              detail={'rename': notification_id})
             if not self._save_files(notification_id, results):
                 for later in results[index + 1:]:
                     later.update(status='failed', message='Not tried: the history could '
@@ -997,6 +1007,12 @@ class RenamesService:
                         if not dry_run:
                             os.rename(local_new, local_old)
                             info['undone'] = True
+                            history = media_files_recorder()
+                            if history is not None:
+                                history.renamed(local_new, local_old, actor=_file_actor(actor),
+                                              links={'webhook_source': 'rename'},
+                                              summary='Rename undone',
+                                              detail={'rename': notification_id})
                             self._restore_title(media_type, folder, info)
                         restored.append(info.get('previous_name'))
                 if dry_run:
@@ -1494,8 +1510,10 @@ class RenamesService:
         show = client.show(tmdb_id)
         if show is None:
             raise RenamesError('TMDB has no such show', 404)
-        self.store.save_link(media_type, folder, tmdb_id, show.get('name') or '',
-                             show.get('year'), source='manual', linked_by=actor)
+        saved, why = self.store.save_link(media_type, folder, tmdb_id, show.get('name') or '',
+                                          show.get('year'), source='manual', linked_by=actor)
+        if not saved:
+            raise RenamesError(why or 'Could not save the link', 409)
         summary = self.check_folder(media_type, folder)
         return {'linked': self.store.link(media_type, folder), 'summary': summary}
 
@@ -1504,6 +1522,17 @@ class RenamesService:
         removed = self.store.remove_link(media_type, folder)
         summary = self.check_folder(media_type, folder)
         return {'removed': removed, 'summary': summary}
+
+
+def _file_actor(name: Optional[str]) -> Actor:
+    """Who to name in the file history: the request's person, else the name given."""
+    actor = current_actor()
+    if actor.kind != ACTOR_SYSTEM or not name:
+        return actor
+    prefix = f'{AUTOMATED_LABEL_PREFIX} / '
+    if name.startswith(prefix):
+        return automated_actor(name[len(prefix):])
+    return admin_actor(name)
 
 
 def _changed_a_file(info: Dict[str, Any]) -> bool:

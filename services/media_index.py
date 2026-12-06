@@ -4,7 +4,7 @@ The title index, and the one question the scheduler asks about a title.
 
 Two jobs, kept in one place because they share the same awkward detail:
 
-  * keeping `media_item` current as webhooks arrive and as the service's
+  * keeping `media_title` current as webhooks arrive and as the service's
     library changes;
   * answering "is anything still arriving for this season" — which needs the
     service's *own* row id, a value that is not stable and therefore cannot be
@@ -33,7 +33,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from models.media_item import SOURCE_RADARR, SOURCE_SONARR, MediaItemStore
+from models.media_title import SOURCE_RADARR, SOURCE_SONARR, MediaTitleStore
 from models.transfer import escape_like
 from services import library_compare as cmp
 from services.connectors.adapters._arr import (
@@ -95,7 +95,7 @@ class MediaIndex:
     """Keeps the title index current and answers the gate's question."""
 
     def __init__(self, db_manager, connector_service=None, config=None):
-        self.store = MediaItemStore(db_manager)
+        self.store = MediaTitleStore(db_manager)
         self._connectors = connector_service
         self.config = config
         # Presence is read from the disk, not from the transfer log. Without a
@@ -166,6 +166,7 @@ class MediaIndex:
             title_slug=notification.get('series_title_slug'),
             year=notification.get('year'),
             imdb_id=notification.get('imdb_id'),
+            tmdb_id=notification.get('tmdb_id'),
             present_in_service=1,
             last_seen_in_service_at=_now_iso(),
         )
@@ -187,7 +188,7 @@ class MediaIndex:
             last_seen_in_service_at=_now_iso(),
         )
 
-    def note_transfer(self, transfer_id: str, media_item_id: Optional[int],
+    def note_transfer(self, transfer_id: str, media_title_id: Optional[int],
                       folder_name: str = '') -> None:
         """Tie a transfer to its title, and learn the folder from it.
 
@@ -195,11 +196,11 @@ class MediaIndex:
         whatever the transfer actually used. That is the mapping the rest of the
         application has been re-deriving by string munging.
         """
-        if not media_item_id:
+        if not media_title_id:
             return
-        self.store.attach_transfer(transfer_id, media_item_id)
+        self.store.attach_transfer(transfer_id, media_title_id)
         if folder_name:
-            item = self.store.get_by_id(media_item_id)
+            item = self.store.get_by_id(media_title_id)
             if item and not item.get('local_folder'):
                 self.store.upsert(item['source'], item['external_id'],
                                   local_folder=folder_name)
@@ -339,6 +340,9 @@ class MediaIndex:
                 title_slug=row.get('titleSlug'),
                 year=row.get('year'),
                 imdb_id=row.get('imdbId'),
+                # Sonarr's catalogue names each series' TMDB id; Radarr's
+                # external id is one already.
+                tmdb_id=row.get('tmdbId') if source == SOURCE_SONARR else None,
                 present_in_service=1,
                 last_seen_in_service_at=_now_iso(),
             )
@@ -375,23 +379,23 @@ class MediaIndex:
         try:
             with self.store.db.get_connection() as conn:
                 for row in conn.execute(
-                    "SELECT media_item_id, COUNT(*) AS runs, "
+                    "SELECT media_title_id, COUNT(*) AS runs, "
                     "       MAX(created_at) AS last_at "
                     "  FROM transfers "
-                    " WHERE media_item_id IS NOT NULL AND status = 'completed' "
-                    " GROUP BY media_item_id"
+                    " WHERE media_title_id IS NOT NULL AND status = 'completed' "
+                    " GROUP BY media_title_id"
                 ):
-                    facts[row['media_item_id']] = {
+                    facts[row['media_title_id']] = {
                         'transfers': row['runs'],
                         'last_synced_at': row['last_at'],
                         'seasons': set(),
                     }
                 for row in conn.execute(
-                    "SELECT DISTINCT media_item_id, season_name FROM transfers "
-                    " WHERE media_item_id IS NOT NULL AND status = 'completed' "
+                    "SELECT DISTINCT media_title_id, season_name FROM transfers "
+                    " WHERE media_title_id IS NOT NULL AND status = 'completed' "
                     "   AND season_name IS NOT NULL AND season_name != ''"
                 ):
-                    entry = facts.setdefault(row['media_item_id'], {
+                    entry = facts.setdefault(row['media_title_id'], {
                         'transfers': 0, 'last_synced_at': None, 'seasons': set()})
                     number = _season_number(row['season_name'])
                     if number is not None:
@@ -445,11 +449,13 @@ class MediaIndex:
                     (service or {}).get('year') or item.get('year'),
                     item.get('local_folder') or '')
                 # Learned once and written down, so the next read is a lookup
-                # rather than another name comparison.
-                if folder and not item.get('local_folder'):
-                    self.store.upsert(source, item['external_id'],
-                                      local_folder=folder['folder'])
-                    item['local_folder'] = folder['folder']
+                # rather than another name comparison. A local-only row the
+                # folder scan made for it is merged in.
+                if folder and (not item.get('local_folder') or not item.get('media_type')):
+                    if self.store.set_folder(item['id'], folder.get('media_type') or '',
+                                             folder['folder']):
+                        item['local_folder'] = folder['folder']
+                        item['media_type'] = folder.get('media_type')
 
             entry = _merge(item, service, local, source, folder,
                            disk_known=on_disk is not None)

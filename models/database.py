@@ -14,6 +14,7 @@ Schema v2 Changes:
 
 import json
 import os
+import re
 import sqlite3
 import uuid
 
@@ -30,8 +31,9 @@ class DatabaseManager:
 
     def _ensure_column(self, conn, table_name: str, column_name: str, column_sql: str):
         """Add a missing column to an existing table."""
+        # table_xinfo, not table_info: the latter leaves generated columns out.
         existing_columns = {
-            row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+            row[1] for row in conn.execute(f"PRAGMA table_xinfo({table_name})").fetchall()
         }
 
         if column_name in existing_columns:
@@ -110,7 +112,327 @@ class DatabaseManager:
         conn.execute("DELETE FROM app_settings WHERE key LIKE 'DISCORD_%'")
         print("🔌 Migrated Discord settings onto the connector layer")
 
-    def _backfill_media_items(self, conn):
+    # ---- the title index -------------------------------------------------
+
+    _MEDIA_TITLE_SQL = '''
+        CREATE TABLE IF NOT EXISTS media_title (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,
+            external_id TEXT,
+            media_type TEXT,
+            service_item_id INTEGER,
+            service_item_id_seen_at DATETIME,
+            title TEXT,
+            year INTEGER,
+            title_slug TEXT,
+            imdb_id TEXT,
+            local_folder TEXT,
+            present_in_service INTEGER DEFAULT 1,
+            last_seen_in_service_at DATETIME,
+            tmdb_kind TEXT,
+            tmdb_id INTEGER,
+            tmdb_name TEXT,
+            tmdb_year INTEGER,
+            tmdb_matched_by TEXT,
+            tmdb_matched_at DATETIME,
+            tmdb_picked_by TEXT,
+            tmdb_searched_at DATETIME,
+            tmdb_poster TEXT,
+            first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            presence TEXT GENERATED ALWAYS AS ({presence}) VIRTUAL,
+            tmdb_clash_kind TEXT,
+            tmdb_clash_id INTEGER
+        )
+    '''
+
+    #: Where a title is: `local` (a folder on the media server), `arr_only`
+    #: (only in Sonarr's or Radarr's list, kept for the Library tab, the sync
+    #: and Seerr), or `gone` (a local-only title whose folder was deleted,
+    #: kept for its file history). Worked out by SQLite from the folder, so it
+    #: cannot drift from it. The Media index shows `local` only.
+    _MEDIA_TITLE_PRESENCE = (
+        "CASE WHEN local_folder IS NOT NULL THEN 'local' "
+        "WHEN source = 'local' THEN 'gone' ELSE 'arr_only' END"
+    )
+
+    # Counts are a cache of what the service said, which is why every row
+    # carries the moment it was true. A reader that cannot see the age of an
+    # answer ends up trusting a stale one.
+    _MEDIA_TITLE_SEASON_SQL = '''
+        CREATE TABLE IF NOT EXISTS media_title_season (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media_title_id INTEGER NOT NULL,
+            season_number INTEGER NOT NULL,
+            episodes_total INTEGER,
+            episodes_with_file INTEGER,
+            episodes_monitored INTEGER,
+            refreshed_at DATETIME,
+            last_synced_transfer_id TEXT,
+            last_synced_at DATETIME,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(media_title_id, season_number)
+        )
+    '''
+
+    _MEDIA_ITEM_COLUMNS = (
+        'id', 'source', 'external_id', 'media_type', 'service_item_id',
+        'service_item_id_seen_at', 'title', 'year', 'title_slug', 'imdb_id',
+        'local_folder', 'present_in_service', 'last_seen_in_service_at',
+        'first_seen_at', 'updated_at',
+    )
+
+    def _create_title_index_tables(self, conn):
+        """
+        The title table, its seasons, and the columns that point at it.
+
+        One row per show or film: every title Sonarr or Radarr lists, and
+        every folder here they do not (`source = 'local'`). Keyed by the
+        service's external id where there is one, and unique by
+        (media type, folder) and by TMDB id. See models/media_title.py.
+
+        Until this change the table was `media_item`, held only what the
+        services list, and could not take a row without a service id. It is
+        rebuilt once into `media_title`, keeping every row id, so the
+        transfers and stored versions that point at a title still do.
+
+        Plain nullable integers rather than declared foreign keys: no other
+        table in this database declares one, and SQLite does not enforce them
+        unless switched on per connection.
+        """
+        tables = self._table_names(conn)
+        if 'media_item' in tables and 'media_title' not in tables:
+            self._rename_media_item(conn, tables)
+
+        conn.execute(self._MEDIA_TITLE_SQL.format(presence=self._MEDIA_TITLE_PRESENCE))
+        conn.execute(self._MEDIA_TITLE_SEASON_SQL)
+        # TMDB's poster path ("/abc.jpg"). NULL: not looked up yet; '': TMDB
+        # has none. A path, not an address, so each screen picks its size.
+        self._ensure_column(conn, 'media_title', 'tmdb_poster', "TEXT")
+        self._ensure_column(conn, 'media_title', 'presence',
+                            f"TEXT GENERATED ALWAYS AS ({self._MEDIA_TITLE_PRESENCE}) VIRTUAL")
+        # The TMDB entry this title is, which another title already holds:
+        # set when a match is refused or taken away for that reason, cleared
+        # when the title gets an id. One show in two folders when both have a
+        # folder here (models/media_title.py, SPLIT_*).
+        self._ensure_column(conn, 'media_title', 'tmdb_clash_kind', "TEXT")
+        self._ensure_column(conn, 'media_title', 'tmdb_clash_id', "INTEGER")
+        self._ensure_column(conn, 'transfers', 'media_title_id', "INTEGER")
+        self._ensure_column(conn, 'backup_capture', 'media_title_id', "INTEGER")
+        conn.execute('DROP INDEX IF EXISTS idx_transfers_media_item')
+        conn.execute('DROP INDEX IF EXISTS idx_backup_capture_media_item')
+
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_title_folder ON media_title(local_folder)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_title_service ON media_title(source, service_item_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_title_type ON media_title(media_type)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_title_season_title ON media_title_season(media_title_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_transfers_media_title ON transfers(media_title_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_capture_media_title ON backup_capture(media_title_id)')
+
+        # Unique only where the value is there: a local-only title has no
+        # service id, and a title with no folder here has no folder. If old
+        # data already breaks one of these, the index waits (and the store
+        # still refuses new duplicates) rather than stopping the start.
+        for name, sql in (
+            ('idx_media_title_identity',
+             'ON media_title(source, external_id) WHERE external_id IS NOT NULL'),
+            ('idx_media_title_disk',
+             'ON media_title(media_type, local_folder) '
+             'WHERE local_folder IS NOT NULL AND media_type IS NOT NULL'),
+            ('idx_media_title_tmdb',
+             'ON media_title(tmdb_kind, tmdb_id) WHERE tmdb_id IS NOT NULL'),
+        ):
+            try:
+                conn.execute(f'CREATE UNIQUE INDEX IF NOT EXISTS {name} {sql}')
+            except sqlite3.IntegrityError as exc:
+                print(f"⚠️  {name} not created yet, existing rows repeat a value: {exc}")
+
+        if 'title_link' in self._table_names(conn):
+            self._fold_title_links(conn)
+
+    @staticmethod
+    def _table_names(conn) -> set:
+        return {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def _rename_media_item(self, conn, tables):
+        """`media_item` -> `media_title`, all or nothing."""
+        conn.commit()
+        conn.execute('SAVEPOINT media_title_rename')
+        try:
+            conn.execute(self._MEDIA_TITLE_SQL.format(presence=self._MEDIA_TITLE_PRESENCE))
+            old = {r[1] for r in conn.execute('PRAGMA table_info(media_item)')}
+            cols = ', '.join(c for c in self._MEDIA_ITEM_COLUMNS if c in old)
+            conn.execute(f'INSERT INTO media_title ({cols}) SELECT {cols} FROM media_item')
+            moved = conn.execute('SELECT COUNT(*) FROM media_title').fetchone()[0]
+
+            if 'media_item_season' in tables:
+                conn.execute(self._MEDIA_TITLE_SEASON_SQL)
+                conn.execute('''
+                    INSERT INTO media_title_season
+                        (id, media_title_id, season_number, episodes_total,
+                         episodes_with_file, episodes_monitored, refreshed_at,
+                         last_synced_transfer_id, last_synced_at, created_at, updated_at)
+                    SELECT id, media_item_id, season_number, episodes_total,
+                           episodes_with_file, episodes_monitored, refreshed_at,
+                           last_synced_transfer_id, last_synced_at, created_at, updated_at
+                      FROM media_item_season
+                ''')
+                conn.execute('DROP TABLE media_item_season')
+            conn.execute('DROP TABLE media_item')
+
+            for table in ('transfers', 'backup_capture'):
+                have = {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}
+                if 'media_item_id' in have and 'media_title_id' not in have:
+                    conn.execute(f'ALTER TABLE {table} RENAME COLUMN media_item_id TO media_title_id')
+
+            self._fill_title_facts(conn)
+            conn.execute('RELEASE media_title_rename')
+        except Exception:
+            conn.execute('ROLLBACK TO media_title_rename')
+            conn.execute('RELEASE media_title_rename')
+            raise
+        print(f"🧩 Renamed the title index to media_title ({moved} titles)")
+
+    @staticmethod
+    def _fill_title_facts(conn):
+        """
+        What the rows already say but the old table never wrote down: a
+        Radarr title is a film and its id is its TMDB id; a Sonarr title's
+        TMDB id is on the notifications Sonarr sent for it.
+        """
+        conn.execute("""
+            UPDATE media_title SET media_type = 'movies'
+             WHERE source = 'radarr' AND (media_type IS NULL OR media_type = '')
+        """)
+        conn.execute("""
+            UPDATE media_title
+               SET tmdb_kind = 'movie', tmdb_id = CAST(external_id AS INTEGER),
+                   tmdb_matched_by = 'radarr', tmdb_matched_at = CURRENT_TIMESTAMP
+             WHERE source = 'radarr' AND tmdb_id IS NULL
+               AND CAST(external_id AS INTEGER) > 0
+        """)
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'sonarr_webhook' not in tables:
+            return
+        have = {r[1] for r in conn.execute('PRAGMA table_info(sonarr_webhook)')}
+        if 'tmdb_id' in have:
+            rows = conn.execute("""
+                SELECT m.id, MAX(CAST(w.tmdb_id AS INTEGER))
+                  FROM media_title m
+                  JOIN sonarr_webhook w ON w.tvdb_id = m.external_id
+                 WHERE m.source = 'sonarr' AND m.tmdb_id IS NULL
+                   AND CAST(w.tmdb_id AS INTEGER) > 0
+                 GROUP BY m.id
+            """).fetchall()
+            for title_id, tmdb_id in rows:
+                if conn.execute("SELECT 1 FROM media_title WHERE tmdb_kind = 'tv' "
+                                "AND tmdb_id = ?", (tmdb_id,)).fetchone():
+                    continue
+                conn.execute("""
+                    UPDATE media_title SET tmdb_kind = 'tv', tmdb_id = ?,
+                           tmdb_matched_by = 'sonarr', tmdb_matched_at = CURRENT_TIMESTAMP
+                     WHERE id = ?
+                """, (tmdb_id, title_id))
+        if 'media_type' in have:
+            rows = conn.execute("""
+                SELECT m.id, MAX(w.media_type)
+                  FROM media_title m
+                  JOIN sonarr_webhook w ON w.tvdb_id = m.external_id
+                 WHERE m.source = 'sonarr' AND (m.media_type IS NULL OR m.media_type = '')
+                   AND w.media_type IN ('tvshows', 'anime')
+                 GROUP BY m.id
+            """).fetchall()
+            for title_id, media_type in rows:
+                conn.execute("""
+                    UPDATE media_title SET media_type = ?
+                     WHERE id = ? AND NOT EXISTS (
+                        SELECT 1 FROM media_title o
+                         WHERE o.media_type = ? AND o.local_folder = media_title.local_folder
+                           AND o.id != media_title.id)
+                """, (media_type, title_id, media_type))
+
+    def _fold_title_links(self, conn):
+        """
+        Manual TMDB picks move from `title_link` onto the title they name.
+
+        `title_link` held a TMDB show per series folder: picked by a person
+        for a series Sonarr does not have, or found from Sonarr's ids. That
+        is now the title's own TMDB id; a folder with no title row yet gets
+        a local-only one.
+        """
+        year_suffix = re.compile(r'\s*\((\d{4})\)\s*$')
+        conn.commit()
+        conn.execute('SAVEPOINT fold_title_links')
+        try:
+            moved = skipped = 0
+            rows = conn.execute(
+                'SELECT media_type, folder, tmdb_id, tmdb_name, tmdb_year, source, '
+                '       linked_by, linked_at FROM title_link').fetchall()
+            for media_type, folder, tmdb_id, name, year, source, by, at in rows:
+                kind = 'movie' if media_type == 'movies' else 'tv'
+                matched_by = 'admin' if (source or 'manual') == 'manual' else 'sonarr'
+                target = conn.execute(
+                    'SELECT id, tmdb_matched_by FROM media_title WHERE local_folder = ? '
+                    '   AND (media_type = ? OR media_type IS NULL) '
+                    ' ORDER BY media_type IS NULL LIMIT 1',
+                    (folder, media_type)).fetchone()
+                if target is None:
+                    found = year_suffix.search(folder or '')
+                    conn.execute(
+                        "INSERT INTO media_title (source, media_type, local_folder, title, "
+                        "year, present_in_service) VALUES ('local', ?, ?, ?, ?, 0)",
+                        (media_type, folder, year_suffix.sub('', folder or '') or folder,
+                         int(found.group(1)) if found else None))
+                    target = (conn.execute('SELECT last_insert_rowid()').fetchone()[0], None)
+                elif target[1] == 'admin' and matched_by != 'admin':
+                    skipped += 1
+                    continue
+                if conn.execute('SELECT 1 FROM media_title WHERE tmdb_kind = ? AND tmdb_id = ? '
+                                'AND id != ?', (kind, tmdb_id, target[0])).fetchone():
+                    skipped += 1
+                    continue
+                conn.execute('''
+                    UPDATE media_title
+                       SET media_type = COALESCE(media_type, ?), tmdb_kind = ?, tmdb_id = ?,
+                           tmdb_name = ?, tmdb_year = ?, tmdb_matched_by = ?,
+                           tmdb_matched_at = ?, tmdb_picked_by = ?,
+                           updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?
+                ''', (media_type, kind, tmdb_id, name, year, matched_by, at,
+                      by if matched_by == 'admin' else None, target[0]))
+                moved += 1
+            conn.execute('DROP TABLE title_link')
+            conn.execute('RELEASE fold_title_links')
+        except Exception:
+            conn.execute('ROLLBACK TO fold_title_links')
+            conn.execute('RELEASE fold_title_links')
+            raise
+        if moved or skipped:
+            print(f"🧩 Moved {moved} TMDB picks onto their titles"
+                  + (f", {skipped} already taken" if skipped else ''))
+
+    @staticmethod
+    def _insert_title(conn, values: dict) -> bool:
+        """One backfilled title. A folder or TMDB id another row already
+        holds is left off rather than losing the title."""
+        for drop in ((), ('local_folder',),
+                     ('local_folder', 'tmdb_kind', 'tmdb_id', 'tmdb_matched_by')):
+            row = {k: v for k, v in values.items() if k not in drop and v not in (None, '')}
+            cols = ', '.join(row)
+            try:
+                conn.execute(f"INSERT INTO media_title ({cols}) "
+                             f"VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+                return True
+            except sqlite3.IntegrityError:
+                if conn.execute('SELECT 1 FROM media_title WHERE source = ? AND external_id = ?',
+                                (values['source'], values['external_id'])).fetchone():
+                    return False
+        return False
+
+    def _backfill_media_titles(self, conn):
         """
         Build the title index out of rows this database already holds.
 
@@ -123,6 +445,8 @@ class DatabaseManager:
         Runs once: guarded on the table being empty rather than on a version
         number, so it is safe on every start and safe to run twice. An install
         with no history gets an empty table and fills it as webhooks arrive.
+        Local-only folders are added by the folder scan, not here: that needs
+        the library paths, which the database does not know.
 
         A title string is used in exactly one place here — attributing the
         transfers that were started by hand or by Explore and so never carried
@@ -130,14 +454,10 @@ class DatabaseManager:
         every operation, and anything it cannot match is left null and shown as
         unattributed rather than guessed at.
         """
-        if conn.execute('SELECT COUNT(*) FROM media_item').fetchone()[0] > 0:
+        if conn.execute('SELECT COUNT(*) FROM media_title').fetchone()[0] > 0:
             return
 
-        def _tables():
-            return {r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'")}
-
-        present = _tables()
+        present = self._table_names(conn)
         made = 0
 
         # -- series, keyed by tvdb_id ---------------------------------------
@@ -149,28 +469,32 @@ class DatabaseManager:
                        MAX(imdb_id)           AS imdb_id,
                        MAX(series_id)         AS service_item_id,
                        MAX(year)              AS year,
-                       MAX(media_type)        AS media_type
+                       MAX(media_type)        AS media_type,
+                       MAX(CAST(tmdb_id AS INTEGER)) AS tmdb_id
                   FROM sonarr_webhook
                  WHERE tvdb_id IS NOT NULL AND tvdb_id != ''
                  GROUP BY tvdb_id
             """).fetchall()
             # Positional rather than by name: this connection is the plain one
             # init_database opens, without a row factory.
-            for tvdb_id, title, slug, imdb_id, service_item_id, year, media_type in rows:
+            for tvdb_id, title, slug, imdb_id, service_item_id, year, media_type, tmdb_id in rows:
                 folder = conn.execute("""
                     SELECT t.folder_name FROM transfers t
                       JOIN sonarr_webhook w ON w.transfer_id = t.transfer_id
                      WHERE w.tvdb_id = ? AND t.folder_name IS NOT NULL
                      ORDER BY t.created_at DESC LIMIT 1
                 """, (tvdb_id,)).fetchone()
-                conn.execute("""
-                    INSERT OR IGNORE INTO media_item
-                        (source, external_id, media_type, service_item_id, title,
-                         year, title_slug, imdb_id, local_folder)
-                    VALUES ('sonarr', ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (str(tvdb_id), media_type, service_item_id, title, year,
-                      slug, imdb_id, folder[0] if folder else None))
-                made += 1
+                has_tmdb = bool(tmdb_id and tmdb_id > 0)
+                made += self._insert_title(conn, {
+                    'source': 'sonarr', 'external_id': str(tvdb_id),
+                    'media_type': media_type if media_type in ('tvshows', 'anime') else None,
+                    'service_item_id': service_item_id, 'title': title, 'year': year,
+                    'title_slug': slug, 'imdb_id': imdb_id,
+                    'local_folder': folder[0] if folder else None,
+                    'tmdb_kind': 'tv' if has_tmdb else None,
+                    'tmdb_id': tmdb_id if has_tmdb else None,
+                    'tmdb_matched_by': 'sonarr' if has_tmdb else None,
+                })
 
         # -- films, keyed by tmdb_id ----------------------------------------
         if 'radarr_webhook' in present:
@@ -190,14 +514,18 @@ class DatabaseManager:
                      WHERE w.tmdb_id = ? AND t.folder_name IS NOT NULL
                      ORDER BY t.created_at DESC LIMIT 1
                 """, (tmdb_id,)).fetchone()
-                conn.execute("""
-                    INSERT OR IGNORE INTO media_item
-                        (source, external_id, media_type, title, year,
-                         imdb_id, local_folder)
-                    VALUES ('radarr', ?, 'movies', ?, ?, ?, ?)
-                """, (str(tmdb_id), title, year, imdb_id,
-                      folder[0] if folder else None))
-                made += 1
+                try:
+                    number = int(tmdb_id)
+                except (TypeError, ValueError):
+                    number = 0
+                made += self._insert_title(conn, {
+                    'source': 'radarr', 'external_id': str(tmdb_id), 'media_type': 'movies',
+                    'title': title, 'year': year, 'imdb_id': imdb_id,
+                    'local_folder': folder[0] if folder else None,
+                    'tmdb_kind': 'movie' if number > 0 else None,
+                    'tmdb_id': number if number > 0 else None,
+                    'tmdb_matched_by': 'radarr' if number > 0 else None,
+                })
 
         if not made:
             return
@@ -209,13 +537,13 @@ class DatabaseManager:
             if wh not in present:
                 continue
             cur = conn.execute(f"""
-                UPDATE transfers SET media_item_id = (
-                    SELECT m.id FROM media_item m
+                UPDATE transfers SET media_title_id = (
+                    SELECT m.id FROM media_title m
                       JOIN {wh} w ON w.{col} = m.external_id
                      WHERE w.transfer_id = transfers.transfer_id
                        AND m.source = '{src}'
                      LIMIT 1)
-                 WHERE media_item_id IS NULL
+                 WHERE media_title_id IS NULL
                    AND transfer_id IN (SELECT transfer_id FROM {wh}
                                         WHERE transfer_id IS NOT NULL)
             """)
@@ -223,29 +551,29 @@ class DatabaseManager:
 
         # -- then, and only then, by folder name -----------------------------
         by_name = conn.execute("""
-            UPDATE transfers SET media_item_id = (
-                SELECT m.id FROM media_item m
+            UPDATE transfers SET media_title_id = (
+                SELECT m.id FROM media_title m
                  WHERE m.local_folder = transfers.folder_name LIMIT 1)
-             WHERE media_item_id IS NULL AND folder_name IS NOT NULL
-               AND EXISTS (SELECT 1 FROM media_item m
+             WHERE media_title_id IS NULL AND folder_name IS NOT NULL
+               AND EXISTS (SELECT 1 FROM media_title m
                             WHERE m.local_folder = transfers.folder_name)
         """).rowcount or 0
 
         # -- stored versions follow their transfer, or their folder ----------
         if 'backup_capture' in present:
             conn.execute("""
-                UPDATE backup_capture SET media_item_id = (
-                    SELECT t.media_item_id FROM transfers t
+                UPDATE backup_capture SET media_title_id = (
+                    SELECT t.media_title_id FROM transfers t
                      WHERE t.transfer_id = backup_capture.source_transfer_id
-                       AND t.media_item_id IS NOT NULL LIMIT 1)
-                 WHERE media_item_id IS NULL AND source_transfer_id IS NOT NULL
+                       AND t.media_title_id IS NOT NULL LIMIT 1)
+                 WHERE media_title_id IS NULL AND source_transfer_id IS NOT NULL
             """)
             conn.execute("""
-                UPDATE backup_capture SET media_item_id = (
-                    SELECT m.id FROM media_item m
+                UPDATE backup_capture SET media_title_id = (
+                    SELECT m.id FROM media_title m
                      WHERE m.local_folder = backup_capture.title LIMIT 1)
-                 WHERE media_item_id IS NULL AND title IS NOT NULL
-                   AND EXISTS (SELECT 1 FROM media_item m
+                 WHERE media_title_id IS NULL AND title IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM media_title m
                                 WHERE m.local_folder = backup_capture.title)
             """)
 
@@ -314,6 +642,111 @@ class DatabaseManager:
             )
         ''')
 
+    def _create_media_file_tables(self, conn):
+        """
+        The master media table: one row per video file on the media server,
+        its history, and what an MKV tool read from it (TASK-034).
+
+        `media_file.id` is the file's identity and never changes: a rename,
+        an upgrade to a new file for the same episode, or an edit updates the
+        row in place, so one episode keeps one timeline. A removed file keeps
+        its row (`state = removed`) and gets it back if a file returns to that
+        path. Every change writes the row and one `media_file_event` in the
+        same transaction (models/media_file.py), so the two never disagree.
+        """
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_file (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_type TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                media_title_id INTEGER,
+                slot_key TEXT,
+                season INTEGER,
+                episode INTEGER,
+                episode_last INTEGER,
+                absolute_episode INTEGER,
+                size INTEGER NOT NULL,
+                mtime INTEGER NOT NULL,
+                inode INTEGER,
+                device INTEGER,
+                quick_hash TEXT,
+                full_hash TEXT,
+                full_hash_at DATETIME,
+                segment_uid TEXT,
+                arrived_at DATETIME,
+                arrived_via TEXT,
+                remote_size INTEGER,
+                remote_mtime INTEGER,
+                service_file_id INTEGER,
+                quality TEXT,
+                last_synced_at DATETIME,
+                last_transfer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'arrived',
+                last_recipe TEXT,
+                first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_checked_at DATETIME,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (media_type, rel_path)
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_title '
+                     'ON media_file (media_title_id, season, episode)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_slot ON media_file (slot_key)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_inode ON media_file (device, inode)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_quick ON media_file (quick_hash)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_full ON media_file (full_hash)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_state ON media_file (state)')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_file_event (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_file_id INTEGER NOT NULL,
+                at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                kind TEXT NOT NULL,
+                actor_kind TEXT NOT NULL,
+                actor_name TEXT NOT NULL,
+                actor_account_id INTEGER,
+                summary TEXT NOT NULL,
+                path_before TEXT,
+                path_after TEXT,
+                size_before INTEGER,
+                size_after INTEGER,
+                hash_before TEXT,
+                hash_after TEXT,
+                transfer_id TEXT,
+                webhook_source TEXT,
+                webhook_id INTEGER,
+                backup_capture_id TEXT,
+                edit_job_id TEXT,
+                detail TEXT
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_event_file '
+                     'ON media_file_event (media_file_id, id DESC)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_event_transfer '
+                     'ON media_file_event (transfer_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_event_backup '
+                     'ON media_file_event (backup_capture_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_event_edit '
+                     'ON media_file_event (edit_job_id)')
+        # What an MKV tool read, kept until the file changes: `for_size` and
+        # `for_mtime` are the file as it was read; a row that no longer
+        # matches the file is stale and is read again.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_file_metadata (
+                media_file_id INTEGER NOT NULL,
+                tool TEXT NOT NULL,
+                tool_version TEXT,
+                read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                for_size INTEGER NOT NULL,
+                for_mtime INTEGER NOT NULL,
+                summary TEXT,
+                raw TEXT,
+                PRIMARY KEY (media_file_id, tool)
+            )
+        ''')
+        self._ensure_column(conn, 'media_edit', 'media_file_id', 'INTEGER')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_edit_file ON media_edit (media_file_id)')
+
     def _create_title_tables(self, conn):
         """Renames from Explore (TASK-028): titles, where they came from, who ran what."""
         # Who started a rename, and whether it was put back. Rows from before
@@ -340,21 +773,6 @@ class DatabaseManager:
                 detail TEXT,
                 notified_ready INTEGER DEFAULT 0,
                 checked_at DATETIME,
-                PRIMARY KEY (media_type, folder)
-            )
-        ''')
-        # A series folder matched to a TMDB show: picked by a person for a
-        # series Sonarr does not have, or found from Sonarr's own ids.
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS title_link (
-                media_type TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                tmdb_id INTEGER NOT NULL,
-                tmdb_name TEXT,
-                tmdb_year INTEGER,
-                source TEXT NOT NULL DEFAULT 'manual',
-                linked_by TEXT,
-                linked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (media_type, folder)
             )
         ''')
@@ -1095,58 +1513,9 @@ class DatabaseManager:
             self._ensure_column(conn, 'backup_capture', 'restored_by_account_id', "INTEGER")
 
             # ---- the title index ------------------------------------------
-            # One row per title, keyed by the identifier the service will not
-            # change: tvdbId for Sonarr, tmdbId for Radarr. See
-            # models/media_item.py for why neither the service's own row id nor
-            # the title itself can play that part.
-            conn.execute('''
-                CREATE TABLE IF NOT EXISTS media_item (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    source TEXT NOT NULL,
-                    external_id TEXT NOT NULL,
-                    media_type TEXT,
-                    service_item_id INTEGER,
-                    service_item_id_seen_at DATETIME,
-                    title TEXT,
-                    year INTEGER,
-                    title_slug TEXT,
-                    imdb_id TEXT,
-                    local_folder TEXT,
-                    present_in_service INTEGER DEFAULT 1,
-                    last_seen_in_service_at DATETIME,
-                    first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(source, external_id)
-                )
-            ''')
-
-            # Counts are a cache of what the service said, which is why every
-            # row carries the moment it was true. A reader that cannot see the
-            # age of an answer ends up trusting a stale one.
-            conn.execute('''
-                CREATE TABLE IF NOT EXISTS media_item_season (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    media_item_id INTEGER NOT NULL,
-                    season_number INTEGER NOT NULL,
-                    episodes_total INTEGER,
-                    episodes_with_file INTEGER,
-                    episodes_monitored INTEGER,
-                    refreshed_at DATETIME,
-                    last_synced_transfer_id TEXT,
-                    last_synced_at DATETIME,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(media_item_id, season_number)
-                )
-            ''')
-
-            # Plain nullable integers rather than declared foreign keys: no
-            # other table in this database declares one, SQLite does not enforce
-            # them unless switched on per connection, and adding constraints to
-            # only the newest relationships would change delete behaviour in one
-            # corner of a schema that is otherwise consistent.
-            self._ensure_column(conn, 'transfers', 'media_item_id', "INTEGER")
-            self._ensure_column(conn, 'backup_capture', 'media_item_id', "INTEGER")
+            # One row per show or film, local-only ones too. See
+            # models/media_title.py.
+            self._create_title_index_tables(conn)
 
             # ---- what the library sweep has already seen -------------------
             # Without this the sweep has no memory: it re-derives the same gap
@@ -1181,13 +1550,6 @@ class DatabaseManager:
             ''')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_sweep_finding_open '
                          'ON sweep_finding(source, resolved_at)')
-
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_media_item_folder ON media_item(local_folder)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_media_item_service ON media_item(source, service_item_id)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_media_item_type ON media_item(media_type)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_media_item_season_item ON media_item_season(media_item_id)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_transfers_media_item ON transfers(media_item_id)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_capture_media_item ON backup_capture(media_item_id)')
 
             conn.execute('CREATE INDEX IF NOT EXISTS idx_activity_occurred ON activity(occurred_at DESC)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_activity_actor ON activity(actor_account_id)')
@@ -1333,9 +1695,10 @@ class DatabaseManager:
             self._create_jellyfin_tables(conn)
             self._create_seerr_tables(conn)
             self._create_media_edit_tables(conn)
+            self._create_media_file_tables(conn)
 
             self._migrate_discord_to_connector(conn)
-            self._backfill_media_items(conn)
+            self._backfill_media_titles(conn)
 
             conn.commit()
         

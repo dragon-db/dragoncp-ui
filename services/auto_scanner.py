@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from activity_log import record
 from actor import AUTO_SCANNER, acting_as
-from models.media_item import SOURCE_RADARR, SOURCE_SONARR
+from models.media_title import SOURCE_RADARR, SOURCE_SONARR
 from models.sync_run import utc_now
 from services.sync_engine import stages as S
 from services.sync_engine.coverage import last_copies

@@ -97,6 +97,8 @@ tags:
     description: Seerr's admin side - requests, where approved ones have got to, and issues
   - name: Media Tools
     description: Which of MKVToolNix, ffprobe and MediaInfo each machine has, and one file's basic information. Read only
+  - name: Media Index
+    description: Every show and film folder on the media server, with its TMDB id
 
 security:
   - bearerAuth: []
@@ -435,6 +437,33 @@ components:
             chapters: { type: integer, nullable: true }
             errors: { type: array, items: { type: string } }
             warnings: { type: array, items: { type: string } }
+    MediaTitle:
+      type: object
+      properties:
+        id: { type: integer }
+        source: { type: string, enum: [sonarr, radarr, local] }
+        media_type: { type: string, nullable: true, enum: [movies, tvshows, anime] }
+        folder: { type: string, nullable: true }
+        title: { type: string, nullable: true }
+        year: { type: integer, nullable: true }
+        in_service: { type: boolean }
+        tmdb:
+          type: object
+          nullable: true
+          properties:
+            kind: { type: string, enum: [movie, tv] }
+            id: { type: integer }
+            name: { type: string, nullable: true }
+            year: { type: integer, nullable: true }
+            matched_by: { type: string, enum: [radarr, sonarr, auto, admin] }
+            matched_at: { type: string, nullable: true }
+            picked_by: { type: string, nullable: true }
+            poster:
+              type: string
+              nullable: true
+              description: TMDB poster path; the picture is https://image.tmdb.org/t/p/<width><path>. Null when TMDB has none or it is not looked up yet
+        tmdb_none: { type: boolean }
+        searched_at: { type: string, nullable: true }
     MediaToolsSide:
       type: object
       properties:
@@ -6269,3 +6298,251 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404': { description: No such job }
         '409': { description: Still running, already undone, a rehearsal, or nothing to undo }
+  /media-titles:
+    get:
+      tags: [Media Index]
+      summary: Title counts, TMDB coverage and the scan's state. Walks nothing, asks nothing
+      responses:
+        '200':
+          description: Counts and scan state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  summary: { type: object, description: 'Titles with a folder here only (presence local): total, by_source, by_type, tmdb {matched, by, needs_pick, waiting, none, split}' }
+                  splits: { type: array, items: { type: object }, description: 'Shows in more than one folder here: tmdb {kind, id, name, year}, titles [{id, folder, media_type, source}], the holder first' }
+                  scan: { type: object, description: 'running, phase (catalogues|folders|tmdb|posters|posters-again|done|failed), done, total, result, error' }
+                  tmdb_key: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-titles/scan:
+    post:
+      tags: [Media Index]
+      summary: Read Sonarr/Radarr title lists, list the library folders, match TMDB ids, then find posters, in the background
+      responses:
+        '202':
+          description: Started, or already running (`started` false)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  started: { type: boolean }
+                  scan: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-titles/list:
+    get:
+      tags: [Media Index]
+      summary: One page of titles with a folder here, with their file counts, search and filters, and the count per TMDB state
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string }, description: 'Folder, title or TMDB name; a number also matches a TMDB id' }
+        - { name: library, in: query, required: false, schema: { type: string, enum: [movies, tvshows, anime] } }
+        - { name: state, in: query, required: false, schema: { type: string, enum: [matched, split, pick, waiting, none] } }
+        - { name: sort, in: query, required: false, schema: { type: string, enum: [name, size, files, year], default: name }, description: 'size and files biggest first, year newest first; the folder name breaks ties' }
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
+        - { name: offset, in: query, required: false, schema: { type: integer, default: 0, minimum: 0 } }
+      responses:
+        '200':
+          description: One page of titles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  titles: { type: array, items: { $ref: '#/components/schemas/MediaTitle' }, description: 'Each also has files {count, bytes}' }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+                  counts: { type: object, description: 'all, matched, split, pick, waiting, none; follow q and library, not state. Each title also has split_with [{id, folder}]' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-titles/unmatched:
+    get:
+      tags: [Media Index]
+      summary: Titles with a folder here and no TMDB id that nobody has ruled out
+      responses:
+        '200':
+          description: The titles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  titles: { type: array, items: { $ref: '#/components/schemas/MediaTitle' } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-titles/{title_id}/tmdb-search:
+    get:
+      tags: [Media Index]
+      summary: What TMDB has for one title; the folder's name and year unless `q` is given
+      parameters:
+        - { name: title_id, in: path, required: true, schema: { type: integer } }
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: year, in: query, required: false, schema: { type: integer } }
+      responses:
+        '200': { description: '`title`, `query`, `kind` (movie|tv), `results` (tmdb_id, name, original_name, year, overview, poster_path, held_by {id, folder, source} or null)' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: No such title }
+        '409': { description: No TMDB key is set }
+        '502': { description: TMDB did not answer }
+  /media-titles/{title_id}/tmdb:
+    put:
+      tags: [Media Index]
+      summary: A person's TMDB pick. Nothing automatic replaces it
+      parameters:
+        - { name: title_id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tmdb_id]
+              properties:
+                tmdb_id: { type: integer }
+      responses:
+        '200':
+          description: The title
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  title: { $ref: '#/components/schemas/MediaTitle' }
+                  took_from: { type: object, nullable: true, description: 'id, folder: the folder here that held this entry and lost it to the pick' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: No such title, or TMDB has no such entry }
+        '409': { description: No TMDB key, or another folder has this TMDB id by a pick of its own (named in the error) }
+    delete:
+      tags: [Media Index]
+      summary: '`none=1`: not on TMDB, stop asking. Otherwise forget the id so the next scan looks again'
+      parameters:
+        - { name: title_id, in: path, required: true, schema: { type: integer } }
+        - { name: none, in: query, required: false, schema: { type: string, enum: ['1'] } }
+      responses:
+        '200': { description: The title }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: No such title }
+  /media-files:
+    get:
+      tags: [Media Index]
+      summary: The master media table's counts, the index's state, and which libraries are filled. Walks nothing
+      responses:
+        '200':
+          description: Counts and index state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  summary: { type: object, description: 'files, bytes, edited, removed, full_hashed, no_title, events, last_event_at, libraries {type: counts}' }
+                  index: { type: object, description: 'running, phase (listing|reading|fixing|done|failed), listed, done, total, paused, fix {library, finding, expect} while recording, result {libraries, stopped, fixed {library, finding, expect, found, done, skipped, refused}}, error' }
+                  filled: { type: object, description: 'library -> when its first fill finished' }
+                  last_run: { type: object, nullable: true, description: 'finished_at, ok, result; kept over a restart' }
+                  libraries: { type: array, items: { type: string, enum: [movies, tvshows, anime] } }
+                  test_mode: { type: boolean, description: 'No change to a file is recorded; the index and its check still run' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-files/index:
+    post:
+      tags: [Media Index]
+      summary: First fill of libraries not filled yet (stat + 2 MiB read per file), a stat-only check of the rest, in the background
+      responses:
+        '202':
+          description: Started, or already running (`started` false)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  started: { type: boolean }
+                  index: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [Media Index]
+      summary: Stop the index. Files already read stay
+      responses:
+        '200': { description: '`stopping` false when none runs' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-files/fix:
+    post:
+      tags: [Media Index]
+      summary: Record one kind of check finding in one library (moved, new, missing, changed), in the background, after checking again
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [library, finding, expect]
+              properties:
+                library: { type: string, enum: [movies, tvshows, anime] }
+                finding: { type: string, enum: [moved, new, missing, changed] }
+                expect: { type: integer, minimum: 1, description: 'How many the check listed; nothing is recorded if the fresh count differs' }
+      responses:
+        '202':
+          description: Started, or the index or another fix is running (`started` false)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  started: { type: boolean }
+                  index: { type: object }
+        '400': { description: 'Unknown finding, library not set or not filled yet, or expect below 1' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-files/list:
+    get:
+      tags: [Media Index]
+      summary: One page of files, each with its newest history line, and the count per state
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string }, description: 'Part of the path inside the library' }
+        - { name: library, in: query, required: false, schema: { type: string, enum: [movies, tvshows, anime] } }
+        - { name: state, in: query, required: false, schema: { type: string, enum: [here, changed, edited, removed] } }
+        - { name: title, in: query, required: false, schema: { type: integer }, description: 'Only this media_title id' }
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
+        - { name: offset, in: query, required: false, schema: { type: integer, default: 0, minimum: 0 } }
+      responses:
+        '200':
+          description: One page of files
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  files: { type: array, items: { type: object }, description: 'id, media_type, rel_path, size, state, title_folder, title_poster, last_kind, last_at, last_summary, last_actor, event_count, …' }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+                  counts: { type: object, description: 'all, here, changed, edited, removed; follow q, library and title, not state' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /media-files/{file_id}:
+    get:
+      tags: [Media Index]
+      summary: One file's row, its title and its history, newest first
+      parameters:
+        - { name: file_id, in: path, required: true, schema: { type: integer } }
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 100, maximum: 1000 } }
+      responses:
+        '200': { description: '`file` (the media_file row), `title` (id, folder, title, year, source, tmdb_id, media_type, poster, or null) and `events` (media_file_event rows, `detail` parsed)' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: No such file }
