@@ -388,6 +388,7 @@ init_media_tools_routes(media_tools_service)
 track_edit_service = TrackEditService(config, db_manager, media_tools_service,
                                       coordinator=transfer_coordinator)
 track_edit_service.purge_work_dir()
+track_edit_service.recover_interrupted_jobs()
 init_track_edit_routes(track_edit_service)
 explore_service.set_edit_ledger(track_edit_service.edited_sizes)
 

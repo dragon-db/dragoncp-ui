@@ -398,6 +398,39 @@ class TransferCoordinator:
         except Exception as error:  # noqa: BLE001 - housekeeping only
             print(f"⚠️  Could not release the transfer server: {error}")
 
+    def _record_what_changed(self, transfer_id: str, status: str) -> None:
+        """
+        File what a finished transfer displaced into Backups, then write its
+        files into the master media table. Both read the destination folder,
+        so this runs before the folder is given to the next transfer. Neither
+        step can fail the transfer.
+        """
+        # File whatever this transfer displaced into the backup tree,
+        # index it, and apply retention. A transfer that displaced
+        # nothing finds an empty staging folder and creates nothing.
+        try:
+            summary = self.backups.sort_after_transfer(transfer_id)
+            if summary.get('captures'):
+                print(
+                    f"💾 Backed up {summary['files']} file(s) into "
+                    f"{summary['captures']} version(s)"
+                )
+            for error in summary.get('errors', []):
+                print(f"⚠️  Backup sorting: {error}")
+        except Exception as be:
+            print(f"⚠️  Backup sorting error for {transfer_id}: {be}")
+
+        # The master media table: what this transfer put here, replaced or
+        # removed. After the backup sorting, so each line can point at the
+        # copy Backups kept. Reads only the local folder.
+        if status == 'completed':
+            try:
+                files = media_files_recorder()
+                if files is not None:
+                    files.transfer_finished(self.transfer_model.get(transfer_id))
+            except Exception as fe:
+                print(f"⚠️  File history error for {transfer_id}: {fe}")
+
     def _post_transfer_completion(self, transfer_id: str):
         """Wait for transfer to complete, then finalize backup and send notifications"""
         # Poll until transfer is no longer running
@@ -425,10 +458,16 @@ class TransferCoordinator:
                     self._release_fast_route()
                     break
 
-                # Unregister from queue manager (will promote next queued transfer)
-                # Pass dest_path for path-specific queue promotion
                 print(f"🏁 Transfer {transfer_id} finished with status: {status}")
-                self.queue_manager.unregister_transfer(transfer_id, dest_path)
+                try:
+                    # While the folder is still this transfer's: freeing it
+                    # starts the next transfer waiting for the same folder,
+                    # whose files would be read as this one's.
+                    self._record_what_changed(transfer_id, status)
+                finally:
+                    # Unregister from queue manager (will promote next queued transfer)
+                    # Pass dest_path for path-specific queue promotion
+                    self.queue_manager.unregister_transfer(transfer_id, dest_path)
 
                 if transfer and transfer.get('sync_run_id') and getattr(self, 'sync_engine', None):
                     # The pipeline's Finish and Tell stages: webhooks marked,
@@ -443,30 +482,6 @@ class TransferCoordinator:
                             self.notification_service.send_discord_notification(transfer_id, status)
                         except Exception as de:
                             print(f"⚠️  Discord notification error for {transfer_id}: {de}")
-                
-                # File whatever this transfer displaced into the backup tree,
-                # index it, and apply retention. A transfer that displaced
-                # nothing finds an empty staging folder and creates nothing.
-                try:
-                    summary = self.backups.sort_after_transfer(transfer_id)
-                    if summary.get('captures'):
-                        print(
-                            f"💾 Backed up {summary['files']} file(s) into "
-                            f"{summary['captures']} version(s)"
-                        )
-                    for error in summary.get('errors', []):
-                        print(f"⚠️  Backup sorting: {error}")
-                except Exception as be:
-                    print(f"⚠️  Backup sorting error for {transfer_id}: {be}")
-
-                # The master media table: what this transfer put here,
-                # replaced or removed. After the backup sorting, so each line
-                # can point at the copy Backups kept. Reads only the local
-                # folder, and never fails the transfer.
-                if status == 'completed':
-                    files = media_files_recorder()
-                    if files is not None:
-                        files.transfer_finished(self.transfer_model.get(transfer_id))
 
                 # Switch the transfer server off if nothing else needs it. Done
                 # last, and after the queue has had its chance to promote the

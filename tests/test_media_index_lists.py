@@ -264,11 +264,33 @@ class RouteTests(_Base):
         self.files._thread.join(10)
         os.rename(os.path.dirname(os.path.dirname(old)),
                   os.path.join(self.roots['tvshows'], 'Example Show (2020)'))
-        answer = self.client.post('/api/media-files/fix', json=body)
+        self.files.start_index(ADMIN)
+        self.files._thread.join(10)
+
+        def result():
+            return self.client.get('/api/media-files').get_json()['index']['result']
+
+        check = result()['libraries']['tvshows']
+        self.assertEqual(check['moved'], 1)
+        missing = self.client.post('/api/media-files/fix', json=body)
+        self.assertEqual(missing.status_code, 400, 'the approval must say what was listed')
+        self.assertIn('Check files again', missing.get_json()['error'])
+
+        # The right count for a list that is not the one on disk: nothing recorded.
+        stale = self.client.post('/api/media-files/fix', json=dict(body, token='0' * 64))
+        self.assertEqual(stale.status_code, 202)
+        self.files._thread.join(10)
+        fixed = result()['fixed']
+        self.assertEqual(fixed['done'], 0)
+        self.assertIn('The disk changed since the check', fixed['refused'])
+        self.assertNotIn('token', fixed)
+
+        answer = self.client.post('/api/media-files/fix',
+                                  json=dict(body, token=check['tokens']['moved']))
         self.assertEqual(answer.status_code, 202)
         self.assertTrue(answer.get_json()['started'])
         self.files._thread.join(10)
-        fixed = self.client.get('/api/media-files').get_json()['index']['result']['fixed']
+        fixed = result()['fixed']
         self.assertEqual((fixed['done'], fixed['refused']), (1, None))
         line = self.client.get('/api/media-files/list').get_json()['files'][0]
         self.assertEqual((line['rel_path'], line['last_kind'], line['last_actor']),

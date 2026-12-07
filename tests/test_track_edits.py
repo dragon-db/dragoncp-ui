@@ -20,7 +20,12 @@ Pins:
   * a file that changed since the preview is refused; a title a sync is
     copying into is refused, and the folder is held while a job runs;
   * Explore compares an edited file at its size before the edit, so a
-    rewritten file is In sync, not Upgrade.
+    rewritten file is In sync, not Upgrade;
+  * a job that cannot start gives its folder back and leaves nothing running;
+  * edits stack: undoing a rename leaves the removal beneath it recognised
+    and undoable, and Undo stays open until every file is back;
+  * at start-up a job a restart cut short is closed and its files can be put
+    back, and the work folder is left alone in test mode.
 
 The MKV files are made here by mkvmerge from made-up subtitles; no real
 media is involved. Those tests skip where MKVToolNix is not installed.
@@ -29,6 +34,7 @@ media is involved. Those tests skip where MKVToolNix is not installed.
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -36,6 +42,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -511,6 +518,195 @@ class TrackEditFileTests(unittest.TestCase):
         self.assertEqual(preview['totals']['changed_files'], 0)
         with self.assertRaises(TrackEditError):
             self.service.apply('tvshows', self.files, recipe, {}, self.stamps(preview))
+
+    # ---------------------------------------------------------------- a start that fails
+
+    def test_a_job_that_cannot_start_gives_the_folder_back(self):
+        queue = self.coordinator.queue_manager
+        folder = os.path.join(os.path.realpath(self.library), SHOW)
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+
+        def apply():
+            return self.service.apply('tvshows', self.files, self.recipe(), {},
+                                      self.stamps(preview))
+
+        with patch.object(self.service, '_insert_job',
+                          side_effect=sqlite3.OperationalError('database is locked')):
+            with self.assertRaises(sqlite3.OperationalError):
+                apply()
+        self.assertEqual(queue.held, {}, 'a sync to the title is not kept out')
+        self.assertFalse(queue.check_duplicate_destination(folder)[0])
+        self.assertIsNone(self.service._running)
+        self.assertEqual(self.service._jobs, {})
+
+        class NoThread:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        with patch('services.media_tools.track_edits.threading.Thread', NoThread):
+            with self.assertRaises(RuntimeError):
+                apply()
+        self.assertEqual(queue.held, {})
+        self.assertIsNone(self.service._running)
+        with self.db.get_connection() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM media_edit_job').fetchone()[0], 0,
+                             'no job left "running" for good')
+
+        job = self.wait(apply())
+        self.assertEqual((job['status'], job['done']), ('done', 2), job)
+
+    # ---------------------------------------------------------------- stacked edits
+
+    def edit(self, rel, recipe, overrides=None):
+        overrides = parse_overrides(overrides or {})
+        preview = self.service.preview('tvshows', [rel], recipe, overrides)
+        job = self.wait(self.service.apply('tvshows', [rel], recipe, overrides,
+                                           self.stamps(preview)))
+        self.assertEqual(job['status'], 'done', job)
+        return job, preview['files'][0]
+
+    def edited_from(self, rel):
+        st = os.stat(os.path.join(self.library, rel))
+        return self.service.edited_sizes('tvshows', [(rel, st.st_size, int(st.st_mtime))])
+
+    def next_second(self):
+        """A file's time is kept in whole seconds; each step must land in its own."""
+        time.sleep(1.1)
+
+    def test_undoing_a_rename_keeps_the_removal_beneath_it(self):
+        rel = self.files[0]
+        full = os.path.join(self.library, rel)
+        self.age(rel)
+        size = os.path.getsize(full)
+        keep = {'video': 'keep', 'audio': 'keep', 'subtitles': 'keep'}
+
+        removal, plan = self.edit(rel, self.recipe(names=keep, title='keep',
+                                                   remove=['French|full']))
+        self.assertEqual(plan['action'], 'remux')
+        self.next_second()
+        tidy, plan = self.edit(rel, self.recipe())
+        self.assertEqual(plan['action'], 'propedit')
+        self.next_second()
+        english = self.service.preview('tvshows', [rel], self.recipe(names=keep, title='keep'),
+                                       {})['files'][0]['tracks'][0]
+        rename, plan = self.edit(rel, self.recipe(names=keep, title='keep'),
+                                 {rel: {english['key']: {'name': 'English (UK)'}}})
+        self.assertEqual(plan['action'], 'propedit')
+        self.assertEqual(self.tracks(rel)[1], [('eng', 'English (UK)'), ('ger', 'Forced')])
+
+        # Newest first. Each Undo writes the file again; the edit beneath it
+        # must still be the one the file is read as holding.
+        for job, names in ((rename, [('eng', 'English'), ('ger', 'Forced')]),
+                           (tidy, [('eng', '[GROUP] English'), ('ger', 'Forced@GROUP')])):
+            self.next_second()
+            undo = self.wait(self.service.undo(job['id']))
+            self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+            self.assertEqual(self.tracks(rel)[1], names)
+            self.assertEqual(self.edited_from(rel), {rel: size},
+                             'still read as edited, at its size before the first edit')
+
+        undo = self.wait(self.service.undo(removal['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+        self.assertEqual(os.path.getsize(full), size)
+        self.assertEqual(self.tracks(rel)[1][1], ('fre', 'French'))
+        self.assertEqual(self.edited_from(rel), {})
+
+    def test_undo_stays_open_until_every_file_is_back(self):
+        for rel in self.files:
+            self.age(rel)
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+        job = self.wait(self.service.apply('tvshows', self.files, self.recipe(), {},
+                                           self.stamps(preview)))
+        self.assertEqual((job['status'], job['done']), ('done', 2), job)
+        propedit = self.service._propedit
+        second = os.path.basename(self.files[1])
+
+        def fails_on_the_second(plan, full, title, tracks, *, use_new):
+            if not use_new and os.path.basename(full) == second:
+                return 'mkvpropedit failed: made up for the test'
+            return propedit(plan, full, title, tracks, use_new=use_new)
+
+        with patch.object(self.service, '_propedit', fails_on_the_second):
+            undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual((undo['status'], undo['done'], undo['failed']), ('partial', 1, 1), undo)
+        self.assertEqual(self.tracks(self.files[0])[1][0], ('eng', '[GROUP] English'))
+        self.assertEqual(self.tracks(self.files[1])[1][0], ('eng', 'English'), 'still edited')
+        after = self.service.job(job['id'])
+        self.assertTrue(after['can_undo'], 'one file is still to put back')
+        self.assertIsNone(after['undone_by'])
+
+        again = self.wait(self.service.undo(job['id']))
+        self.assertEqual((again['status'], again['total'], again['done']), ('done', 1, 1), again)
+        self.assertEqual([f['name'] for f in again['files']], [second], 'only the one left')
+        self.assertEqual(self.tracks(self.files[1])[1][0], ('eng', '[GROUP] English'))
+        after = self.service.job(job['id'])
+        self.assertEqual(after['undone_by'], again['id'])
+        self.assertFalse(after['can_undo'])
+        with self.assertRaises(TrackEditError):
+            self.service.undo(job['id'])
+
+    # ---------------------------------------------------------------- start-up
+
+    def restarted(self):
+        """A new process: the same database, nothing in memory."""
+        from services.media_tools.service import MediaToolsService
+        return TrackEditService(self.config, self.db, MediaToolsService(self.config),
+                                coordinator=self.coordinator, test_mode=lambda: self.test_mode)
+
+    def test_a_job_cut_short_by_a_restart_is_closed_and_can_be_undone(self):
+        rel = self.files[0]
+        self.age(rel)
+        job, _ = self.edit(rel, self.recipe())
+        # As the row was when the process died: one of two files done.
+        with self.db.get_connection() as conn:
+            conn.execute("UPDATE media_edit_job SET status = 'running', total = 2, done = 0, "
+                         "summary = NULL, finished_at = NULL WHERE id = ?", (job['id'],))
+            conn.commit()
+        self.service = self.restarted()
+        stuck = self.service.job(job['id'])
+        self.assertEqual(stuck['status'], 'running')
+        self.assertFalse(stuck['can_undo'])
+        with self.assertRaises(TrackEditError):
+            self.service.undo(job['id'])
+
+        self.assertEqual(self.service.recover_interrupted_jobs(), 1)
+        closed = self.service.job(job['id'])
+        self.assertEqual((closed['status'], closed['done'], closed['total']), ('partial', 1, 2))
+        self.assertEqual(closed['summary'], 'Interrupted by a restart after 1 of 2 files.')
+        self.assertIsNotNone(closed['finished_at'])
+        self.assertTrue(closed['can_undo'])
+        self.assertEqual(self.service.recover_interrupted_jobs(), 0, 'once')
+
+        undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+        self.assertEqual(self.tracks(rel)[1][0], ('eng', '[GROUP] English'))
+
+    def test_a_job_cut_short_before_any_file_has_failed(self):
+        with self.db.get_connection() as conn:
+            conn.execute("INSERT INTO media_edit_job (id, library, folder, kind, dry_run, status, "
+                         "total, started_at) VALUES ('dead', 'tvshows', ?, 'apply', 0, 'running', "
+                         "3, '2026-12-07T10:00:00+00:00')", (SHOW,))
+            conn.commit()
+        self.assertEqual(self.service.recover_interrupted_jobs(), 1)
+        closed = self.service.job('dead')
+        self.assertEqual((closed['status'], closed['done']), ('failed', 0))
+        self.assertFalse(closed['can_undo'])
+
+    def test_the_work_folder_is_left_alone_in_test_mode(self):
+        # A test instance may share BACKUP_PATH with the one doing real edits.
+        work = os.path.join(self.backup, '.track-edits', 'a-running-job')
+        os.makedirs(work)
+        rewrite = os.path.join(work, f'{SHOW} - S01E01 - Pilot.mkv')
+        Path(rewrite).write_bytes(b'a rewrite in progress')
+        self.test_mode = True
+        self.restarted().purge_work_dir()
+        self.assertTrue(os.path.isfile(rewrite), 'another instance may be writing it')
+        self.test_mode = False
+        self.restarted().purge_work_dir()
+        self.assertFalse(os.path.exists(os.path.join(self.backup, '.track-edits')))
 
 
 # ------------------------------------------------------------------ Explore + queue

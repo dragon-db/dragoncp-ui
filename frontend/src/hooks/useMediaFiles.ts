@@ -12,7 +12,7 @@ import type {
   FileList,
   FileListParams,
   FilesOverview,
-  FixJob,
+  FixRequest,
 } from "@/lib/media-file-types";
 
 /**
@@ -51,7 +51,7 @@ export function useFileIndex() {
 export function useFileFix() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (job: FixJob) =>
+    mutationFn: async (job: FixRequest) =>
       (await api.post<{ started: boolean; index: FileIndexStatus }>("/media-files/fix", job)).data,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: [...KEY, "overview"] }),
   });

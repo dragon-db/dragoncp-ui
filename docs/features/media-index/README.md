@@ -180,8 +180,11 @@ which libraries are not indexed yet; **Space used** adds up their sizes.
   library, not only the 50 listed. It asks once more in the pop-up's footer
   (Yes or Cancel), counts up while it runs, then says what was recorded and
   offers the next card. It lists the disks
-  again first and records nothing if the count is no longer the one shown
-  ("The disk changed since the check": the list is then the fresh one).
+  again first and records nothing if the list is no longer the one shown
+  ("The disk changed since the check": the list is then the fresh one). The
+  check hands out a fingerprint of each list (every path, plus the size and
+  time of each file on disk) and Record hands it back, so a file swapped for
+  another since the check is caught even when the count is the same.
   Each file is looked at once more and skipped if it is no longer as the
   check saw it. Then every library is checked again, so the list empties.
   **Record N moves** keeps each file's row and history under its new name

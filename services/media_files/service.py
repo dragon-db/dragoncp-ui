@@ -38,6 +38,7 @@ Nothing here talks to the remote server. Everything is read from the media
 server's own disks.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -82,6 +83,28 @@ _FIX_SUMMARY = {
     'missing': 'Gone from disk outside DragonCP. Recorded from Check files.',
     'changed': 'Changed on disk outside DragonCP. Recorded from Check files.',
 }
+
+
+def findings_token(finding: str, items: List[Any], files: Dict[str, Dict[str, int]]) -> str:
+    """
+    A fingerprint of one kind of check finding, in full: every path, where a
+    moved file went, and the size and time of each file that is on disk. The
+    check hands it out and an approval hands it back, so what is recorded is
+    what was listed. A count alone would pass one file swapped for another.
+    """
+    digest = hashlib.sha256()
+    for item in items:
+        if finding == 'moved':
+            stamp = files.get(item['to']) or {}
+            line = [item['from'], item['to'], stamp.get('size'), stamp.get('mtime')]
+        elif finding == 'missing':
+            line = [item]
+        else:
+            stamp = files.get(item) or {}
+            line = [item, stamp.get('size'), stamp.get('mtime')]
+        digest.update(json.dumps(line, ensure_ascii=False).encode('utf-8', 'surrogatepass'))
+        digest.update(b'\n')
+    return digest.hexdigest()
 
 
 class FixRefused(ValueError):
@@ -157,7 +180,6 @@ class MediaFilesService:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._status: Dict[str, Any] = {'running': False}
-        self._title_ids: Dict[Tuple[str, str], Optional[int]] = {}
 
     # -- where a file is -----------------------------------------------------------
 
@@ -184,18 +206,17 @@ class MediaFilesService:
         return None
 
     def _title_id(self, media_type: str, folder: str) -> Optional[int]:
-        """The title a folder belongs to; a local-only title is made for one nobody lists."""
-        key = (media_type, folder)
-        if key in self._title_ids and self._title_ids[key] is not None:
-            return self._title_ids[key]
+        """
+        The title a folder belongs to; a local-only title is made for one
+        nobody lists. Asked of the table every time (the folder is indexed):
+        a local-only title is merged into Sonarr's or Radarr's when they start
+        listing it, and an answer kept from before would name a row that is gone.
+        """
         row = self.titles.get_by_folder(folder, media_type)
         title_id = row['id'] if row and row.get('media_type') in (None, media_type) else None
         if title_id is None:
             title_id = self.titles.add_local(media_type, folder, title=without_year(folder),
                                              year=year_of(folder))
-        if len(self._title_ids) > 5000:
-            self._title_ids.clear()
-        self._title_ids[key] = title_id
         return title_id
 
     def identity(self, media_type: str, rel_path: str) -> Dict[str, Any]:
@@ -695,12 +716,13 @@ class MediaFilesService:
             return True, dict(self._status)
 
     def start_fix(self, actor: Actor, media_type: str, finding: str,
-                  expect: Any) -> Tuple[bool, Dict[str, Any]]:
+                  expect: Any, token: Any) -> Tuple[bool, Dict[str, Any]]:
         """
         Record one kind of check finding in one library, in the background.
 
-        `expect` is how many the admin saw listed. The job lists the disk and
-        compares again first; if the count differs, nothing is recorded and
+        `expect` is how many the admin saw listed and `token` is the check's
+        fingerprint of them (`tokens` in its result). The job lists the disk
+        and compares again first; if either differs, nothing is recorded and
         the fresh list is shown instead. Raises FixRefused for a request that
         can't run at all.
         """
@@ -716,6 +738,8 @@ class MediaFilesService:
             raise FixRefused('Nothing to record')
         if media_type not in self._last_run().get('filled', {}):
             raise FixRefused('Index files has not filled that library yet')
+        if not isinstance(token, str) or not token.strip():
+            raise FixRefused('Run Check files again, then record what it lists')
         job = {'library': media_type, 'finding': finding, 'expect': expect}
         with self._lock:
             if self._status.get('running'):
@@ -723,7 +747,8 @@ class MediaFilesService:
             self._stop.clear()
             self._status = {'running': True, 'phase': 'listing', 'started_at': now(),
                             'started_by': actor.name, 'done': 0, 'total': 0, 'fix': job}
-            self._thread = threading.Thread(target=self._run_fix, args=(actor, job),
+            self._thread = threading.Thread(target=self._run_fix,
+                                            args=(actor, job, token.strip()),
                                             name='media-file-fix', daemon=True)
             self._thread.start()
             return True, dict(self._status)
@@ -768,7 +793,7 @@ class MediaFilesService:
                       error=str(exc))
         self._save_run(filled, result, ok)
 
-    def _run_fix(self, actor: Actor, job: Dict[str, Any]) -> None:
+    def _run_fix(self, actor: Actor, job: Dict[str, Any], token: str) -> None:
         """Check every library, record the approved finding, then check again."""
         filled = dict(self._last_run().get('filled', {}))
         media_type, finding = job['library'], job['finding']
@@ -783,7 +808,8 @@ class MediaFilesService:
             else:
                 found = self._findings(media_type, files)[finding]
                 outcome['found'] = len(found)
-                if len(found) != job['expect']:
+                if len(found) != job['expect'] or \
+                        findings_token(finding, found, files) != token:
                     outcome['refused'] = ('The disk changed since the check, so nothing was '
                                           'recorded. The list below is new.')
                 else:
@@ -991,6 +1017,9 @@ class MediaFilesService:
             'checked': len(files),
             **{kind: len(found[kind]) for kind in FINDINGS},
             'examples': {kind: found[kind][:_CHECK_LIST_LIMIT] for kind in FINDINGS},
+            # What an approval must hand back (`start_fix`): the whole list,
+            # not only the examples.
+            'tokens': {kind: findings_token(kind, found[kind], files) for kind in FINDINGS},
         }
 
     # -- the last run, kept over a restart --------------------------------------------

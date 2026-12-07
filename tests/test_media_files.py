@@ -137,6 +137,7 @@ class _Base(unittest.TestCase):
 EP1 = 'Example Show (2020)/Season 01/Example Show - S01E01 - Pilot.mkv'
 EP1_NEW = 'Example Show (2020)/Season 01/Example Show - S01E01 - Pilot [1080p].mkv'
 EP2 = 'Example Show (2020)/Season 01/Example Show - S01E02 - Second.mkv'
+EP3 = 'Example Show (2020)/Season 01/Example Show - S01E03 - Third.mkv'
 
 
 class StoreTests(_Base):
@@ -297,6 +298,20 @@ class WritePointTests(_Base):
                          (KIND_UPGRADED, 'cap9', 'webhook-series'))
         self.assertIsNone(self.store.get_by_path('tvshows', EP2), 'not named by rsync')
 
+    def test_a_file_after_a_title_merge_goes_to_the_title_that_survived(self):
+        # The folder starts as a local-only title; Sonarr then lists the show
+        # and takes the folder, which merges the local-only row away.
+        first = self.service.arrived(self.put('tvshows', EP1), actor=ADMIN)
+        local = self.store.get(first)['media_title_id']
+        sonarr = self.titles.upsert('sonarr', 77, title='Example Show')
+        self.assertNotEqual(sonarr, local)
+        self.assertTrue(self.titles.set_folder(sonarr, 'tvshows', 'Example Show (2020)'))
+        self.assertIsNone(self.titles.get_by_id(local), 'merged into Sonarr\'s row')
+
+        second = self.service.arrived(self.put('tvshows', EP2), actor=ADMIN)
+        self.assertEqual([self.store.get(first)['media_title_id'],
+                          self.store.get(second)['media_title_id']], [sonarr, sonarr])
+
     def test_only_completed_real_transfers_count(self):
         self.put('tvshows', EP1)
         base = {'transfer_id': 't1', 'dest_path': self.season(), 'logs': []}
@@ -339,6 +354,72 @@ class WritePointTests(_Base):
         os.rename(path, elsewhere)
         self.service.renamed(path, elsewhere, actor=ADMIN)
         self.assertEqual(self.store.get(file_id)['state'], STATE_REMOVED)
+
+
+class RsyncLogTests(_Base):
+    """Which lines of a transfer's log name a file the sync wrote."""
+
+    SEASON = 'Example Show (2020)/Season 01/'
+    COPIED = ['Example Show - S01E01 - Part 1: Opening.mkv', 'Example Show - S01E02.m2ts',
+              'Example Show - S01E03.mpg', 'Example Show - S01E04.mpeg']
+    NOT_COPIED = 'Example Show - S01E06.mkv'
+    REMOTE = '/remote/tv/Example Show (2020)/Season 01'
+
+    def logs(self):
+        return [
+            'sending incremental file list',
+            'deleting Example Show - S01E05 - Part 2: Closing.mkv',
+            *self.COPIED,
+            # Messages that end in, or hold, a video file's name.
+            f'rsync: send_files failed to open "{self.REMOTE}/{self.NOT_COPIED}": '
+            'Permission denied (13)',
+            f'rsync: [sender] read errors mapping "{self.REMOTE}/{self.NOT_COPIED}": '
+            'Input/output error (5)',
+            f'file has vanished: "{self.REMOTE}/{self.NOT_COPIED}"',
+            f'cannot delete non-empty directory: {self.NOT_COPIED}',
+            f'could not make way for new regular file: {self.NOT_COPIED}',
+            f'skipping non-regular file "{self.NOT_COPIED}"',
+            f'backed up {self.NOT_COPIED} to /backups/staging/{self.NOT_COPIED}',
+            f'WARNING: {self.NOT_COPIED} failed verification -- update discarded.',
+            'rsync error: some files/attrs were not transferred (see previous errors) '
+            '(code 23) at main.c(1338) [sender=3.2.7]',
+            f'Restored: {self.NOT_COPIED}',
+            f'Kept the current copy: {self.NOT_COPIED}',
+            f'Removed the replaced file: {self.NOT_COPIED}',
+            f'🧪 TEST_MODE: would write {self.REMOTE}/{self.NOT_COPIED}',
+            'sent 1,024 bytes  received 35 bytes  706.00 bytes/sec',
+            'total size is 2,048  speedup is 1.93',
+        ]
+
+    def test_a_name_with_a_colon_and_every_video_kind_is_a_file(self):
+        from services.notification_service import copied_files
+        copied, removed = copied_files(self.logs())
+        self.assertEqual(copied, self.COPIED)
+        self.assertEqual(removed, ['Example Show - S01E05 - Part 2: Closing.mkv'])
+        nested = [f'Season 01/{name}' for name in self.COPIED]
+        self.assertEqual(copied_files(nested, keep_folders=True)[0], nested)
+
+    def test_an_itemized_log_is_read_the_same(self):
+        from services.notification_service import copied_files
+        copied, removed = copied_files([
+            f'>f+++++++++|1048576|Season 01/{self.COPIED[0]}',
+            '.f         |1048576|Season 01/Example Show - S01E09.mkv',
+            f'*deleting  |0|Season 01/{self.NOT_COPIED}'])
+        self.assertEqual((copied, removed), ([self.COPIED[0]], [self.NOT_COPIED]))
+
+    def test_the_history_records_what_the_log_names(self):
+        for name in self.COPIED + [self.NOT_COPIED]:
+            self.put('tvshows', self.SEASON + name)
+        counts = self.service.transfer_finished({
+            'transfer_id': 'tl', 'status': 'completed', 'is_simulation': 0,
+            'dest_path': self.season(), 'start_time': _iso(-60), 'logs': self.logs()})
+        self.assertEqual(counts['arrived'], len(self.COPIED))
+        for name in self.COPIED:
+            row = self.store.get_by_path('tvshows', self.SEASON + name)
+            self.assertIsNotNone(row, name)
+            self.assertEqual(row['last_transfer_id'], 'tl')
+        self.assertIsNone(self.store.get_by_path('tvshows', self.SEASON + self.NOT_COPIED),
+                          'named only by messages: not written by this sync')
 
 
 def _iso(seconds_from_now: float) -> str:
@@ -552,9 +633,12 @@ class CheckFixTests(_Base):
         overview = self.index()
         return overview['index']['result']['libraries']
 
-    def fix(self, library, finding, expect, service=None):
+    def fix(self, library, finding, expect, service=None, token=None):
+        """Record a finding. Without `token`, as listed by a check made just now."""
         service = service or self.service
-        started, status = service.start_fix(ADMIN, library, finding, expect)
+        if token is None:
+            token = self.check()[library]['tokens'][finding]
+        started, status = service.start_fix(ADMIN, library, finding, expect, token)
         self.assertTrue(started)
         self.assertEqual(status['fix'], {'library': library, 'finding': finding, 'expect': expect})
         service._thread.join(10)
@@ -596,16 +680,57 @@ class CheckFixTests(_Base):
 
     def test_a_count_that_changed_since_the_check_records_nothing(self):
         _, ids = self.move_folder()
-        self.check()
+        token = self.check()['anime']['tokens']['moved']
         os.rename(os.path.join(self.roots['anime'], *ANIME_NEW.format(3).split('/')),
                   os.path.join(self.roots['anime'], 'EXAMPLE ANIME (2020)', 'Season 01', 'x.mkv'))
         self.put('anime', 'Example Anime (2019)/Season 01/Other - S01E01.mkv')
         os.remove(os.path.join(self.roots['anime'], *ANIME_NEW.format(2).split('/')))
-        result = self.fix('anime', 'moved', 3)
+        result = self.fix('anime', 'moved', 3, token=token)
         self.assertEqual((result['fixed']['done'], result['fixed']['found']), (0, 2))
         self.assertIn('The disk changed since the check', result['fixed']['refused'])
         self.assertEqual(self.store.get(ids[0])['rel_path'], ANIME_OLD.format(1), 'untouched')
         self.assertEqual(result['libraries']['anime']['moved'], 2, 'the fresh list is shown')
+
+    def test_one_file_swapped_for_another_since_the_check_records_nothing(self):
+        self.put('tvshows', EP1)
+        self.index()
+        gone = self.put('tvshows', EP2)
+        seen = self.check()['tvshows']
+        self.assertEqual((seen['new'], seen['examples']['new']), (1, [EP2]))
+        # Still one new file, but not the one that was listed.
+        os.remove(gone)
+        self.put('tvshows', EP3)
+        result = self.fix('tvshows', 'new', 1, token=seen['tokens']['new'])
+        self.assertEqual((result['fixed']['done'], result['fixed']['found']), (0, 1))
+        self.assertIn('The disk changed since the check', result['fixed']['refused'])
+        self.assertIsNone(self.store.get_by_path('tvshows', EP3), 'never listed, never approved')
+        fresh = result['libraries']['tvshows']
+        self.assertEqual(fresh['examples']['new'], [EP3], 'the fresh list is shown')
+        self.assertNotEqual(fresh['tokens']['new'], seen['tokens']['new'])
+        again = self.fix('tvshows', 'new', 1, token=fresh['tokens']['new'])
+        self.assertEqual(again['fixed']['done'], 1)
+        self.assertIsNotNone(self.store.get_by_path('tvshows', EP3))
+
+    def test_a_file_replaced_under_the_same_name_since_the_check_records_nothing(self):
+        self.put('tvshows', EP1)
+        self.index()
+        self.put('tvshows', EP2, data=b'the copy that was listed')
+        seen = self.check()['tvshows']
+        self.put('tvshows', EP2, data=b'another copy with the same name', when=time.time() + 120)
+        result = self.fix('tvshows', 'new', 1, token=seen['tokens']['new'])
+        self.assertIn('The disk changed since the check', result['fixed']['refused'])
+        self.assertIsNone(self.store.get_by_path('tvshows', EP2))
+
+    def test_a_token_names_the_whole_list(self):
+        self.put('tvshows', EP1)
+        self.index()
+        clean = self.check()['tvshows']['tokens']
+        self.assertEqual(set(clean), {'moved', 'new', 'missing', 'changed'})
+        self.assertEqual(self.check()['tvshows']['tokens'], clean, 'the same list, the same token')
+        self.put('tvshows', EP2)
+        listed = self.check()['tvshows']['tokens']
+        self.assertNotEqual(listed['new'], clean['new'])
+        self.assertEqual(listed['missing'], clean['missing'], 'each kind has its own')
 
     def test_a_new_file_gets_a_row(self):
         self.put('tvshows', EP1)
@@ -670,14 +795,17 @@ class CheckFixTests(_Base):
     def test_requests_that_cannot_run_are_refused(self):
         self.put('tvshows', EP1)
         with self.assertRaises(FixRefused):
-            self.service.start_fix(ADMIN, 'tvshows', 'moved', 1)  # not filled yet
+            self.service.start_fix(ADMIN, 'tvshows', 'moved', 1, 'token')  # not filled yet
         self.index()
         for library, finding, expect in (('tvshows', 'deleted', 1), ('elsewhere', 'moved', 1),
                                          ('tvshows', 'moved', 0), ('tvshows', 'moved', 'x')):
             with self.assertRaises(FixRefused, msg=(library, finding, expect)):
-                self.service.start_fix(ADMIN, library, finding, expect)
+                self.service.start_fix(ADMIN, library, finding, expect, 'token')
+        for token in (None, '', '  ', 7):
+            with self.assertRaises(FixRefused, msg=repr(token)):
+                self.service.start_fix(ADMIN, 'tvshows', 'moved', 1, token)  # what was listed?
         self.service._status = {'running': True}
-        started, _ = self.service.start_fix(ADMIN, 'tvshows', 'moved', 1)
+        started, _ = self.service.start_fix(ADMIN, 'tvshows', 'moved', 1, 'token')
         self.assertFalse(started, 'one index job at a time')
 
     def test_it_works_in_test_mode_like_index_files(self):

@@ -35,6 +35,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from services.local_library import VIDEO_EXTENSIONS as LIBRARY_VIDEO_EXTENSIONS
 from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
 from services.media_tools.catalog import (
@@ -52,7 +53,8 @@ LIBRARIES = (
 SIDES = ('local', 'remote')
 SIDE_LABELS = {'local': 'Media server', 'remote': 'Remote server'}
 
-VIDEO_EXTENSIONS = frozenset({'.mkv', '.mp4', '.m4v', '.avi', '.mov', '.ts', '.m2ts', '.webm'})
+#: A file to try the readers on: what the library counts as video, and WebM.
+VIDEO_EXTENSIONS = LIBRARY_VIDEO_EXTENSIONS | {'.webm'}
 
 VERSION_TIMEOUT = 10
 READ_TIMEOUT = 60

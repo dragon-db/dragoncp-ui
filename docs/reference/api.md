@@ -2846,13 +2846,15 @@ process's run (`phase`: `listing`, `reading`, `done` or `failed`; `paused`
 says why it waits, e.g. a sync is copying); `last_run` is the last one kept in
 `scheduled_job`, so it survives a restart. A library outcome is a first fill
 (`found` / `added`), a check (`checked` / `new` / `missing` / `changed` /
-`moved`, with up to 50 `examples` of each) or `{"skipped": "…"}`. While
+`moved`, with up to 50 `examples` of each and `tokens`, one per kind: a
+fingerprint of that kind's whole list, which `POST /media-files/fix` takes
+back) or `{"skipped": "…"}`. While
 `POST /media-files/fix` runs, `index.fix` is its job and `phase` goes
 `listing` then `fixing` (`done` of `total` recorded); its `result` then also
 has `fixed`: `{"library", "finding", "expect", "found", "done", "skipped",
-"refused"}`. `refused` is null, or why nothing was recorded (the count was no
-longer `expect`, or the library read as empty); `skipped` counts files no
-longer as the check saw them.
+"refused"}`. `refused` is null, or why nothing was recorded (the list was no
+longer the one the check showed, or the library read as empty); `skipped`
+counts files no longer as the check saw them.
 `libraries` lists the library folders that are set and readable.
 `test_mode` is true when no change to a file is being recorded (the index
 and its check still run).
@@ -2865,10 +2867,14 @@ only, nothing changed). `202` with `{"success": true, "started": true,
 
 ### POST `/media-files/fix`
 Records one kind of check finding in one library, in the background. Body
-`{"library": "anime", "finding": "moved", "expect": 24}`: `finding` is
-`moved`, `new`, `missing` or `changed`; `expect` is how many the check
-listed. The job lists every library again, records nothing if that kind's
-count is no longer `expect`, then records each file after one more look at
+`{"library": "anime", "finding": "moved", "expect": 24, "token": "9f2c…"}`:
+`finding` is `moved`, `new`, `missing` or `changed`; `expect` is how many the
+check listed; `token` is `tokens[finding]` from that check. The token covers
+every path in the list (where each moved file went, and the size and time of
+each file on disk), so one file swapped for another since the check is
+caught even when the count is the same. The job lists every library again,
+records nothing if that kind's count is no longer `expect` or its token no
+longer `token`, then records each file after one more look at
 the disk, and ends with a fresh check of every filled library (its `result`
 replaces the last run's). Each recorded file gets a `fixed` history line by
 the signed-in admin, with `detail.finding`: `moved` keeps the row and its
@@ -2879,7 +2885,8 @@ new size, time and fingerprint. Only the table changes, never a file, so it
 also runs in test mode. `202` with `{"success": true, "started": true,
 "index": {…}}`; `started` is false while the index or another fix runs.
 `400` for an unknown `finding`, a library folder not set, a library Index
-files has not filled, or `expect` below 1. Stopped by
+files has not filled, `expect` below 1, or no `token` (a check saved before
+tokens existed: run Check files again). Stopped by
 `DELETE /media-files/index`.
 
 ### DELETE `/media-files/index`

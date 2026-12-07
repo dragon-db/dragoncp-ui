@@ -6488,11 +6488,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [library, finding, expect]
+              required: [library, finding, expect, token]
               properties:
                 library: { type: string, enum: [movies, tvshows, anime] }
                 finding: { type: string, enum: [moved, new, missing, changed] }
                 expect: { type: integer, minimum: 1, description: 'How many the check listed; nothing is recorded if the fresh count differs' }
+                token: { type: string, description: 'tokens[finding] from the check result: a fingerprint of the whole list. Nothing is recorded if the fresh list no longer matches it' }
       responses:
         '202':
           description: Started, or the index or another fix is running (`started` false)
@@ -6504,7 +6505,7 @@ paths:
                   success: { type: boolean }
                   started: { type: boolean }
                   index: { type: object }
-        '400': { description: 'Unknown finding, library not set or not filled yet, or expect below 1' }
+        '400': { description: 'Unknown finding, library not set or not filled yet, expect below 1, or no token' }
         '401':
           $ref: '#/components/responses/Unauthorized'
   /media-files/list:

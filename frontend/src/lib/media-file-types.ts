@@ -39,6 +39,11 @@ export interface CheckOutcome {
     changed: string[];
     moved: { from: string; to: string }[];
   };
+  /**
+   * A fingerprint of each kind's whole list, handed back when recording it.
+   * Absent on a check saved before 2.3.6 added it: check again first.
+   */
+  tokens?: Record<CheckFinding, string>;
 }
 
 export type LibraryOutcome = FillOutcome | CheckOutcome | { skipped: string };
@@ -51,6 +56,11 @@ export interface FixJob {
   library: FileLibrary;
   finding: CheckFinding;
   expect: number;
+}
+
+/** The request: the job, plus the check's fingerprint of what was listed. */
+export interface FixRequest extends FixJob {
+  token: string;
 }
 
 /** How recording it went. `refused` says why nothing was recorded. */

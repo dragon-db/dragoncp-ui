@@ -559,21 +559,31 @@ class TrackEditService:
             if not dry_run:
                 hold_id = self._hold(plan['root'], plan['folder'], job_id)
             self._running = job_id
-        actor_label = getattr(actor, 'label', None) if actor else None
-        state = {
-            'id': job_id, 'library': plan['library'], 'folder': plan['folder'], 'kind': kind,
-            'undo_of': undo_of, 'dry_run': dry_run, 'status': 'running',
-            'started_at': _now_iso(), 'finished_at': None, 'actor': actor_label,
-            'total': len(work), 'done': 0, 'failed': 0, 'skipped': 0,
-            'current': None, 'summary': None, 'undone_by': None,
-            'files': [{'path': f['path'], 'name': f['name'], 'action': f['action'],
-                       'status': 'waiting', 'message': None} for f in work],
-        }
-        self._jobs[job_id] = state
-        self._insert_job(state, plan['recipe'] if kind == 'apply' else None)
-        thread = threading.Thread(target=self._run_job, name=f'track-edit-{job_id}',
-                                  args=(state, plan, work, hold_id, actor), daemon=True)
-        thread.start()
+        try:
+            actor_label = getattr(actor, 'label', None) if actor else None
+            state = {
+                'id': job_id, 'library': plan['library'], 'folder': plan['folder'], 'kind': kind,
+                'undo_of': undo_of, 'dry_run': dry_run, 'status': 'running',
+                'started_at': _now_iso(), 'finished_at': None, 'actor': actor_label,
+                'total': len(work), 'done': 0, 'failed': 0, 'skipped': 0,
+                'current': None, 'summary': None, 'undone_by': None,
+                'files': [{'path': f['path'], 'name': f['name'], 'action': f['action'],
+                           'status': 'waiting', 'message': None} for f in work],
+            }
+            self._jobs[job_id] = state
+            self._insert_job(state, plan['recipe'] if kind == 'apply' else None)
+            thread = threading.Thread(target=self._run_job, name=f'track-edit-{job_id}',
+                                      args=(state, plan, work, hold_id, actor), daemon=True)
+            thread.start()
+        except BaseException:
+            # No worker is running, so nothing else would ever give these back:
+            # the folder would stay closed to syncs and every later edit refused.
+            self._jobs.pop(job_id, None)
+            self._forget_job(job_id)
+            self._release(plan['root'], plan['folder'], hold_id)
+            with self._job_lock:
+                self._running = None
+            raise
         return self.job(job_id)
 
     def _run_job(self, state: Dict[str, Any], plan: Dict[str, Any], work: List[Dict[str, Any]],
@@ -651,7 +661,9 @@ class TrackEditService:
             summary += ' Test mode: nothing was written.'
         state.update({'status': status, 'summary': summary, 'finished_at': _now_iso()})
         self._update_job(state)
-        if state['kind'] == 'undo' and state['undo_of'] and not state['dry_run'] and done:
+        if state['kind'] == 'undo' and state['undo_of'] and not state['dry_run'] and done \
+                and not self._undoable(state['undo_of']):
+            # Every file is back. While one is not, Undo stays open for it.
             self._mark_undone(state['undo_of'], state['id'])
         try:
             action = 'media.track_undo' if state['kind'] == 'undo' else 'media.track_edit'
@@ -879,8 +891,7 @@ class TrackEditService:
             raise TrackEditError('That edit is still running.', 409)
         if job['undone_by']:
             raise TrackEditError('That edit was already undone.', 409)
-        rows = [r for r in self._edits_of(job_id)
-                if r['status'] == 'done' and r['action'] in ('propedit', 'remux')]
+        rows = self._undoable(job_id)
         if not rows:
             raise TrackEditError('That edit changed no file, so there is nothing to undo.', 409)
         lib, root = self._root(job['library'])
@@ -928,9 +939,11 @@ class TrackEditService:
             problem = self._propedit(plan, full, title, tracks, use_new=False)
             if problem:
                 return 'failed', problem
+            new_st = os.stat(full)
             self._set_edit_status(row['id'], 'undone')
+            self._carry_stamp(plan['library'], row, new_st)
             self._insert_edit(state['id'], plan['library'], row['path'], 'revert', 'done',
-                              after, before, st, os.stat(full), None)
+                              after, before, st, new_st, None)
             return 'done', 'Put the old names back.'
 
         # A rewrite: the original is the copy kept in Backups.
@@ -1089,6 +1102,20 @@ class TrackEditService:
             'summary': row['summary'], 'undone_by': row['undone_by'],
         }
 
+    def _forget_job(self, job_id: str) -> None:
+        """Drop the row of a job that never started; it touched no file."""
+        try:
+            with self.db.get_connection() as conn:
+                conn.execute('DELETE FROM media_edit_job WHERE id = ?', (job_id,))
+                conn.commit()
+        except Exception:  # noqa: BLE001 - the start is already failing for its own reason
+            log.exception('Could not remove the row of a track edit that did not start')
+
+    def _undoable(self, job_id: str) -> List[Dict[str, Any]]:
+        """The files of an edit that Undo can still put back."""
+        return [r for r in self._edits_of(job_id)
+                if r['status'] == 'done' and r['action'] in ('propedit', 'remux')]
+
     def _edits_of(self, job_id: str) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:
             rows = conn.execute('SELECT * FROM media_edit WHERE job_id = ? ORDER BY id',
@@ -1104,6 +1131,27 @@ class TrackEditService:
     def _set_edit_status(self, edit_id: int, status: str) -> None:
         with self.db.get_connection() as conn:
             conn.execute('UPDATE media_edit SET status = ? WHERE id = ?', (status, edit_id))
+            conn.commit()
+
+    def _carry_stamp(self, library: str, row: Dict[str, Any], new_st: os.stat_result) -> None:
+        """
+        Putting names back in place writes the file again, so its time moves
+        on. The edit beneath the one just undone is what the file now holds:
+        its record takes the new size and time, so Explore still reads the
+        file as edited and that edit can be undone in its turn. The file's
+        own time is left alone: a sync skips a file newer than the remote one.
+        """
+        with self.db.get_connection() as conn:
+            beneath = conn.execute(
+                "SELECT id FROM media_edit WHERE library = ? AND path = ? AND id < ? "
+                "AND status = 'done' AND action IN ('propedit', 'remux') "
+                "AND size_after = ? AND mtime_after = ? ORDER BY id DESC LIMIT 1",
+                (library, row['path'], row['id'], row['size_before'],
+                 row['mtime_before'])).fetchone()
+            if beneath is None:
+                return
+            conn.execute('UPDATE media_edit SET size_after = ?, mtime_after = ? WHERE id = ?',
+                         (new_st.st_size, int(new_st.st_mtime), beneath['id']))
             conn.commit()
 
     def _insert_edit(self, job_id: str, library: str, path: str, action: str, status: str,
@@ -1128,8 +1176,51 @@ class TrackEditService:
                  capture_id))
             conn.commit()
 
+    def recover_interrupted_jobs(self) -> int:
+        """
+        Close the jobs a restart cut short. Called once at start-up, when no
+        job of this process can be running: a row still `running` is from a
+        process that is gone. Its finished files stay edited and recorded, so
+        the job becomes `partial` (or `failed` with none) and Undo is offered
+        for what it did. Returns how many jobs were closed; never raises.
+        """
+        try:
+            with self.db.get_connection() as conn:
+                stale = conn.execute("SELECT id, kind, undo_of, dry_run, total FROM media_edit_job "
+                                     "WHERE status = 'running'").fetchall()
+                for job in stale:
+                    done = conn.execute("SELECT COUNT(*) FROM media_edit WHERE job_id = ? "
+                                        "AND status = 'done'", (job['id'],)).fetchone()[0]
+                    total = job['total'] or 0
+                    conn.execute(
+                        'UPDATE media_edit_job SET status = ?, done = ?, summary = ?, '
+                        'finished_at = ? WHERE id = ?',
+                        ('partial' if done else 'failed', done,
+                         f'Interrupted by a restart after {done} of {total} '
+                         f'file{"s" if total != 1 else ""}.', _now_iso(), job['id']))
+                conn.commit()
+            for job in stale:
+                # An Undo cut short after its last file: the edit is undone.
+                if job['kind'] == 'undo' and job['undo_of'] and not job['dry_run'] \
+                        and self._edits_of(job['id']) and not self._undoable(job['undo_of']):
+                    self._mark_undone(job['undo_of'], job['id'])
+            if stale:
+                log.warning('Closed %d track edit job(s) a restart interrupted', len(stale))
+            return len(stale)
+        except Exception:  # noqa: BLE001 - start-up must not stop on this
+            log.exception('Could not close the track edit jobs a restart interrupted')
+            return 0
+
     def purge_work_dir(self) -> None:
-        """Remove what a job that died mid-rewrite left in the work folder."""
+        """
+        Remove what a job that died mid-rewrite left in the work folder.
+
+        Not in test mode: a rehearsal writes nothing there, and a test
+        instance may share BACKUP_PATH with the instance doing real edits,
+        whose rewrite in progress would be deleted under it.
+        """
+        if self._test_mode():
+            return
         backup_root = (self.config.get('BACKUP_PATH') or '').strip()
         if not backup_root:
             return

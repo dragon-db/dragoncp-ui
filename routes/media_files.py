@@ -62,14 +62,16 @@ def api_index():
 def api_fix():
     """
     Record one kind of check finding in one library, in the background.
-    Body: `{"library", "finding", "expect"}`; `expect` is how many were listed.
+    Body: `{"library", "finding", "expect", "token"}`; `expect` is how many
+    were listed and `token` is that finding's entry in the check's `tokens`.
     """
     if _service is None:
         return _refuse('The master media table is not available', 503)
     body = request.get_json(silent=True) or {}
     try:
         started, status = _service.start_fix(current_actor(), str(body.get('library') or ''),
-                                             str(body.get('finding') or ''), body.get('expect'))
+                                             str(body.get('finding') or ''), body.get('expect'),
+                                             body.get('token'))
     except FixRefused as refused:
         return _refuse(str(refused), 400)
     except Exception:  # noqa: BLE001 - the screen must say something, not 500

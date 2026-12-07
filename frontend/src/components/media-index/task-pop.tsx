@@ -454,7 +454,12 @@ function FileFooter({
 
   const send = () =>
     fix.mutate(
-      { library: task.library, finding: task.kind, expect: task.count },
+      {
+        library: task.library,
+        finding: task.kind,
+        expect: task.count,
+        token: task.check.tokens?.[task.kind] ?? "",
+      },
       {
         onSuccess: (answer) => {
           setAsking(false);

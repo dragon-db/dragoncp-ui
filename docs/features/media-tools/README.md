@@ -234,7 +234,9 @@ Before anything is written:
   (`QueueManager.hold_folder`, which takes no transfer slot). A sync for the
   series, or a season in it, waits and starts by itself afterwards. A title a
   sync is copying into right now is refused. The hold is in memory, so a
-  restart drops it with the job.
+  restart drops it with the job. A job that cannot start (the database
+  busy, no thread to run it) gives the folder back at once and leaves no
+  job behind.
 - **Room on the disk.** A rewrite needs the new file's size plus 1 GB free.
   The originals stay in Backups (labelled *Kept before a track edit*) until
   retention removes them, so a season's rewrite adds about the season's size.
@@ -256,7 +258,21 @@ edit of this title" strip when Edit tracks opens again) works backwards:
   library file has no second name left in Backups.
 
 A file that changed since the edit (another edit, a sync, a restore) is left
-alone and reported. An edit is undone once; a rehearsal has nothing to undo.
+alone and reported. A rehearsal has nothing to undo.
+
+- **Undo stays open until every file is back.** An Undo that puts back some
+  files and fails on others leaves the edit undoable; the next Undo works
+  on the files still edited. The edit reads *undone* once none is left.
+- **Edits stack.** Putting names back writes the file again, so its time
+  moves on. The edit beneath (a subtitle removal made before the rename)
+  takes the file's new size and time in its record, so Explore still reads
+  the file as *tracks edited* and that edit can be undone next. The file's
+  own time is never set back: a sync skips a file newer than the remote one.
+- **A restart mid-job.** At start-up a job still marked running is closed:
+  *partial* when some files were finished (they stay edited, and Undo is
+  offered for them), *failed* when none were. Leftovers in the work folder
+  are removed then too, except in test mode (see
+  [test mode](../../reference/test-mode.md)).
 
 ### Explore after an edit
 
