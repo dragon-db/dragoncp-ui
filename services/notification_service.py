@@ -21,6 +21,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from services.connectors import notify
+from services.local_library import VIDEO_EXTENSIONS
 from services.connectors.events import (
     ACCENT_RENAME,
     FAILURE,
@@ -41,7 +42,30 @@ ROUTE_LABELS = {
     'ssh_fallback': 'SSH FALLBACK (fast route failed)',
 }
 
-_MEDIA_EXTENSIONS = ('.mkv', '.mp4', '.avi', '.m4v', '.mov', '.wmv', '.flv', '.webm', '.ts')
+#: What a log line must end in to name a media file: everything the library
+#: counts as video (the master media table reads the same log), plus two
+#: more that a sync can bring.
+_MEDIA_EXTENSIONS = tuple(sorted(VIDEO_EXTENSIONS | {'.flv', '.webm'}))
+
+#: How a line in a transfer's log starts when it is a message and not a file
+#: rsync copied. Only messages that can end in a file name need to be here: a
+#: line that does not end in a video extension is never a file. A title may
+#: hold ": " itself ("Part 1: Opening"), so that is not the test.
+_MESSAGE_PREFIXES = (
+    # rsync's errors and warnings.
+    'rsync:', 'rsync error:', 'rsync warning:', '@ERROR', 'ERROR:', 'WARNING:', 'ssh:',
+    'file has vanished:', 'directory has vanished:', 'symlink has no referent:',
+    'cannot delete ', 'cannot stat ', 'could not make way for ', 'failed to ',
+    'IO error encountered',
+    # rsync's notes about a file it did not copy, and its start and summary.
+    'skipping directory ', 'skipping non-regular file ', 'skipping server-excluded ',
+    'skipping daemon-excluded ', 'backed up ', 'created directory ',
+    'sending incremental file list', 'receiving incremental file list',
+    'building file list', 'sent ', 'total ', 'Number ', 'File list ',
+    # DragonCP's own lines: a restore, a rehearsal, the fast route falling back.
+    'Restore plan:', 'Restored:', 'Kept the current copy:',
+    'Removed the replaced file:', '🧪', '⚠️',
+)
 
 #: S01E05, s1e5, S01E05-E06.
 _EPISODE_CODE = re.compile(r'\bS(\d{1,2})E(\d{1,3})(?:-?E(\d{1,3}))?\b', re.IGNORECASE)
@@ -57,13 +81,14 @@ def _is_media(name: str) -> bool:
     return name.lower().endswith(_MEDIA_EXTENSIONS)
 
 
-def copied_files(logs: List[str]) -> Tuple[List[str], List[str]]:
+def copied_files(logs: List[str], keep_folders: bool = False) -> Tuple[List[str], List[str]]:
     """The media files a transfer copied and removed, from its rsync log.
 
     A folder sync runs `rsync -v`, which names every file it copies on a line
     of its own and every file it removes as `deleting <name>`; an Explore copy
-    logs `%i|%l|%n`. Both are read. Names come back without their folders,
-    once each, in the order rsync wrote them.
+    logs `%i|%l|%n`. Both are read. Names come back without their folders
+    (or, with `keep_folders`, as rsync wrote them: inside the destination
+    folder), once each, in the order rsync wrote them.
     """
     copied: List[str] = []
     removed: List[str] = []
@@ -78,14 +103,14 @@ def copied_files(logs: List[str]) -> Tuple[List[str], List[str]]:
             name, target = line[len('deleting '):], removed
         elif line.startswith('*deleting'):
             name, target = line.split(None, 1)[-1], removed
-        elif ': ' in line or line.startswith(('sent ', 'total ', 'Number ')):
-            # rsync's own messages and summary, which can end in a file name.
+        elif line.startswith(_MESSAGE_PREFIXES):
+            # A message, which can end in a file name.
             continue
         else:
             name, target = line, copied
         if target is None or not _is_media(name):
             continue
-        name = os.path.basename(name.strip())
+        name = name.strip() if keep_folders else os.path.basename(name.strip())
         if name not in target:
             target.append(name)
     return copied, removed

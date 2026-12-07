@@ -109,7 +109,7 @@ def arrivals_for(db_manager, media_type: str, *, tvdb_id: Optional[int],
                        t.parsed_season, t.season_name,
                        t.status AS transfer_status, t.progress_percent, t.eta_seconds
                   FROM transfers t
-                  JOIN media_item m ON m.id = t.media_item_id
+                  JOIN media_title m ON m.id = t.media_title_id
                  WHERE m.source = ? AND m.external_id = ? AND t.created_at >= ?
                    AND t.operation_type NOT IN ({placeholders})
                    AND COALESCE(t.is_simulation, 0) = 0

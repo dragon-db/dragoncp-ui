@@ -30,6 +30,7 @@ import {
   IconWebhook,
   IconBell,
   IconCategory2,
+  IconDatabase,
   IconMovie,
   IconDeviceTv,
   IconBrandNetflix,
@@ -225,6 +226,19 @@ export function AppSidebar() {
                     ))}
                   </SidebarMenuSub>
                 )}
+              </SidebarMenuItem>
+              {/* Flat beside Browse Media: one page for all three libraries,
+                  not a fourth way of seeing one of them. */}
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  render={<Link to="/media-index" />}
+                  isActive={location.pathname === "/media-index"}
+                  onClick={closeMobile}
+                  className={navButton}
+                >
+                  <IconDatabase />
+                  <span>Media index</span>
+                </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>

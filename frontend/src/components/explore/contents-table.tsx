@@ -1,4 +1,10 @@
-import { IconEye, IconPlayerPlay, IconStack2, IconVideo } from "@tabler/icons-react";
+import {
+  IconEye,
+  IconInfoCircle,
+  IconPlayerPlay,
+  IconStack2,
+  IconVideo,
+} from "@tabler/icons-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -57,6 +63,38 @@ const NAME_COL = "pl-0 sm:pl-3";
  * height and lets the row take the space it needs.
  */
 const NAME_CELL = "h-auto min-h-[38px] overflow-visible py-2 whitespace-normal";
+
+/**
+ * The trailing gutter holding "What's inside". Narrow, and the button inside
+ * it is quiet until the row is pointed at, so it never competes with the Sync
+ * label; on a touch screen there is no hover, so it stays visible there.
+ */
+const DETAILS_COL = "w-8 overflow-visible pr-1 pl-0 sm:w-9 sm:pr-2";
+
+/**
+ * Opens what the file holds — picture, audio and subtitles, read on both
+ * servers. Stops the click so it does not also tick the row.
+ */
+function DetailsButton({ code, onClick }: { code: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      title="What’s inside: picture, audio and subtitles on both servers"
+      aria-label={`What’s inside ${code}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+      className={cn(
+        "grid size-7 place-items-center rounded-md text-muted-foreground transition-opacity",
+        "hover:bg-accent hover:text-foreground focus-visible:opacity-100",
+        "pointer-fine:opacity-45 pointer-fine:group-hover/row:opacity-100"
+      )}
+    >
+      <IconInfoCircle className="size-4" />
+    </button>
+  );
+}
 
 /**
  * Base UI puts the tick box's hidden `input` beside it rather than inside it,
@@ -633,6 +671,8 @@ interface EpisodeRowsProps {
   onToggleAll: () => void;
   /** What the last title check proposed, by the file's name here. */
   titles?: Record<string, TitleProposal>;
+  /** Open what the file holds, read on both servers. */
+  onDetails: (episode: ExploreEpisode) => void;
 }
 
 export function EpisodeRows({
@@ -644,6 +684,7 @@ export function EpisodeRows({
   onToggle,
   onToggleAll,
   titles,
+  onDetails,
 }: EpisodeRowsProps) {
   // Every file can be ticked, whether or not it is already in sync. A matching
   // file is still something you may want to rehearse, or fetch again because
@@ -669,6 +710,9 @@ export function EpisodeRows({
           <Th className="hidden w-[72px] text-right sm:table-cell">Size</Th>
           <Th className="hidden w-[96px] md:table-cell">Modified</Th>
           <Th className="w-[124px]">Sync</Th>
+          <Th className={DETAILS_COL}>
+            <span className="sr-only">What’s inside</span>
+          </Th>
         </tr>
       </thead>
       <tbody>
@@ -708,6 +752,14 @@ export function EpisodeRows({
                       renamed
                     </span>
                   )}
+                  {episode.local_edited && (
+                    <span
+                      title="Its tracks were edited here: names tidied or subtitles removed"
+                      className="flex-none font-mono text-[9.5px] text-sky-300/90"
+                    >
+                      tracks edited
+                    </span>
+                  )}
                   {/* An upgrade or a local-only file can be stranded too; the
                       Sync column already says so for a NESTED one. */}
                   {episode.local_nested && episode.label !== "NESTED" && (
@@ -739,6 +791,9 @@ export function EpisodeRows({
                   label={episode.label}
                   title={episode.label === "NESTED" ? nestedWhere(episode.local_path) : undefined}
                 />
+              </Td>
+              <Td className={DETAILS_COL}>
+                <DetailsButton code={episode.code} onClick={() => onDetails(episode)} />
               </Td>
             </Row>
           );

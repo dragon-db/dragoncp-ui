@@ -84,6 +84,8 @@ export interface ExploreEpisode {
   local_nested?: boolean;
   /** The local copy is still named TBA: Rename can give it its real title. */
   local_placeholder?: boolean;
+  /** Its tracks were edited here (names tidied, subtitles removed). */
+  local_edited?: boolean;
   absolute_number: number | null;
 }
 

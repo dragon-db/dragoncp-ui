@@ -317,11 +317,11 @@ class ArrivalTests(unittest.TestCase):
 
     def test_a_hand_started_sync_carries_its_season(self):
         with self.db.get_connection() as conn:
-            conn.execute("""INSERT INTO media_item (source, external_id, title)
+            conn.execute("""INSERT INTO media_title (source, external_id, title)
                             VALUES ('sonarr', '101', 'Example Show')""")
-            item = conn.execute("SELECT id FROM media_item WHERE external_id = '101'").fetchone()[0]
+            item = conn.execute("SELECT id FROM media_title WHERE external_id = '101'").fetchone()[0]
             conn.execute("""INSERT INTO transfers (transfer_id, media_type, folder_name, season_name,
-                            source_path, dest_path, operation_type, status, media_item_id, created_at)
+                            source_path, dest_path, operation_type, status, media_title_id, created_at)
                             VALUES ('t2', 'tvshows', 'Example Show', 'Season 02', '/a', '/b',
                             'explore_sync', 'completed', ?, '2027-01-14 12:00:00')""", (item,))
             conn.commit()

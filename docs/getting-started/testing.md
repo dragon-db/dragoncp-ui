@@ -505,7 +505,7 @@ Sonarr v4 and Radarr v6 rows and pins how the connector classifies them
 (`GateDecisionTests`), every way asking can fail (`GateFallbackTests`: the
 service unreachable or timing out, credentials rejected, a proxy or gateway
 answering instead, no address, no key, a long queue), the title index
-(`MediaItemStoreTests`), that the adapters only ever read (`ReadOnlyTests`), and
+(`MediaTitleStoreTests`), that the adapters only ever read (`ReadOnlyTests`), and
 that test mode makes rsync a dry run without halting automation
 (`TestModeIsARehearsalNotAHaltTests`).
 

@@ -81,7 +81,7 @@ Nothing is asked on a page view. The tags come from file names; the strip and th
 - When the scheduled check finds titles it has not announced before, it opens a **Titles ready** alert in Notifications and sends one Discord message. It never renames by itself.
 - **Refresh titles** asks Sonarr to fetch fresh titles for the series (its `RefreshSeries` command), then checks again once Sonarr is done.
 - A review or a rename reads three more things for the one series: the files Sonarr holds, its rename preview and its naming settings.
-- Requests to Sonarr are spaced half a second apart; TMDB answers are kept for an hour.
+- Requests to Sonarr are spaced half a second apart; TMDB answers are kept for an hour. TMDB reads are paced, tried again when unanswered and paused on a 429, as described under [Media index](../media-index/README.md#titles-and-scan-folders).
 
 `RenameFiles` and `RefreshSeries` are the only things DragonCP ever asks Sonarr to do. Every other write to Sonarr or Radarr is still refused in code, and in test mode neither is sent.
 
@@ -175,7 +175,7 @@ Those three failure shapes matter more than the pass/fail count, and the UI lean
 
 ## Data
 
-Rename history is the `rename_webhook` table, for both kinds of run; renames from Explore also use `title_check`, `title_link` and `episode_title`. Full column lists in `../../reference/database-schema.md`.
+Rename history is the `rename_webhook` table, for both kinds of run; renames from Explore also use `title_check` and `episode_title`, and read a folder's TMDB show from its title in `media_title` (the `title_link` table before). Full column lists in `../../reference/database-schema.md`.
 
 | Column | Used for |
 | --- | --- |

@@ -1,6 +1,6 @@
 # DragonCP Database Schema v2 Documentation
 
-Last updated: 2026-11-02
+Last updated: 2026-11-27
 
 ## Overview
 
@@ -29,7 +29,9 @@ This document describes the current SQLite schema used by DragonCP.
 - `alert` *(the Notifications page, 2.3.0)*
 - `scheduled_job` *(the scheduler, 2.3.0)*
 - `sweep_finding` *(gaps the auto-scanner has seen)*
-- `title_check`, `title_link`, `episode_title` *(renames from Explore)*
+- `title_check`, `episode_title` *(renames from Explore)*
+- `media_title`, `media_title_season` *(every show and film, with its TMDB id; `media_item` before)*
+- `media_file`, `media_file_event`, `media_file_metadata` *(the master media table: every video file, its history, what an MKV tool read)*
 - `jellyfin_play` *(every Jellyfin play, 2.3.4)*
 - `seerr_title` *(names and posters of Seerr's requested titles, 2.3.4)*
 
@@ -91,10 +93,29 @@ Each is documented in full below.
 
 Added 2026-10-23 by `DatabaseManager._create_title_tables`, all with
 `CREATE TABLE IF NOT EXISTS`: `title_check` (what the last title check found
-for one series folder), `title_link` (which TMDB show a series folder is) and
-`episode_title` (episodes renamed to a TMDB title). An upgraded database picks
+for one series folder), `title_link` (which TMDB show a series folder is;
+since folded into `media_title`) and `episode_title` (episodes renamed to a
+TMDB title). An upgraded database picks
 them up empty; the first title check fills `title_check`. See
 `../features/renames/README.md`.
+
+### Media Edit Tables
+
+Added 2026-11-15 by `DatabaseManager._create_media_edit_tables` (TASK-029),
+all with `CREATE TABLE IF NOT EXISTS`: `media_edit_job` (one Apply or Undo of
+Edit tracks), `media_edit` (one edited file) and `media_name_word` (words to
+strip from track names). See `../features/media-tools/README.md#edit-tracks`
+and [the tables in full](#media-edit-tables-in-full).
+
+### Master Media Table
+
+Added 2026-11-27 by `DatabaseManager._create_media_file_tables` (TASK-034),
+all with `CREATE TABLE IF NOT EXISTS`: `media_file` (one row per video file
+on the media server), `media_file_event` (one row per change to one file)
+and `media_file_metadata` (what an MKV tool read from a file). Also
+`media_edit.media_file_id`. An upgraded database picks them up empty; Media
+index → Index files fills them. See
+[the tables in full](#master-media-table-in-full).
 
 ### Jellyfin Table
 
@@ -1607,21 +1628,26 @@ it. **Added in 2.3.0.**
 
 ---
 
-## Table: `media_item`
+## Table: `media_title`
 
-**Purpose:** The title index: one row per title a service holds, keyed by the
-identifier the service will not change — `tvdbId` for Sonarr, `tmdbId` for
-Radarr — and the one place that records which local folder a title lives in.
+**Purpose:** One row per title (a show or a film): every title Sonarr or
+Radarr lists, and every folder on the media server they do not. The one place
+that records which local folder a title lives in, and the title's TMDB id.
 Every other link between tables used to be a title string, and a folder name
 cannot be turned back into the title it came from. The reasoning, with the
-measurements behind it, is the docstring of `models/media_item.py`.
+measurements behind it, is the docstring of `models/media_title.py`.
+
+Called `media_item` until the file-history work (TASK-034 step 0), when it
+held only what the services list and could not take a row without a service
+id. A database from before is rebuilt into this table once at start-up,
+keeping every row id, and `title_link`'s TMDB picks move onto their titles.
 
 **Schema:**
 ```sql
-CREATE TABLE media_item (
+CREATE TABLE media_title (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source TEXT NOT NULL,
-    external_id TEXT NOT NULL,
+    external_id TEXT,
     media_type TEXT,
     service_item_id INTEGER,
     service_item_id_seen_at DATETIME,
@@ -1632,47 +1658,114 @@ CREATE TABLE media_item (
     local_folder TEXT,
     present_in_service INTEGER DEFAULT 1,
     last_seen_in_service_at DATETIME,
+    tmdb_kind TEXT,
+    tmdb_id INTEGER,
+    tmdb_name TEXT,
+    tmdb_year INTEGER,
+    tmdb_matched_by TEXT,
+    tmdb_matched_at DATETIME,
+    tmdb_picked_by TEXT,
+    tmdb_searched_at DATETIME,
+    tmdb_poster TEXT,
     first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(source, external_id)
+    presence TEXT GENERATED ALWAYS AS (
+        CASE WHEN local_folder IS NOT NULL THEN 'local'
+             WHEN source = 'local' THEN 'gone' ELSE 'arr_only' END) VIRTUAL,
+    tmdb_clash_kind TEXT,
+    tmdb_clash_id INTEGER
 )
 ```
 
 **Column Descriptions:**
-- `source` - `sonarr` or `radarr`
-- `external_id` - the durable id (`tvdbId` / `tmdbId`), stored as text
+- `source` - `sonarr`, `radarr`, or `local` for a folder no service lists
+  (added by the Media index scan)
+- `external_id` - the service's durable id (`tvdbId` / `tmdbId`), stored as
+  text; NULL for a local-only title
+- `media_type` - `movies`, `tvshows` or `anime`: which library folder holds
+  it. Radarr titles are always `movies`; a Sonarr title's is learned from
+  where its folder is
 - `service_item_id`, `service_item_id_seen_at` - the service's own row id
   (`seriesId` / `movieId`) and when it was last confirmed. A cache, never
   joined on: a title removed and re-added comes back with a new one, so it is
   re-resolved from `external_id` when the service answers 404
   (`forget_service_item_id`)
-- `title`, `year`, `title_slug`, `imdb_id`, `media_type` - as the service or a
-  webhook last reported them
+- `title`, `year`, `title_slug`, `imdb_id` - as the service or a webhook last
+  reported them; for a local-only title, the folder name without its year
 - `local_folder` - the folder this title lives in here. Learned, never guessed:
-  from what a transfer actually used (`MediaIndex.note_transfer`) or from
-  matching the service's titles against the folders on disk
+  from what a transfer actually used (`MediaIndex.note_transfer`), from
+  matching the service's titles against the folders on disk, or from the
+  folder scan. Cleared when the folder is gone (a local-only row with nothing
+  attached is deleted instead)
 - `present_in_service`, `last_seen_in_service_at` - 0 once a full read of the
   service no longer lists the title (`mark_absent_from_service`); the row is
-  kept, because files synced from it may still be on the disk
+  kept, because files synced from it may still be on the disk. Always 0 for a
+  local-only title
+- `tmdb_kind`, `tmdb_id` - the TMDB entry (`movie` or `tv`; anime is `tv`). A
+  film and a show can share a number, so both together are unique
+- `tmdb_name`, `tmdb_year` - TMDB's name and year, when it was asked
+- `tmdb_matched_by` - how the id is known: `radarr` (its own id), `sonarr`
+  (its catalogue, its webhooks, or TMDB's lookup by TVDB id), `auto` (a TMDB
+  search found exactly one result with the same name and year) or `admin` (a
+  person picked it). Something weaker never replaces something stronger.
+  `admin` with no id: a person said the title is not on TMDB
+- `tmdb_matched_at`, `tmdb_picked_by` - when, and which admin for a pick
+- `tmdb_searched_at` - when a search last found no single clear match; the
+  scan does not search it again until "search again" clears it
+- `tmdb_poster` - the TMDB entry's poster path (`/abc123.jpg`), saved with the
+  match from the answer that gave it. NULL: not looked up yet (the scan's
+  poster pass reads it); `''`: TMDB has none. A new TMDB id resets it, and
+  clearing the id clears it. A path rather than an address, so each screen
+  asks TMDB's image host for the width it needs
+- `presence` - where the title is, worked out by SQLite from `local_folder`
+  and `source` on every read, so it cannot drift: `local` (a folder on the
+  media server), `arr_only` (only in Sonarr's or Radarr's list: wanted, still
+  downloading, or not synced yet) or `gone` (a local-only title whose folder
+  was deleted, kept for its file history). The Media index lists, counts and
+  fetches posters for `local` titles only. `arr_only` rows stay because the
+  Library tab lists them as not here yet, a new download's webhook writes the
+  row (with Sonarr's id for the sync's "still downloading?" check) before any
+  file arrives, and a sync started by hand reaches Seerr's arrivals through
+  it. Added with `ALTER TABLE … ADD COLUMN … VIRTUAL` on an existing database
+- `tmdb_clash_kind`, `tmdb_clash_id` - the TMDB entry this title is but another
+  title holds: set when a match is refused for that reason, or when a
+  stronger match (a pick) takes the entry away from this title; cleared when
+  the title gets a TMDB id or the id is cleared. While both titles have a
+  folder here and this one has no id, they read as one show in two folders
+  (`SPLIT_LOSER` / `SPLIT_HOLDER` in models/media_title.py): the Media index
+  names them instead of calling this one "not looked up"
+
+**Uniqueness:** `idx_media_title_identity` on `(source, external_id)` where
+there is an id; `idx_media_title_disk` on `(media_type, local_folder)` where
+both are known; `idx_media_title_tmdb` on `(tmdb_kind, tmdb_id)` where there
+is an id. If old rows already repeat a value, that index waits (a warning at
+start-up) and the store still refuses new duplicates.
+
+**Merging:** when Sonarr or Radarr starts listing a local-only title (same
+TMDB id, or the folder it names), the local row is taken over or merged into
+the service row, and everything pointing at it (`transfers`,
+`backup_capture`, `media_title_season`) moves with it.
 
 **Written by:** `services/media_index.py` — from every Sonarr and Radarr
 webhook (`TransferCoordinator.index_notification`) and from each read of a
-service's library (the Library tabs, the auto-scanner).
+service's library (the Library tabs, the auto-scanner, the Media index scan);
+`services/media_titles.py` — the Media index scan (folders, TMDB) and a
+person's pick; `models/title_store.py` — the renames screen's TMDB link.
 
-**Model:** `MediaItemStore` in `models/media_item.py`.
+**Model:** `MediaTitleStore` in `models/media_title.py`.
 
 ---
 
-## Table: `media_item_season`
+## Table: `media_title_season`
 
 **Purpose:** How much of each season the service holds, with the time that was
 true, so a reader can see how old the answer is.
 
 **Schema:**
 ```sql
-CREATE TABLE media_item_season (
+CREATE TABLE media_title_season (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    media_item_id INTEGER NOT NULL,
+    media_title_id INTEGER NOT NULL,
     season_number INTEGER NOT NULL,
     episodes_total INTEGER,
     episodes_with_file INTEGER,
@@ -1682,35 +1775,37 @@ CREATE TABLE media_item_season (
     last_synced_at DATETIME,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(media_item_id, season_number)
+    UNIQUE(media_title_id, season_number)
 )
 ```
 
 **Not written today.** The only writer, `MediaIndex.refresh_season_counts`,
 has no caller, so the table stays empty. The Library tabs take their season
-counts from the service's live answer instead.
+counts from the service's live answer instead. (`media_item_season` before
+the rename.)
 
 ---
 
-## Links to the title index
+## Links to the title table
 
-- `transfers.media_item_id` - the title a transfer copied. Set by the sync
+- `transfers.media_title_id` - the title a transfer copied. Set by the sync
   engine since 2026-10-05 when the sync carries the title's TVDB or TMDB id
   (`SyncEngine._link_title` → `MediaIndex.note_transfer`): webhook and
   auto-scanner syncs, and manual syncs that name a title. Transfers from
   before, and syncs started from a bare path, are not linked. The Library
-  tabs read it for "last synced".
-- `backup_capture.media_item_id` - declared, never written.
+  tabs read it for "last synced". (`media_item_id` before the rename.)
+- `backup_capture.media_title_id` - declared, never written.
 
 Both are plain nullable integers rather than declared foreign keys, like every
 other relationship in this database.
 
-**Indexes:** `idx_media_item_folder` on `media_item(local_folder)`,
-`idx_media_item_service` on `media_item(source, service_item_id)`,
-`idx_media_item_type` on `media_item(media_type)`,
-`idx_media_item_season_item` on `media_item_season(media_item_id)`,
-`idx_transfers_media_item` on `transfers(media_item_id)`,
-`idx_backup_capture_media_item` on `backup_capture(media_item_id)`.
+**Indexes:** `idx_media_title_folder` on `media_title(local_folder)`,
+`idx_media_title_service` on `media_title(source, service_item_id)`,
+`idx_media_title_type` on `media_title(media_type)`,
+`idx_media_title_season_title` on `media_title_season(media_title_id)`,
+`idx_transfers_media_title` on `transfers(media_title_id)`,
+`idx_backup_capture_media_title` on `backup_capture(media_title_id)`, plus
+the three unique ones above.
 
 ---
 
@@ -1821,34 +1916,12 @@ nothing left to rename.
 
 ---
 
-## Table: `title_link`
+## Table: `title_link` (removed)
 
-**Purpose:** Which TMDB show a series folder is. Picked by a person for a
-series Sonarr does not have, or found from Sonarr's own ids for one it does.
-
-**Schema:**
-```sql
-CREATE TABLE title_link (
-    media_type TEXT NOT NULL,
-    folder TEXT NOT NULL,
-    tmdb_id INTEGER NOT NULL,
-    tmdb_name TEXT,
-    tmdb_year INTEGER,
-    source TEXT NOT NULL DEFAULT 'manual',
-    linked_by TEXT,
-    linked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (media_type, folder)
-)
-```
-
-**Column Descriptions:**
-- `media_type`, `folder` - the series folder on this disk
-- `tmdb_id`, `tmdb_name`, `tmdb_year` - the TMDB show
-- `source` - `manual` (picked in Explore) or `sonarr` (matched from Sonarr's
-  TMDB or TVDB id)
-- `linked_by`, `linked_at` - who linked it, and when
-
-**Model:** `TitleStore` in `models/title_store.py`
+Held which TMDB show a series folder is, picked in Explore or matched from
+Sonarr's ids. That is now the title's own TMDB id in `media_title`
+(`tmdb_matched_by` = `admin` for a pick). Rows are moved there and the table
+is dropped once at start-up.
 
 ---
 
@@ -1991,6 +2064,284 @@ CREATE TABLE seerr_title (
 - `fetched_at` - UTC ISO; older than three days is asked again
 
 **Model:** `TitleCache` in `services/seerr/titles.py`
+
+---
+
+## Media edit tables in full
+
+### Table: `media_edit_job`
+
+**Purpose:** One press of Apply or Undo in Explore's Edit tracks: which
+title, what was asked, by whom, and how it went. Undo is offered from here
+after a reload.
+
+```sql
+CREATE TABLE media_edit_job (
+    id TEXT PRIMARY KEY,
+    library TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    undo_of TEXT,
+    recipe TEXT,
+    actor TEXT,
+    dry_run INTEGER DEFAULT 0,
+    status TEXT NOT NULL,
+    total INTEGER DEFAULT 0,
+    done INTEGER DEFAULT 0,
+    failed INTEGER DEFAULT 0,
+    skipped INTEGER DEFAULT 0,
+    summary TEXT,
+    started_at DATETIME,
+    finished_at DATETIME,
+    undone_by TEXT
+)
+```
+
+**Columns:**
+- `id` - 12 hex characters
+- `library` - `movies`, `tvshows` or `anime`; `folder` - the series or movie folder
+- `kind` - `apply` or `undo`; `undo_of` - the job an undo puts back
+- `recipe` - the choices as JSON (apply only)
+- `actor` - who pressed it, as the activity log names them
+- `dry_run` - 1 for a test-mode rehearsal (nothing was written)
+- `status` - `running`, `done`, `partial` or `failed`; `done`, `failed`, `skipped` - file counts
+- `undone_by` - the undo job, once one has run
+
+**Index:** `idx_media_edit_job_folder (library, folder, started_at DESC)`
+
+### Table: `media_edit`
+
+**Purpose:** One file an edit changed (or an undo put back). Holds the names
+before and after for Undo, and the size and time the edit left, so Explore can
+tell the file is still exactly that and compare it at its size before.
+
+```sql
+CREATE TABLE media_edit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    library TEXT NOT NULL,
+    path TEXT NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL,
+    message TEXT,
+    before TEXT,
+    after TEXT,
+    size_before INTEGER,
+    mtime_before INTEGER,
+    size_after INTEGER,
+    mtime_after INTEGER,
+    origin_size INTEGER,
+    capture_id TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)
+```
+
+**Columns:**
+- `path` - relative to the library folder
+- `action` - `propedit` (names in place), `remux` (rewritten), `revert` /
+  `restore` (an undo of each)
+- `status` - `done`, or `undone` once an undo put it back
+- `before`, `after` - JSON: the file title and each track's key, UID, id,
+  type, language and name; `after` also lists the removed tracks
+- `size_after`, `mtime_after` - what the edit left; the row only counts while
+  the file still has both
+- `origin_size` - the size before the first of a run of edits: what Explore
+  compares with the remote copy
+- `capture_id` - the Backups copy of the original (rewrites only)
+
+**Indexes:** `idx_media_edit_path (library, path, id DESC)`,
+`idx_media_edit_job_id (job_id)`
+
+### Table: `media_name_word`
+
+**Purpose:** Words the operator strips from track names (release groups,
+credits). Pre-ticked the next time Edit tracks finds them.
+
+```sql
+CREATE TABLE media_name_word (
+    word TEXT PRIMARY KEY COLLATE NOCASE,
+    added_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)
+```
+
+**Model:** `TrackEditService` in `services/media_tools/track_edits.py`
+
+`media_edit.media_file_id` (added 2026-11-27) - the file's row in the master
+media table, set when the edit is recorded there.
+
+---
+
+## Master media table in full
+
+Every video file on the media server, and what DragonCP did to it
+(TASK-034). The reasons behind the shape are in the docstring of
+`models/media_file.py`; the recording rules are in
+`services/media_files/service.py`.
+
+### Table: `media_file`
+
+**Purpose:** One row per video file under the Movies, TV and Anime folders.
+The row's `id` is the file's identity and never changes: a rename, an upgrade
+to a new file for the same episode, an edit and a restore all update the
+same row, so one episode keeps one history. A removed file keeps its row
+(`state = removed`); a file that later appears at that path takes it back.
+
+```sql
+CREATE TABLE media_file (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_type TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    media_title_id INTEGER,
+    slot_key TEXT,
+    season INTEGER,
+    episode INTEGER,
+    episode_last INTEGER,
+    absolute_episode INTEGER,
+    size INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    inode INTEGER,
+    device INTEGER,
+    quick_hash TEXT,
+    full_hash TEXT,
+    full_hash_at DATETIME,
+    segment_uid TEXT,
+    arrived_at DATETIME,
+    arrived_via TEXT,
+    remote_size INTEGER,
+    remote_mtime INTEGER,
+    service_file_id INTEGER,
+    quality TEXT,
+    last_synced_at DATETIME,
+    last_transfer_id TEXT,
+    state TEXT NOT NULL DEFAULT 'arrived',
+    last_recipe TEXT,
+    first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    last_checked_at DATETIME,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (media_type, rel_path)
+)
+```
+
+**Columns:**
+- `media_type` - `movies`, `tvshows` or `anime`; `rel_path` - inside that
+  library's folder, e.g. `Example Show (2020)/Season 01/Example Show - S01E01.mkv`
+- `media_title_id` - the title (`media_title.id`) whose folder holds it. A
+  folder no title holds yet gets a local-only title on the spot. Moves with
+  the title when two title rows are merged.
+- `slot_key` - the key Backups uses for the same episode or film
+  (`shows|example_show|S01E01`, `movies|example_film_2024|Y2024`), so every
+  old copy in Backups is one lookup; `season`, `episode`, `episode_last`
+  (a double episode's last), `absolute_episode` (anime, when the name has one)
+- `size`, `mtime` (whole seconds), `inode`, `device` - one `stat`
+- `quick_hash` - SHA-256 of the size and the first and last 1 MiB (the whole
+  file under 2 MiB). Changes with every edit, by design.
+- `full_hash`, `full_hash_at` - SHA-256 of the whole file. Not filled yet (a
+  background job comes later); cleared whenever the file changes.
+- `segment_uid` - the MKV segment UID, read from the same first 1 MiB
+- `arrived_at`, `arrived_via` (`sync`, `explore`, `index`, `restore`, `check`
+  for a new file recorded from Check files),
+  `remote_size`, `remote_mtime` - this version's arrival; the remote copy as
+  it arrived
+- `service_file_id`, `quality` - Sonarr's/Radarr's file id and quality, when known
+- `last_synced_at`, `last_transfer_id` - the last sync that copied or
+  confirmed the file
+- `state` - `arrived`, `edited` (Edit tracks changed it) or `removed`
+- `last_recipe` - JSON: the last Edit tracks recipe, for Re-apply
+- `last_checked_at` - the last index run that saw it
+
+**Indexes:** `idx_media_file_title (media_title_id, season, episode)`,
+`idx_media_file_slot (slot_key)`, `idx_media_file_inode (device, inode)`,
+`idx_media_file_quick (quick_hash)`, `idx_media_file_full (full_hash)`,
+`idx_media_file_state (state)`
+
+### Table: `media_file_event`
+
+**Purpose:** One row per change to one file, written in the same transaction
+as the change to its `media_file` row, so the two never disagree. Filling a
+checksum or metadata is not a change and writes no row.
+
+```sql
+CREATE TABLE media_file_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_file_id INTEGER NOT NULL,
+    at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    kind TEXT NOT NULL,
+    actor_kind TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    actor_account_id INTEGER,
+    summary TEXT NOT NULL,
+    path_before TEXT,
+    path_after TEXT,
+    size_before INTEGER,
+    size_after INTEGER,
+    hash_before TEXT,
+    hash_after TEXT,
+    transfer_id TEXT,
+    webhook_source TEXT,
+    webhook_id INTEGER,
+    backup_capture_id TEXT,
+    edit_job_id TEXT,
+    detail TEXT
+)
+```
+
+**Columns:**
+- `kind` - `indexed` (found by the first fill), `arrived`, `replaced` (a new
+  copy with the same name), `upgraded` (a new file for the same episode,
+  under a new name), `edited`, `undone`, `renamed`, `removed`, `restored`,
+  `fixed` (a Check files finding an admin had recorded: `detail.finding` is
+  `moved`, `new`, `missing` or `changed`; `missing` leaves the row removed,
+  with `_after` empty as for a removal)
+- `actor_kind`, `actor_name`, `actor_account_id` - as on the activity trail:
+  the person, or the automation that started the sync (`webhook-series`, ...)
+- `summary` - the one line a history shows
+- `path_before` / `path_after`, `size_before` / `size_after`, `hash_before` /
+  `hash_after` - the file before and after (quick hash); `_after` is empty for
+  a removal
+- `transfer_id` (the sync or Explore run), `webhook_source` (`rename` for a
+  rename), `backup_capture_id` (the Backups copy of what was there before, or
+  the version restored), `edit_job_id` (`media_edit_job.id`)
+- `detail` - JSON. `before` holds the old file's other facts (state, quality,
+  segment UID, last recipe, ...); `edit_replaced` is true when a sync
+  replaced an edited file; `undo_of`, `rename` (the rename's
+  `notification_id`), `displaced_to` (a restore's new Backups copy) and
+  `merged_row` (a row folded into this one) when they apply.
+
+**Indexes:** `idx_media_file_event_file (media_file_id, id DESC)`,
+`idx_media_file_event_transfer (transfer_id)`,
+`idx_media_file_event_backup (backup_capture_id)`,
+`idx_media_file_event_edit (edit_job_id)`
+
+### Table: `media_file_metadata`
+
+**Purpose:** What an MKV tool read from a file, kept so Explore's What's
+inside doesn't read it again. Saved when What's inside reads a file the
+table knows; a row whose `for_size`/`for_mtime` no longer match the file is
+stale and is read again. Deleted when the file changes.
+
+```sql
+CREATE TABLE media_file_metadata (
+    media_file_id INTEGER NOT NULL,
+    tool TEXT NOT NULL,
+    tool_version TEXT,
+    read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    for_size INTEGER NOT NULL,
+    for_mtime INTEGER NOT NULL,
+    summary TEXT,
+    raw TEXT,
+    PRIMARY KEY (media_file_id, tool)
+)
+```
+
+- `tool` - `mkvmerge`, `ffprobe` or `mediainfo`; `summary` - the parsed read
+  (tracks, languages, bitrate) as JSON; `raw` - the tool's full output, only
+  when it was asked for
+
+The last index run (and which libraries had their first fill) is kept in
+`scheduled_job` under the name `media_file_index`.
+
+**Model:** `MediaFileStore` in `models/media_file.py`; written through
+`MediaFilesService` in `services/media_files/service.py`.
 
 ---
 

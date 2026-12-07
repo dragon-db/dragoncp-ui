@@ -42,7 +42,7 @@ export function ListSearch({
         value={value}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
-        className="text-[13px]"
+        className="h-full text-[13px]"
       />
       {value && (
         <InputGroupAddon align="inline-end">
@@ -92,7 +92,8 @@ export function FilterChips({
             type="button"
             onClick={() => onChange(choice.value)}
             className={cn(
-              "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors",
+              // 44px tall on a phone: a thumb, not a pointer, picks the filter.
+              "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors max-sm:min-h-11",
               selected
                 ? "border-brand/35 bg-brand/15 text-brand-foreground"
                 : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
@@ -163,7 +164,7 @@ export function ListPagination({
             type="button"
             onClick={() => onLimitChange(size)}
             className={cn(
-              "rounded-md px-2 py-1 font-mono text-[11px] tabular-nums transition-colors",
+              "rounded-md px-2 py-1 font-mono text-[11px] tabular-nums transition-colors max-sm:h-11 max-sm:min-w-11",
               limit === size
                 ? "bg-muted text-foreground"
                 : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
@@ -178,6 +179,7 @@ export function ListPagination({
         <Button
           variant="outline"
           size="sm"
+          className="max-sm:h-11"
           disabled={atStart}
           onClick={() => onOffsetChange(Math.max(0, offset - limit))}
         >
@@ -187,6 +189,7 @@ export function ListPagination({
         <Button
           variant="outline"
           size="sm"
+          className="max-sm:h-11"
           disabled={atEnd}
           onClick={() => onOffsetChange(offset + limit)}
         >

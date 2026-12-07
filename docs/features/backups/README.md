@@ -488,7 +488,7 @@ Full column reference: [../../reference/database-schema.md](../../reference/data
 | `capture_path` | Relative to `BACKUP_PATH` |
 | `captured_at` | Explicit UTC, millisecond precision |
 | `source_transfer_id`, `source_ref` | Provenance; the transfer id is null after a rebuild |
-| `reason` | `sync_replace`, `sync_delete`, `restore_swap`, `explore_prune`, `explore_repair` |
+| `reason` | `sync_replace`, `sync_delete`, `restore_swap`, `explore_prune`, `explore_repair`, `track_edit` (the original of a file Edit tracks rewrote; its capture id ends `__tracks`) |
 | `kind` | `slot`, `extras`, `unsorted` |
 | `file_count`, `total_size` | From the files inside |
 | `pinned` | Retention skips it |

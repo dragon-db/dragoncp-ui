@@ -59,6 +59,15 @@ class FileEntry:
     keys: Tuple[EpisodeKey, ...]
     absolute_number: Optional[int]
     misplaced: bool
+    #: The size this file had before DragonCP edited its tracks here (a
+    #: remux changes the size). Set from the edit record only while the file
+    #: is still exactly what the edit left; None for every other file.
+    edited_from: Optional[int] = None
+
+    @property
+    def match_size(self) -> int:
+        """The size to compare with the other side: what it was before our own edit."""
+        return self.edited_from if self.edited_from is not None else self.size
 
     @property
     def depth(self) -> int:

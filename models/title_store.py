@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
 What the title check found, which TMDB show a folder is, and which episodes
-were named from TMDB. Tables are created in `models/database.py`.
+were named from TMDB. Tables are created in `models/database.py`; a folder's
+TMDB show lives on its title (`media_title`).
 """
 
 import json
+import re
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
 def _now() -> str:
@@ -91,34 +93,53 @@ class TitleStore:
             conn.commit()
 
     # -- TMDB links ------------------------------------------------------------
+    # A series folder's TMDB show is the title's own TMDB id now
+    # (models/media_title.py). These keep the shape the renames screen reads.
+
+    def _titles(self):
+        from models.media_title import MediaTitleStore
+        return MediaTitleStore(self.db)
 
     def link(self, media_type: str, folder: str) -> Optional[Dict[str, Any]]:
-        with self.db.get_connection() as conn:
-            row = conn.execute('SELECT * FROM title_link WHERE media_type = ? AND folder = ?',
-                               (media_type, folder)).fetchone()
-        return dict(row) if row else None
+        row = self._titles().get_by_folder(folder, media_type)
+        if not row or row.get('tmdb_id') is None:
+            return None
+        by = row.get('tmdb_matched_by') or ''
+        return {
+            'media_type': media_type, 'folder': folder,
+            'tmdb_id': row['tmdb_id'],
+            'tmdb_name': row.get('tmdb_name') or row.get('title') or '',
+            'tmdb_year': row.get('tmdb_year') or row.get('year'),
+            'source': 'manual' if by == 'admin' else by,
+            'linked_by': row.get('tmdb_picked_by'),
+            'linked_at': row.get('tmdb_matched_at'),
+        }
 
     def save_link(self, media_type: str, folder: str, tmdb_id: int, name: str,
                   year: Optional[int], source: str = 'manual',
-                  linked_by: Optional[str] = None) -> None:
-        with self.db.get_connection() as conn:
-            conn.execute('''
-                INSERT INTO title_link (media_type, folder, tmdb_id, tmdb_name, tmdb_year,
-                    source, linked_by, linked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(media_type, folder) DO UPDATE SET
-                    tmdb_id = excluded.tmdb_id, tmdb_name = excluded.tmdb_name,
-                    tmdb_year = excluded.tmdb_year, source = excluded.source,
-                    linked_by = excluded.linked_by, linked_at = excluded.linked_at
-            ''', (media_type, folder, int(tmdb_id), name, year, source, linked_by, _now()))
-            conn.commit()
+                  linked_by: Optional[str] = None) -> Tuple[bool, str]:
+        """Give the folder's title this TMDB show. Returns (done, why not)."""
+        from models.media_title import MATCH_ADMIN, tmdb_kind_for
+        from services.local_library import year_of
+        titles = self._titles()
+        row = titles.get_by_folder(folder, media_type)
+        if row is None:
+            title_id = titles.add_local(media_type, folder,
+                                        title=_without_year(folder), year=year_of(folder))
+        else:
+            title_id = row['id']
+        if not title_id:
+            return False, 'Could not record the title'
+        matched_by = MATCH_ADMIN if source == 'manual' else source
+        return titles.set_tmdb(title_id, tmdb_kind_for(media_type) or 'tv', tmdb_id,
+                               matched_by, name=name, year=year, by=linked_by)
 
     def remove_link(self, media_type: str, folder: str) -> bool:
-        with self.db.get_connection() as conn:
-            cursor = conn.execute('DELETE FROM title_link WHERE media_type = ? AND folder = ?',
-                                  (media_type, folder))
-            conn.commit()
-            return cursor.rowcount > 0
+        """Back to being matched automatically (Sonarr's ids, or a search)."""
+        row = self._titles().get_by_folder(folder, media_type)
+        if not row:
+            return False
+        return self._titles().clear_tmdb(row['id'])
 
     # -- titles taken from TMDB ------------------------------------------------
 
@@ -154,6 +175,10 @@ class TitleStore:
             conn.execute('DELETE FROM episode_title WHERE media_type = ? AND folder = ? '
                          'AND season = ? AND episode = ?', (media_type, folder, season, episode))
             conn.commit()
+
+
+def _without_year(folder: str) -> str:
+    return re.sub(r'\s*\(\d{4}\)\s*$', '', folder or '') or folder
 
 
 def _json(raw: Any, default: Any) -> Any:

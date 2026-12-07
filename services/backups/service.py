@@ -36,6 +36,7 @@ from .sorter import BackupSorter, SortedCapture, SortResult
 from activity_log import OUTCOME_FAILED, OUTCOME_OK, record
 from security import PathTraversalError
 from actor import AUTO_BACKUP, AUTO_RETENTION, acting_as, current_actor
+from services.media_files import recorder as media_files_recorder
 
 #: What counts as "still using the disk". Mirrors the transfer model's own
 #: definition; stated here so the guard does not depend on a helper's name
@@ -681,6 +682,12 @@ class BackupsService:
                 print(f"⚠️  Restore of {capture_id} succeeded but the restore time "
                       f"could not be recorded: {error}")
 
+        # The master media table: every video file that went back, as the
+        # same row as the file it replaced, linked to the version it came from.
+        # A partial restore records the files that did go back.
+        if ok and not rehearsed:
+            self._record_restored_files(plan, summary, capture_id, initiator)
+
         # Recorded here rather than when the request was accepted: a restore is
         # asynchronous, so at acceptance nothing has been restored yet and the
         # run may still fail. The entry names the person who asked for it and
@@ -729,6 +736,20 @@ class BackupsService:
 
         if completion_succeeded and summary.get('captured'):
             self._apply_retention_quietly()
+
+    @staticmethod
+    def _record_restored_files(plan, summary: Dict, capture_id: str, initiator) -> None:
+        files = media_files_recorder()
+        if files is None:
+            return
+        failed = {f.get('file') for f in summary.get('failures') or []}
+        actor = initiator or current_actor()
+        for operation in plan.operations:
+            if not operation.is_media or operation.relative_path in failed:
+                continue
+            files.restored(operation.target, actor=actor, backup_capture_id=capture_id,
+                           replaced=operation.replaces,
+                           displaced_to=summary.get('captured'))
 
     def _emit(self, event: str, payload: Dict) -> None:
         if not self.socketio:

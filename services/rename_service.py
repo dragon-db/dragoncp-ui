@@ -20,7 +20,9 @@ import json
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
 
+from actor import current_actor
 from env_flags import test_mode_enabled
+from services.media_files import recorder as media_files_recorder
 from services.path_service import PathService
 from security import assert_path_within_bounds, validate_relative_path, PathTraversalError
 from services.explore.identity import is_media_file, parse_episode_keys
@@ -395,6 +397,12 @@ class RenameService:
 
                         # Perform the rename
                         os.rename(source_path, local_new_path)
+                        files = media_files_recorder()
+                        if files is not None:
+                            files.renamed(source_path, local_new_path, actor=current_actor(),
+                                          summary='Renamed to match Sonarr',
+                                          links={'webhook_source': 'rename'},
+                                          detail={'rename': rename_data.get('notification_id')})
                         result['status'] = 'success'
                         result['message'] = 'Renamed successfully'
                         result['error'] = None

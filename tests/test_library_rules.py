@@ -39,7 +39,7 @@ import auth
 import routes.media_library as media_routes
 from models.connector import ConnectorStore
 from models.database import DatabaseManager
-from models.media_item import SOURCE_RADARR, SOURCE_SONARR
+from models.media_title import SOURCE_RADARR, SOURCE_SONARR
 from services.connectors.service import ConnectorService
 from services.media_index import EXACT_TTL_SECONDS, IMPORTS_TTL_SECONDS, MediaIndex
 

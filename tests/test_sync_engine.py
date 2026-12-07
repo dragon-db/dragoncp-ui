@@ -834,15 +834,15 @@ class FinishTests(EngineTestCase):
         self.assertIn('Backups page', result.message)
 
     def test_a_transfer_is_linked_to_its_title(self):
-        from models.media_item import MediaItemStore
+        from models.media_title import MediaTitleStore
         from services.media_index import MediaIndex
-        store = MediaItemStore(self.db)
+        store = MediaTitleStore(self.db)
         item_id = store.upsert('sonarr', '900001', title='Example Show')
         self.index.store = store
         self.index.note_transfer = MediaIndex.note_transfer.__get__(self.index)
         run_id, transfer_id = self.started()
         row = self.coordinator.transfer_model.get(transfer_id)
-        self.assertEqual(row.get('media_item_id'), item_id)
+        self.assertEqual(row.get('media_title_id'), item_id)
         self.assertEqual(store.get('sonarr', '900001')['local_folder'], 'Example Show (2020)',
                          'the folder is learned from what the transfer used')
 

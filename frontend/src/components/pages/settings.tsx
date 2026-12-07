@@ -4,6 +4,7 @@ import {
   IconPlugConnected,
   IconRefresh,
   IconServer,
+  IconTools,
   IconUserShield,
 } from "@tabler/icons-react";
 import { PageHeader } from "@/components/layout/page-header";
@@ -14,6 +15,7 @@ import { SyncingTab } from "@/components/settings/syncing-tab";
 import { AccountTab } from "@/components/settings/account-tab";
 import { SystemTab } from "@/components/settings/system-tab";
 import { LogsTab } from "@/components/settings/logs-tab";
+import { MediaToolsTab } from "@/components/settings/media-tools-tab";
 import { useSettingMap } from "@/components/settings/settings-model";
 
 /**
@@ -29,12 +31,13 @@ import { useSettingMap } from "@/components/settings/settings-model";
  * greyed-out field.
  */
 
-export const SETTINGS_TABS = ["remote", "syncing", "account", "system", "logs"] as const;
+export const SETTINGS_TABS = ["remote", "syncing", "tools", "account", "system", "logs"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 const TABS = [
   { value: "remote", label: "Remote server", shortLabel: "Remote", icon: IconPlugConnected },
   { value: "syncing", label: "Syncing", icon: IconRefresh },
+  { value: "tools", label: "Tools", icon: IconTools },
   { value: "account", label: "Account", icon: IconUserShield },
   { value: "system", label: "System", icon: IconServer },
   { value: "logs", label: "Logs", icon: IconFileText },
@@ -76,6 +79,9 @@ export function SettingsPage({ tab }: { tab: SettingsTab }) {
         </TabsContent>
         <TabsContent value="syncing">
           <SyncingTab />
+        </TabsContent>
+        <TabsContent value="tools">
+          <MediaToolsTab />
         </TabsContent>
         <TabsContent value="account">
           <AccountTab />

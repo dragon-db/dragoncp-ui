@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
+  IconAdjustmentsHorizontal,
   IconAlertTriangle,
   IconArchive,
   IconArrowLeft,
@@ -14,6 +16,7 @@ import {
   IconEye,
   IconFolderExclamation,
   IconHistory,
+  IconInfoCircle,
   IconLayoutList,
   IconArrowsDiff,
   IconBadgeHd,
@@ -64,6 +67,9 @@ import { RepairDialog } from "@/components/explore/repair-dialog";
 import { RenameDialog } from "@/components/explore/rename-dialog";
 import { RenameAllDialog } from "@/components/explore/rename-all-dialog";
 import { TmdbLinkDialog } from "@/components/explore/tmdb-link-dialog";
+import { FileDetailsDialog } from "@/components/explore/file-details-dialog";
+import { TrackEditDialog, type TrackEditScope } from "@/components/explore/track-edit-dialog";
+import { useEditJob } from "@/hooks/useMediaTools";
 import {
   hasTitles,
   useCheckTitles,
@@ -88,6 +94,7 @@ import type {
   ExploreBackupRun,
   ExploreCounts,
   ExploreDryRunReport,
+  ExploreEpisode,
   ExplorePlan,
   ExploreSeason,
   ExploreSeriesSummary,
@@ -223,6 +230,26 @@ export function ExplorePage({
   // separately because the plan arrives after the dialog opens — the dialog
   // shows its own loading state rather than delaying the click.
   const [restoreTarget, setRestoreTarget] = useState<ExploreBackupRun | null>(null);
+  // What's inside one file. The episode outlives `open` so the window keeps
+  // its content while it closes.
+  const [details, setDetails] = useState<ExploreEpisode | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const openDetails = useCallback((episode: ExploreEpisode) => {
+    setDetails(episode);
+    setDetailsOpen(true);
+  }, []);
+  // Edit tracks: the files it opened on (held, like Repair's scope, so the
+  // window keeps describing them if the selection moves behind it), and the
+  // job this page follows after the window closes.
+  const [editScope, setEditScope] = useState<TrackEditScope | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editKey, setEditKey] = useState(0);
+  const [editJobId, setEditJobId] = useState<string | null>(null);
+  const openEditTracks = useCallback((scope: TrackEditScope) => {
+    setEditScope(scope);
+    setEditKey((key) => key + 1);
+    setEditOpen(true);
+  }, []);
   const [restorePlan, setRestorePlan] = useState<RestorePlan | null>(null);
   const restoreRequest = useRef<string | null>(null);
 
@@ -445,6 +472,45 @@ export function ExplorePage({
     () => episodes.filter((e) => picked.has(e.code)),
     [episodes, picked]
   );
+  // What Edit tracks works on: the picked files, else the open season (or
+  // movie). Only files the media server has; the remote is never edited.
+  const trackScope = useMemo<TrackEditScope | null>(() => {
+    if (!activeSeries || !selectedSeason) return null;
+    const pool = (pickedEpisodes.length ? pickedEpisodes : episodes).filter((e) => e.local_path);
+    if (!pool.length) return null;
+    const label = pickedEpisodes.length
+      ? `${pool.length} picked file${pool.length === 1 ? "" : "s"}`
+      : isMovies
+        ? pool.length === 1
+          ? "Movie file"
+          : `${pool.length} files`
+        : selectedSeason;
+    return {
+      title: activeSeries.name,
+      label,
+      paths: pool.map((e) => e.local_path as string),
+      codes: Object.fromEntries(pool.map((e) => [e.local_path as string, e.code])),
+    };
+  }, [activeSeries, selectedSeason, pickedEpisodes, episodes, isMovies]);
+
+  // A track edit carries on after its window closes: say when it ends, and
+  // read the season again so edited files show as such.
+  const queryClient = useQueryClient();
+  const editJob = useEditJob(editJobId);
+  const editRunning = editJob.data?.status === "running" ? editJobId : null;
+  const editAnnounced = useRef<string | null>(null);
+  useEffect(() => {
+    const job = editJob.data;
+    if (!job || job.status === "running" || editAnnounced.current === job.id) return;
+    editAnnounced.current = job.id;
+    if (!editOpen) {
+      const say = job.status === "done" ? toast.success : toast.warning;
+      say(job.summary ?? "Track edit finished", { description: job.folder });
+    }
+    void queryClient.invalidateQueries({ queryKey: ["explore", "season", mediaType] });
+    void queryClient.invalidateQueries({ queryKey: ["explore", "tree", mediaType] });
+    void queryClient.invalidateQueries({ queryKey: ["media-tools", "edit-history"] });
+  }, [editJob.data, editOpen, mediaType, queryClient]);
 
   // --- selection ----------------------------------------------------------
 
@@ -835,7 +901,22 @@ export function ExplorePage({
       if ((event.key === " " || event.key === "Enter") && isInteractive(target)) return;
       // The actions sheet covers the console below xl; the shortcuts underneath
       // it are not what the keyboard is aimed at while it is open.
-      if (planOpen || inspectorOpen || isMobile) return;
+      if (planOpen || inspectorOpen || detailsOpen || editOpen || isMobile) return;
+      if (event.key === "i" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const row = pane === "table" && selectedSeason ? episodes[cursor] : undefined;
+        if (row) {
+          event.preventDefault();
+          openDetails(row);
+        }
+        return;
+      }
+      if (event.key === "t" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (trackScope) {
+          event.preventDefault();
+          openEditTracks(trackScope);
+        }
+        return;
+      }
       if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "Enter"].includes(event.key))
         return;
       event.preventDefault();
@@ -888,6 +969,11 @@ export function ExplorePage({
     treeOrder,
     isMobile,
     inspectorOpen,
+    detailsOpen,
+    openDetails,
+    editOpen,
+    trackScope,
+    openEditTracks,
   ]);
 
   // --- the live remote path ------------------------------------------------
@@ -1235,6 +1321,7 @@ export function ExplorePage({
                 onToggle={togglePick}
                 onToggleAll={toggleAll}
                 titles={seasonTitles.data}
+                onDetails={openDetails}
               />
             ) : activeSeries && !isMovies ? (
               <SeasonRows
@@ -1283,6 +1370,11 @@ export function ExplorePage({
             onClearPick={() => setPicked(new Set())}
             onFocusTable={() => setPane("table")}
             onPlan={openPlan}
+            onDetails={
+              pickedEpisodes.length === 1 ? () => openDetails(pickedEpisodes[0]) : undefined
+            }
+            onEditTracks={trackScope ? () => openEditTracks(trackScope) : undefined}
+            editTracksFiles={trackScope?.paths.length ?? 0}
           />
         </aside>
       </div>
@@ -1355,6 +1447,8 @@ export function ExplorePage({
           <Hint keys={["↑", "↓"]} label="move" />
           <Hint keys={["←", "→"]} label="pane" />
           <Hint keys={["space"]} label="pick" />
+          <Hint keys={["i"]} label="inside" />
+          <Hint keys={["t"]} label="tracks" />
           <Hint keys={["⏎"]} label="transfer" />
         </span>
       </div>
@@ -1390,9 +1484,58 @@ export function ExplorePage({
               setInspectorOpen(false);
               openPlan(request, rehearse);
             }}
+            onDetails={
+              pickedEpisodes.length === 1
+                ? () => {
+                    setInspectorOpen(false);
+                    openDetails(pickedEpisodes[0]);
+                  }
+                : undefined
+            }
+            onEditTracks={
+              trackScope
+                ? () => {
+                    setInspectorOpen(false);
+                    openEditTracks(trackScope);
+                  }
+                : undefined
+            }
+            editTracksFiles={trackScope?.paths.length ?? 0}
           />
         </SheetContent>
       </Sheet>
+
+      <FileDetailsDialog
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+        mediaType={mediaType}
+        title={activeSeries?.name ?? selectedSeries ?? ""}
+        episode={details}
+        onEditTracks={
+          details?.local_path
+            ? () => {
+                const path = details.local_path as string;
+                setDetailsOpen(false);
+                openEditTracks({
+                  title: activeSeries?.name ?? selectedSeries ?? "",
+                  label: details.episode === null ? "Movie file" : details.code,
+                  paths: [path],
+                  codes: { [path]: details.code },
+                });
+              }
+            : undefined
+        }
+      />
+
+      <TrackEditDialog
+        key={editKey}
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        mediaType={mediaType}
+        scope={editScope}
+        jobId={editRunning}
+        onJobStarted={setEditJobId}
+      />
 
       <PlanDialog
         open={planOpen}
@@ -1551,6 +1694,11 @@ interface InspectorProps {
   onClearSeasons: () => void;
   onFocusTable: () => void;
   onPlan: (request: PlanRequest, rehearse?: boolean) => void;
+  /** Exactly one file picked: open what it holds. */
+  onDetails?: () => void;
+  /** Tidy names / remove subtitles in the picked files, else the season. */
+  onEditTracks?: () => void;
+  editTracksFiles?: number;
 }
 
 function Inspector({
@@ -1575,6 +1723,9 @@ function Inspector({
   onClearSeasons,
   onFocusTable,
   onPlan,
+  onDetails,
+  onEditTracks,
+  editTracksFiles = 0,
 }: InspectorProps) {
   if (!series) {
     return (
@@ -1722,6 +1873,42 @@ function Inspector({
           />
 
           {scope.status === "NO_INFO" && <NotOnRemoteNote counts={scope.counts} />}
+
+          {onDetails && (
+            <section className="flex flex-col gap-2">
+              <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
+                File
+              </p>
+              <Action
+                Icon={IconInfoCircle}
+                title="What’s inside"
+                detail="Picture, audio and subtitles, on both servers."
+                onClick={onDetails}
+              />
+            </section>
+          )}
+
+          {onEditTracks && (
+            <section className="flex flex-col gap-2">
+              <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
+                Tracks
+              </p>
+              <Action
+                Icon={IconAdjustmentsHorizontal}
+                title={
+                  picked.length
+                    ? `Edit tracks of ${editTracksFiles} file${editTracksFiles === 1 ? "" : "s"}`
+                    : isMovies
+                      ? "Edit this movie’s tracks"
+                      : `Edit tracks of the season`
+                }
+                detail={`Tidy names, remove subtitles. Preview first${
+                  !picked.length && !isMovies ? ` · ${editTracksFiles} files` : ""
+                }.`}
+                onClick={onEditTracks}
+              />
+            </section>
+          )}
 
           <section className="flex flex-col gap-2">
             <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
