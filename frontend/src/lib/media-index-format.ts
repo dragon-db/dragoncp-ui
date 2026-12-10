@@ -133,6 +133,7 @@ export const EVENT_LABEL: Record<FileEventKind, string> = {
   undone: "Edit undone",
   renamed: "Renamed",
   removed: "Removed",
+  remote_removed: "Deleted from the remote server",
   restored: "Restored",
   fixed: "Corrected",
 };

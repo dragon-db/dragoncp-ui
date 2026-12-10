@@ -293,6 +293,13 @@ announcement that cannot be seen cannot be turned off.
 | `integration.down` | Sonarr did not answer when a batch asked; sent once until it answers again, and not again for 24 hours once its alert is dismissed |
 | `scheduler.failing` | A background job failed three times in a row (once its alert is dismissed, not again for 24 hours) |
 | `fast_route.failed` | A copy failed on the fast transfer server and ran again over SSH; sent once while its alert is open, and not again for 24 hours once it is dismissed |
+| `storage.warning` | A disk reached the warning line (90%), and each reminder while it stays there. **Always pings** (2.4.0) |
+| `storage.critical` | A disk reached the critical line (95%), and each reminder while it stays there. **Always pings** |
+| `storage.unreadable` | A disk gave no reading for 30 minutes. **Always pings** |
+| `storage.traffic` | The remote server's monthly traffic reached its warning line. Once per period. **Always pings** |
+| `storage.source_down` | The remote server's disk API has not answered for 30 minutes; the figure is read over SSH. Never pings by default |
+| `storage.recovered` | A disk dropped back under the warning line, or can be read again. Never pings by default |
+| `storage.cleanup` | An admin's remote cleanup finished and deleted something (`REMOTE CLEANUP - FREED <size>`). Not sent for a test-mode rehearsal. Never pings by default |
 
 The last five arrived with the sync engine in 2.3.0, and most of what they say
 comes from its alerts — see [notifications](../notifications/README.md).
@@ -339,6 +346,14 @@ Who a message pings is decided once it has somewhere to go
    explicitly pings nobody. A route that never chose uses the webhook's own
    **Pings**, so "ping Admins for everything in the alerts channel" is set
    once, on the webhook.
+
+**Compulsory pings (2.4.0).** Four storage messages are marked `ping_locked`
+in the catalogue: a disk at the warning or critical line, a disk that cannot
+be read, and traffic nearly used up. They ping on every send whatever the
+route says, and the Routing table shows the rule but does not offer a choice.
+With nobody chosen on the route and nobody on the webhook, they ping everyone
+saved under Mentions, so they cannot go out silently. See
+[Storage monitor](../storage/README.md).
 
 Discord writes the pings in the message text above the card, because it never
 pings from inside one, and always sends `allowed_mentions` naming exactly who
@@ -672,10 +687,16 @@ The auto-scanner reads the same list but none of this: it still decides from
 
 ### Read-only towards the services
 
-Every request the Sonarr and Radarr adapters make is a GET or HEAD; anything
-else is refused in the adapter, in test mode or not. The Library, Queue and
-History tabs only read. The one thing those pages do — Sync on a title — acts on
-this side, through the sync pipeline like every other sync.
+Every ordinary request the Sonarr and Radarr adapters make is a GET or HEAD;
+anything else is refused in the adapter, in test mode or not. The Library, Queue
+and History tabs only read. The one thing those pages do — Sync on a title —
+acts on this side, through the sync pipeline like every other sync.
+
+One exception since 2.4.0: the Remote space page unmonitors a season or film
+and deletes its files through the service. Those go through a separate
+`write()` that allows a short list of exact paths (`allowed_writes` on each
+adapter), never retries, and refuses everything in test mode. See
+`../storage/remote-space.md`.
 
 ## Storage and secrets
 

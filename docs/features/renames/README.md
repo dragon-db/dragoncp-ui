@@ -1,6 +1,6 @@
 # Renames
 
-Last updated: 2026-10-27
+Last updated: 2026-12-10
 
 Sonarr names an episode `TBA` while its title is still unknown, and keeps that name until someone renames it:
 
@@ -38,13 +38,33 @@ Both are local renames only: nothing is copied, downloaded or read from the remo
 
 ### What you see
 
-1. **A TBA tag** on every series and season in the Explore tree that still has an episode named TBA, and a **Needs titles** filter that shows only those. The tag is read from file names Explore already lists, so it costs nothing.
+1. **A TBA tag** on every series and season in the Explore tree that still has an episode named TBA, and a **Needs titles** filter that shows only those. The tag is counted from the file records (see [Where the count comes from](#where-the-count-comes-from)), so no folder is read to draw it.
 2. **A strip above the episode list** of such a series or season: how many episodes can get their real titles now and how many are still waiting, with **Rename** and **Refresh titles**. Each episode row shows its new name under the old one, or why it is still waiting ("Sonarr still says TBA", "Not in Sonarr").
 3. **Rename** opens a review: every file old → new in full, the subtitles, `.nfo` and artwork that move with it, which ones Sonarr will also rename, and what is left alone and why. Nothing changes until you confirm, and only the names you were shown are applied — if any one of them changed in between, nothing is renamed and you review again.
 4. **Rename all ready**, with the Needs titles filter on, does the same for every ready episode in the library, one series at a time, with progress as it goes and one Discord message at the end.
 5. **A series Sonarr does not have** offers **Find titles on TMDB**: search by the folder's name and year, pick the right show once, and its episodes can then be renamed from TMDB's titles.
 
 The Sonarr Library pop-up of a series with TBA episodes says how many, with a **Rename in Explore** link.
+
+**Remote space** runs the same rename for one season before a remote delete (**Rename N first** in its review), limited to titles that come from Sonarr; see [Remote space](../storage/remote-space.md#titles-before-a-delete).
+
+### Where the count comes from
+
+Every file's record says whether it is still named TBA (`media_file.placeholder`, since 2.4.0). It is set from the name in the same write that sets the file's path, so the two cannot disagree. Everything DragonCP does to a video file writes that record: a sync, an Explore download or repair, a rename here or from a Sonarr notification, an Undo, a restore from Backups. So a rename clears the mark in the same step, and a sync that brings in another TBA episode sets it.
+
+Three things read it instead of reading file names:
+
+- **Explore's TBA tags**, the **Needs titles** filter and the count in the strip (`named` on `GET /explore/titles/{media_type}`).
+- **The title check**, to find which series to ask Sonarr about. It no longer walks the library.
+- **Remote space's list** ("3 still named TBA").
+
+Media index lists the same files under **Named TBA** on its Files tab.
+
+**Known limit: a file changed outside DragonCP.** The records only know what DragonCP did. A TBA episode renamed by hand, or by Sonarr without its notification reaching DragonCP, keeps its mark; a TBA episode copied in by hand has none. **Check files** on Media index lists both (as moved and new) and **Record** brings the name and the mark up to date together. Until then the strip says so when it can tell: a title check that finds no TBA file on disk where the records list one answers "the last check found none on disk" with a link to Media index. Remote space's delete review does not depend on the mark alone: it reads the season's names from Sonarr and from the disk.
+
+**Before the first Index files.** A library whose files have not been indexed has no records to ask, so `named` is null for it: the tags then come from Explore's last walk of the library and the title check walks the folder, as before 2.4.0.
+
+**A test instance beside production.** Test mode records no change to a file, and a second instance does not see what the first one did. On a test instance that shares its media folders with a production one, production's syncs and renames are "outside DragonCP": run Check files there and Record what it lists to catch up.
 
 ### Where a title comes from
 
@@ -75,9 +95,9 @@ Titles are written the way Sonarr writes them (its "clean title" rules and its c
 
 ### Asking Sonarr and TMDB
 
-Nothing is asked on a page view. The tags come from file names; the strip and the new names under each episode come from the last **title check**, which is stored.
+Nothing is asked on a page view. The count comes from the file records; how many are ready, the strip's text and the new names under each episode come from the last **title check**, which is stored.
 
-- The title check reads one episode list from Sonarr per series with a TBA episode (about 25 today), and TMDB's season lists where Sonarr has no title. It runs when someone presses **Check titles** or **Refresh titles**, and after every rename. A scheduled check is off by default; **Scheduled title check** under Renames on Sonarr's Connection tab switches it on (every 6 hours unless **Check every (hours)** says otherwise).
+- The title check reads one episode list from Sonarr per series with a TBA episode (about 25 today), and TMDB's season lists where Sonarr has no title. Which series those are comes from the file records, and it reads only their folders. It runs when someone presses **Check titles** or **Refresh titles**, and after every rename. A scheduled check is off by default; **Scheduled title check** under Renames on Sonarr's Connection tab switches it on (every 6 hours unless **Check every (hours)** says otherwise).
 - When the scheduled check finds titles it has not announced before, it opens a **Titles ready** alert in Notifications and sends one Discord message. It never renames by itself.
 - **Refresh titles** asks Sonarr to fetch fresh titles for the series (its `RefreshSeries` command), then checks again once Sonarr is done.
 - A review or a rename reads three more things for the one series: the files Sonarr holds, its rename preview and its naming settings.

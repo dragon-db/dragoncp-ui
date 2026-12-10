@@ -237,7 +237,6 @@ def api_plan():
         folder=data.get('folder', ''),
         season_label=data.get('season'),
         codes=data.get('codes') or [],
-        include_removals=bool(data.get('include_removals', True)),
         created_by=getattr(g, 'current_user', None),
         season_labels=data.get('seasons') or [],
     )

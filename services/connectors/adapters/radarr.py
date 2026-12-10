@@ -50,8 +50,37 @@ class RadarrConnector(ArrConnector):
         'ignored': 9,
     }
 
+    #: Remote cleanup (2.4.0): unmonitor one film, then delete its file.
+    #: Sent only from a delete an admin reviewed and confirmed.
+    allowed_writes = (
+        ('PUT', r'/api/v3/movie/\d+'),
+        ('DELETE', r'/api/v3/moviefile/\d+'),
+    )
+
     def _row_id(self, row) -> Any:
         return row.get('movieId')
+
+    def _web_path(self, base: str, row: Dict[str, Any]) -> str:
+        key = row.get('tmdbId') or row.get('titleSlug')
+        return f"{base}/movie/{key}" if key else ''
+
+    def unmonitor_movie(self, movie_id: Any) -> Tuple[bool, str]:
+        """Stop Radarr looking for one film. It stays in Radarr's list."""
+        ok, row = self.item(movie_id)
+        if not ok or not row:
+            return False, 'Radarr did not answer'
+        if not row.get('monitored'):
+            return True, 'Already unmonitored'
+        row['monitored'] = False
+        done, _, words = self.write('PUT', f"/api/v3/movie/{row['id']}", row)
+        return (True, 'Unmonitored') if done else (False, words)
+
+    def delete_movie_file(self, file_id: Any) -> Tuple[bool, str]:
+        """Delete a film's file through Radarr, so its own records stay right."""
+        if file_id in (None, ''):
+            return True, 'Nothing to delete'
+        done, _, words = self.write('DELETE', f"/api/v3/moviefile/{file_id}", timeout=120.0)
+        return done, words
 
     def title_history(self, movie_id: Any) -> Tuple[bool, List[Dict[str, Any]]]:
         """Everything Radarr recorded for one film. One call, when someone opens it."""

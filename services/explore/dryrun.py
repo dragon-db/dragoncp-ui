@@ -72,10 +72,9 @@ class DryRunReport:
     error: Optional[str] = None
     duration_ms: int = 0
     files: List[DryRunFile] = field(default_factory=list)
-    # Actions the plan performs itself, which rsync never sees: local files
-    # moved to backup before the transfer starts.
+    # What the plan does itself, which rsync never sees: the local file a
+    # replacement displaces is moved to backup before the transfer starts.
     backups: List[Dict] = field(default_factory=list)
-    removals: List[Dict] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     raw_tail: str = ''
 
@@ -95,10 +94,8 @@ class DryRunReport:
             'directories': len(self._of(DIRECTORY)),
             'deleted': len(self._of(DELETED)),
             'backed_up': len(self.backups),
-            'removed': len(self.removals),
             'incoming_bytes': self.incoming_bytes,
             'backup_bytes': sum(int(b.get('local_size') or 0) for b in self.backups),
-            'removed_bytes': sum(int(r.get('local_size') or 0) for r in self.removals),
             'media_new': len([f for f in new if f.is_media]),
             'media_replaced': len([f for f in replaced if f.is_media]),
         }
@@ -120,17 +117,11 @@ class DryRunReport:
         if counts['replaced']:
             parts.append(f"{counts['replaced']} would be replaced, "
                          'with the current copy backed up first')
-        if counts['removed']:
-            parts.append(f"{counts['removed']} would be moved to backup and removed")
 
         if not parts:
             return 'Nothing would change — the local copy already matches the remote.'
 
-        sentence = ', '.join(parts) + '.'
-        if not self.ran:
-            # rsync was never asked, because there is nothing to transfer.
-            return f"Nothing would be downloaded. {sentence[0].upper()}{sentence[1:]}"
-        return f"rsync agrees: {sentence}"
+        return f"rsync agrees: {', '.join(parts)}."
 
     def to_dict(self) -> Dict:
         return {
@@ -143,7 +134,6 @@ class DryRunReport:
             'summary': self.summary(),
             'files': [f.to_dict() for f in self.files],
             'backups': self.backups,
-            'removals': self.removals,
             'warnings': self.warnings,
             'raw_tail': self.raw_tail,
         }

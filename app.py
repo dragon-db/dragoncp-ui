@@ -50,12 +50,16 @@ from routes.media_library import init_media_library_routes, media_library_bp
 from routes.jellyfin import init_jellyfin_routes, jellyfin_bp
 from routes.seerr import init_seerr_routes, seerr_bp
 from routes.prowlarr import init_prowlarr_routes, prowlarr_bp
+from routes.remote_space import init_remote_space_routes, remote_space_bp
+from routes.storage import init_storage_routes, storage_bp
 from routes.media_tools import init_media_tools_routes, init_track_edit_routes, media_tools_bp
 from routes.media_titles import init_media_titles_routes, media_titles_bp
 from routes.media_files import init_media_files_routes, media_files_bp
 from services.jellyfin import JellyfinService
 from services.seerr import SeerrService
 from services.prowlarr import ProwlarrService
+from services.remote_space import RemoteSpace
+from services.storage import StorageMonitor
 from services.media_tools import MediaToolsService
 from services.media_tools.track_edits import TrackEditService
 from services.media_titles import MediaTitlesService
@@ -63,6 +67,8 @@ from services.media_files import configure as configure_media_files
 from services.media_files.service import MediaFilesService
 from services.connectors import configure as configure_connectors
 from models.connector import ConnectorStore
+from models.remote_space import RemoteSpaceStore
+from models.storage import StorageStore
 
 # Import routes
 from routes import (
@@ -433,6 +439,27 @@ transfer_coordinator.scheduler.register(seerr_service.scheduler_job())
 prowlarr_service = ProwlarrService()
 init_prowlarr_routes(prowlarr_service)
 
+# The storage monitor (2.4.0): every disk read every 15 minutes, the remote
+# server through its disk API and over the browse session when that is down.
+# It announces a disk at 90% and 95%, and reminds at the set times.
+storage_monitor = StorageMonitor(config, settings_service, StorageStore(db_manager),
+                                 session=remote_session, alerts=transfer_coordinator.alerts,
+                                 socketio=socketio)
+storage_monitor.scheduler = transfer_coordinator.scheduler
+init_storage_routes(storage_monitor)
+transfer_coordinator.scheduler.register(storage_monitor.scheduler_job())
+
+# Remote space (2.4.0): what Sonarr and Radarr hold on the remote server, what
+# is safe to remove, and the delete an admin runs from it. Nothing here runs on
+# a schedule and nothing is deleted without a review and the admin's password.
+# A run a restart cut short is closed here and never picked up again.
+remote_space = RemoteSpace(config, transfer_coordinator.media_index,
+                           RemoteSpaceStore(db_manager), session=remote_session,
+                           monitor=storage_monitor, media_files=media_files_service.store,
+                           renames=renames_service, socketio=socketio)
+remote_space.recover()
+init_remote_space_routes(remote_space)
+
 # Background work starts only now, with the connector layer up: the sync
 # engine's restart recovery and the completion watchers for transfers that
 # survived a restart can both announce what they find, and before this point
@@ -466,6 +493,8 @@ app.register_blueprint(sync_engine_bp, url_prefix='/api')
 app.register_blueprint(jellyfin_bp, url_prefix='/api')
 app.register_blueprint(seerr_bp, url_prefix='/api')
 app.register_blueprint(prowlarr_bp, url_prefix='/api')
+app.register_blueprint(storage_bp, url_prefix='/api')
+app.register_blueprint(remote_space_bp, url_prefix='/api')
 app.register_blueprint(media_tools_bp, url_prefix='/api')
 app.register_blueprint(media_titles_bp, url_prefix='/api')
 app.register_blueprint(media_files_bp, url_prefix='/api')

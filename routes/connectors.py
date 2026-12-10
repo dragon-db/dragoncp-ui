@@ -705,6 +705,9 @@ def api_routes_save():
             ping_when = row.get('ping_when') or None
             if ping_when is not None and ping_when not in event_catalogue.PING_CHOICES:
                 return _fail(f"Unknown ping rule: {ping_when}")
+            if event_catalogue.BY_KEY[event_key].ping_locked:
+                # Always pings; there is no choice to store.
+                ping_when = None
             mention_ids = row.get('mention_ids')
             if mention_ids is not None:
                 mention_ids, reason = _mention_ids_or_error(connector_id, mention_ids)

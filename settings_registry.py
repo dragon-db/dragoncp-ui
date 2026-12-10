@@ -36,7 +36,7 @@ class Setting:
     group: str
     label: str
     description: str
-    kind: str = 'text'              # text | password | number | boolean | path
+    kind: str = 'text'              # text | password | number | boolean | path | times
     default: str = ''
     sensitive: bool = False
     #: Only meaningful for DB settings — the bounds the UI and the writer clamp to.
@@ -148,6 +148,9 @@ _ENV_SETTINGS: List[Setting] = [
             'Endpoint reporting the remote host’s free space.'),
     Setting('DISK_API_TOKEN', ENV, 'disks', 'Remote disk API token',
             'Bearer token for that endpoint.', kind='password', sensitive=True, hidden=True),
+    Setting('DISK_API_RESTART_COMMAND', ENV, 'disks', 'Remote disk API restart command',
+            'Run on the remote server, over SSH, by Dashboard → Storage → Restart disk API.',
+            default='systemctl --user restart ultra-api'),
 
     # ---- runtime ---------------------------------------------------------
     Setting('TEST_MODE', ENV, 'runtime', 'Test mode',
@@ -204,6 +207,32 @@ _DB_SETTINGS: List[Setting] = [
             'How long a new version is protected from the rule above.',
             kind='number', default='24', minimum=0, maximum=720),
 
+    # ---- the storage monitor (2.4.0) --------------------------------------
+    # Where the messages go and who they ping is on the Discord page, like
+    # every other message. These are only the lines and the times.
+    Setting('STORAGE_ALERTS_ENABLED', DB, 'storage', 'Storage alerts',
+            'Announce a disk that reaches the warning or critical line, and remind '
+            'while it stays there. Off: disks are still read and shown.',
+            kind='boolean', default='true'),
+    Setting('STORAGE_WARNING_PERCENT', DB, 'storage', 'Warning line (%)',
+            'A disk this full sends a warning. The dashboard bar turns amber here.',
+            kind='number', default='90', minimum=50, maximum=98),
+    Setting('STORAGE_CRITICAL_PERCENT', DB, 'storage', 'Critical line (%)',
+            'A disk this full sends a critical alert. The dashboard bar turns red '
+            'here. Always above the warning line.',
+            kind='number', default='95', minimum=51, maximum=100),
+    Setting('STORAGE_REMINDER_TIMES', DB, 'storage', 'Reminder times',
+            'When to remind, each day, while a disk is at or above the warning '
+            'line. 24-hour times in the media server\'s time zone, comma separated. '
+            'Empty: no reminders.',
+            kind='times', default='09:00,18:00'),
+    Setting('STORAGE_TRAFFIC_WARNING_PERCENT', DB, 'storage', 'Traffic warning line (%)',
+            'The remote server\'s monthly traffic this far used sends a warning, '
+            'once per period.',
+            kind='number', default='90', minimum=50, maximum=100),
+    Setting('STORAGE_MUTED_DISKS', DB, 'storage', 'Disks without alerts',
+            'Disks that are read and shown but never announced.'),
+
     Setting('WEBSOCKET_TIMEOUT_MINUTES', DB, 'runtime', 'Realtime idle timeout (minutes)',
             'How long the realtime connection stays open with no activity.',
             kind='number', default='30', minimum=5, maximum=60),
@@ -257,6 +286,8 @@ GROUPS: Tuple[Tuple[str, str], ...] = (
     # 'notifications' was here until Discord became a connector. Groups are
     # rendered from this list, so an empty one is an empty card on the screen.
     ('backups', 'Backups'),
+    # Shown on the dashboard's Storage pop-up, not on the Config tab.
+    ('storage', 'Storage alerts'),
     ('runtime', 'Runtime'),
 )
 
@@ -295,6 +326,25 @@ def coerce(setting: Setting, value: Any) -> str:
         if setting.maximum is not None:
             number = min(setting.maximum, number)
         return str(number)
+
+    if setting.kind == 'times':
+        # "9, 18:30" is stored as "09:00,18:30": in order, without repeats.
+        times = set()
+        for part in str(value or '').replace(';', ',').split(','):
+            part = part.strip()
+            if not part:
+                continue
+            hour, _, minute = part.partition(':')
+            try:
+                pair = (int(hour), int(minute or 0))
+            except ValueError:
+                raise ValueError(f"{setting.label}: “{part}” is not a time like 09:00")
+            if not (0 <= pair[0] <= 23 and 0 <= pair[1] <= 59):
+                raise ValueError(f"{setting.label}: “{part}” is not a time like 09:00")
+            times.add(pair)
+        if len(times) > 6:
+            raise ValueError(f"{setting.label}: at most 6 times a day")
+        return ','.join(f"{h:02d}:{m:02d}" for h, m in sorted(times))
 
     if value is None:
         return ''

@@ -5,8 +5,6 @@ import type { ExploreSession } from "@/lib/explore-types";
 import { isOutdated } from "@/lib/version";
 import type {
   SettingsResponse,
-  DiskUsage,
-  RemoteStorageInfo,
   SSHConfig,
   SSHConfigResponse,
 } from "@/lib/api-types";
@@ -15,8 +13,6 @@ export type {
   SettingDescriptor,
   SettingGroup,
   SettingStore,
-  DiskUsage,
-  RemoteStorageInfo,
   SSHConfig,
   SSHConfigResponse,
 } from "@/lib/api-types";
@@ -298,34 +294,6 @@ export function useSSHDisconnect() {
       queryClient.invalidateQueries({ queryKey: ["media"] });
       queryClient.invalidateQueries({ queryKey: ["runtime", "status"] });
     },
-  });
-}
-
-export function useLocalDiskUsage() {
-  return useQuery({
-    queryKey: ["disk", "local"],
-    queryFn: async () => {
-      const response = await api.get<{
-        status: string;
-        disk_info: DiskUsage[];
-      }>("/disk-usage/local");
-      return response.data;
-    },
-    refetchInterval: 60000, // Refresh every minute
-  });
-}
-
-export function useRemoteDiskUsage() {
-  return useQuery({
-    queryKey: ["disk", "remote"],
-    queryFn: async () => {
-      const response = await api.get<{
-        status: string;
-        storage_info: RemoteStorageInfo;
-      }>("/disk-usage/remote");
-      return response.data;
-    },
-    refetchInterval: 60000, // Refresh every minute
   });
 }
 

@@ -154,24 +154,45 @@ by peer" on 2026-10-19). Now (`services/remote_session.py`):
 ### Deliberate: local-only files do not break "Synced"
 
 Holding everything the remote holds is what Synced means. Files the remote has
-since dropped are reported as their own count and warned about loudly at sync
-time — that is the case where a mirror would delete them.
+since dropped are reported as their own count, tagged **Kept here**, and left
+alone.
+
+### The media server keeps what the remote drops
+
+The remote server is where media arrives. The media server is where it is kept.
+Once an episode has been copied here, deleting it on the remote (to free space
+there) changes nothing here: that is the expected state, not a difference to
+settle.
+
+So nothing on this page acts on a file that is here and not on the remote:
+
+- no sync, download or replacement lists it, moves it or counts it;
+- it does not change the status, and no safety check weighs it;
+- the review says how many there are ("3 files kept only here are left as they
+  are"), so a longer local list beside "Synced" is not a puzzle.
+
+Until 2.4.0 a sync listed these files as removal candidates (moved to Backups
+after review), with a second button, *Download & replace only*, that skipped
+them. Both are gone: there is one kind of sync, and it never removes.
+
+The one local file a plan moves is the copy an arriving file takes the place of
+(an upgrade, or a file you ticked and asked to replace). It goes to Backups
+first.
 
 ## The operations
 
-| Operation | Does | Can it remove? |
+| Operation | Does | What it moves to Backups |
 | --- | --- | --- |
-| **Sync series** | Reconciles every season as one plan, grouped by season | Yes, after review |
-| **Sync seasons** | Reconciles the ticked seasons as one plan | Yes, after review |
-| **Sync season** | Reconciles one season | Yes, after review |
-| **Download** | Copies the ticked episodes, `--ignore-existing` | No, never |
+| **Sync series** | Brings every season up to date as one plan, grouped by season | Only a copy an arriving file replaces |
+| **Sync seasons** | Brings the ticked seasons up to date as one plan | Only a copy an arriving file replaces |
+| **Sync season** | Brings one season up to date | Only a copy an arriving file replaces |
+| **Download** | Copies the ticked episodes, `--ignore-existing` | Nothing |
 | **Replace** | Backs up the local file, brings the remote one | Only the ticked episodes |
 
-A sync computes, per episode: download what is missing, replace what changed
-(old file to backup first, so no duplicate), and list local-only files as removal
-candidates. It does **not** use `rsync --delete` — the plan owns removals, which
-is what makes the preview honest and keeps artwork and subtitles out of the
-danger zone.
+A sync computes, per episode: download what is missing, and replace what changed
+(old file to backup first, so no duplicate). A file kept only here produces no
+action. It does **not** use `rsync --delete` — rsync is handed the plan's own
+file list, so it cannot remove anything, artwork and subtitles included.
 
 **One review, one transfer per season.** A transfer in this application *is* a
 season folder: it is what the queue locks on, what a webhook produces, and what
@@ -181,13 +202,12 @@ runs them in parallel up to `MAX_CONCURRENT_TRANSFERS` (3) instead of pushing
 one run through every season in turn, and each shows its own progress.
 
 The *plan* stays whole: one verdict, one set of safety checks, one review
-grouped by season with the removals at the top. Only the execution fans out.
+grouped by season. Only the execution fans out.
 Ticking several seasons behaves the same way — the plan covers what you ticked,
 and each ticked season becomes its own transfer.
 
-A season with nothing to do produces no transfer at all. A season that only
-loses files still gets one, because those files have to be moved to backup and
-the run recorded.
+A season with nothing to do produces no transfer at all, and that includes a
+season holding only files the remote has dropped.
 
 Because each transfer is rooted at its own pair of season folders, a season
 spelled `Season 01` on the remote and `Season 1` locally needs no special
@@ -444,9 +464,8 @@ still in place — reports nothing to do for them. Those are folded back in as
 `replaced`. Leaving them out would read as "this file is safe" about a file that
 is about to be overwritten. Any other disagreement becomes a warning.
 
-A plan that only removes files never reaches rsync at all: there is nothing to
-transfer, so the report says so instead of reporting an empty run as "nothing
-would happen".
+A plan with nothing to transfer never reaches rsync at all, and the report says
+so.
 
 The plan is read with `peek_plan`, not `take_plan` — rehearsing an operation must
 not be the thing that stops you performing it. You can dry run as many times as
@@ -505,23 +524,25 @@ and the counts shown describe what is being displayed, not the whole run — wit
 
 ## The safety gate
 
-Anything that can remove or overwrite a local file requires a **fresh
-server-side plan that passed**. The plan is stored with a short-lived id; the
+Anything that can overwrite a local file requires a **fresh server-side plan
+that passed**. The plan is stored with a short-lived id; the
 transfer endpoint refuses without one, and a plan is single-use. A plan that
 failed its checks needs an explicit override plus the season name typed out.
 
 Checks (media files only — the library holds ~2× as many `.nfo`/`.jpg` as
 episodes, so counting them would make the numbers meaningless):
 
-- removals do not outnumber arrivals
-- removals stay under a share of the local season
-- the remote is not smaller than the local copy
 - no episode matches more than one local file
 - the destination has room
 
-Everything removed or superseded is **moved** into the transfer's backup
-directory, which the existing backup finaliser registers — so it is restorable
-from the Backups page.
+Three more checks weighed removals against arrivals until 2.4.0. A plan removes
+nothing now, so they have nothing to check.
+
+Every file a plan replaces is **moved** into the transfer's backup directory,
+which the existing backup finaliser registers — so it is restorable from the
+Backups page. The executor moves only a file that an arriving file replaces: an
+entry of any other kind in a stored plan is skipped, so a plan saved by an older
+version (plans live 15 minutes) cannot remove a file either.
 
 ## Repairing misplaced files
 
@@ -639,18 +660,12 @@ library then predated 2026-07-12; nothing creates them any more.
 ## Behaviour worth knowing
 
 
-**A run that only removes files is written down too.** It starts no rsync, so
-nothing in the normal pipeline would record it — it used to appear in no history
-and produce no backup record, leaving the moved files in the backup directory
-with nothing pointing at them. It now writes a completed transfer row
-(`operation_type='explore_prune'`) and indexes its backup, which is exactly what
-restore already does for its own synthetic run. A pure removal is the run you are
-most likely to want to undo. Since 2.3.0 it is also recorded in the sync pipeline
-as a finished *Explore* run (`SyncEngine.record_finished_run`): Queue and
-Transfer skipped — "Nothing to download: 2 file(s) moved to the backup area." —
-and nothing announced.
+**Removal-only runs are history.** Until 2.4.0 a sync that only removed files
+wrote a completed transfer (`operation_type='explore_prune'`) and a backup
+record with the same reason. No new ones are written. The old rows stay
+readable: Backups still lists them as "Removed from Explore" and restores them.
 
-**A queued sync moves its backups first.** Files being superseded or removed are
+**A queued sync moves its backups first.** Files being superseded are
 moved before the transfer is handed to the queue, so a run waiting on a slot
 leaves those episodes in backup until it starts. If the transfer fails to start
 — including when the sync pipeline turns it away — the moves are rolled back and
@@ -766,7 +781,7 @@ rate limited, 502 remote listing failed.
 | `explore_plan` | an evaluated operation, its verdict and expiry |
 | `transfer_file` | what a run did, file by file |
 | `transfers.explore_*` | the approved file list, so a queued or restarted run rebuilds the same command |
-| `sync_run` (kind `explore`) | one run per season transfer, and one finished run per removals-only season; the plan id, mode and counts in `options`. Linked from the transfer by `transfers.sync_run_id` |
+| `sync_run` (kind `explore`) | one run per season transfer; the plan id, mode and counts in `options`. Linked from the transfer by `transfers.sync_run_id` |
 
 ## Tests
 
@@ -789,8 +804,7 @@ ssh boundary faked, and the HTTP layer.
 They run without the sync engine: the fake coordinator has none, so the executor
 takes its direct `start_transfer()` fallback. The engine side of an approved plan
 is pinned in `tests/test_sync_engine.py`
-(`test_explore_runs_synchronously_and_stands_alone`); the removals-only record
-(`record_finished_run`) has no test.
+(`test_explore_runs_synchronously_and_stands_alone`).
 
 The repair tests run against a real directory on disk — the repair is a rename
 and an rmdir, so faking the filesystem would test nothing. They cover the shape

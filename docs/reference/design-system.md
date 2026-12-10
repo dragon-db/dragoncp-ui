@@ -132,8 +132,9 @@ which is an outcome without a verdict.
 The important convention here is that **in-progress is brand, not blue or
 green**. A running transfer, an active queue slot and a healthy disk all read
 purple; green is reserved for something that has finished. `disk-utils.ts` makes
-this explicit — a disk under 78% full draws in `bg-brand-gradient-x`, 78% and
-over turns amber, 92% and over turns rose.
+this explicit — a disk under the storage warning line draws in
+`bg-brand-gradient-x`, at the warning line (90%) it turns amber, at the
+critical line (95%) rose.
 
 Badges are consistent in shape as well as colour: `rounded-full`, a hairline
 border, a 15% fill of the same hue, an icon, and the label in bold uppercase at

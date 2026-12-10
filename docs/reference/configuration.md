@@ -327,13 +327,22 @@ back to polling.
 
 | Key | What it does | Default when unset | If wrong or missing |
 |---|---|---|---|
-| `DISK_PATH_1` | First local mount reported by `GET /api/disk-usage/local`, via `df -h` (`routes/debug.py:270`). | `/home` | A path that does not exist is reported in the response as "Path not found or not configured" rather than failing the request. |
-| `DISK_PATH_2` | Second monitored mount (`:271`). | empty | Shown as unavailable, same as above. |
-| `DISK_PATH_3` | Third monitored mount (`:272`). | empty | Shown as unavailable, same as above. |
-| `DISK_API_ENDPOINT` | URL of an external disk-usage API queried by `GET /api/disk-usage/remote` (`routes/debug.py:372`). | empty | The endpoint returns "Remote disk API endpoint not configured" and the remote storage panel stays empty. |
-| `DISK_API_TOKEN` | Sent as `Authorization: Bearer <token>` to that endpoint (`routes/debug.py:373`, `:383`). | empty | Omitted entirely when unset; if the endpoint requires it the call fails with the upstream's status. |
+| `DISK_PATH_1` | First local disk the storage monitor reads (`services/storage/service.py`). | `/home` | A folder that is not there is shown on the dashboard as "can't be read", and announced after 30 minutes. |
+| `DISK_PATH_2` | Second local disk. | empty | Not read. |
+| `DISK_PATH_3` | Third local disk. | empty | Not read. |
+| `DISK_API_ENDPOINT` | The remote server's disk API: the first source for the remote disk figure, and the only source for traffic. | empty | The remote disk is read over SSH (`quota -w`) only; no traffic figure. |
+| `DISK_API_TOKEN` | Sent as `Authorization: Bearer <token>` to that endpoint. | empty | Omitted entirely when unset; if the endpoint requires it the reading fails and SSH is used. |
+| `DISK_API_RESTART_COMMAND` | Run on the remote server, over SSH, by Dashboard → Storage → Restart disk API. | `systemctl --user restart ultra-api` | The button reports the command's error. |
 
 Exactly three local paths are supported — the list is hard-coded.
+
+`BACKUP_PATH` is read as a fourth disk when it is on a different filesystem
+from the three above. The alert lines, reminder times and per-disk switches are
+database settings, edited in the dashboard's Storage pop-up:
+`STORAGE_ALERTS_ENABLED`, `STORAGE_WARNING_PERCENT` (90),
+`STORAGE_CRITICAL_PERCENT` (95), `STORAGE_REMINDER_TIMES` (`09:00,18:00`),
+`STORAGE_TRAFFIC_WARNING_PERCENT` (90) and `STORAGE_MUTED_DISKS`. See
+[Storage monitor](../features/storage/README.md).
 
 ## Development and test
 

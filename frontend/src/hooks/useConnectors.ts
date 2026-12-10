@@ -122,6 +122,8 @@ export interface CatalogueEvent {
   default_severity: string;
   /** When this pings until someone chooses otherwise. */
   default_ping: PingWhen;
+  /** Always pings; the rule cannot be changed (storage alerts). */
+  ping_locked?: boolean;
   routes: Record<string, EventRoute>;
 }
 

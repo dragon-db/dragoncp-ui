@@ -11,6 +11,8 @@ import type {
   RenameResult,
   TitleJobs,
   TitleProposal,
+  NamedTba,
+  TitleLibrary,
   TitleStatus,
   TmdbSearch,
 } from "@/lib/rename-types";
@@ -84,10 +86,14 @@ export function useTitleStatus(mediaType: string) {
   return useQuery({
     queryKey: ["explore", "titles", mediaType],
     queryFn: async () => {
-      const response = await api.get<{ titles: Record<string, TitleStatus> }>(
-        `/explore/titles/${mediaType}`
-      );
-      return response.data.titles;
+      const response = await api.get<{
+        titles: Record<string, TitleStatus>;
+        named?: Record<string, NamedTba> | null;
+      }>(`/explore/titles/${mediaType}`);
+      return {
+        status: response.data.titles,
+        named: response.data.named ?? null,
+      } satisfies TitleLibrary;
     },
     enabled: hasTitles(mediaType),
     staleTime: 60_000,

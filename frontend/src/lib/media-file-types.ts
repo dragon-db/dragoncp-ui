@@ -117,8 +117,11 @@ export function isFill(outcome: LibraryOutcome | undefined): outcome is FillOutc
   return Boolean(outcome && "found" in outcome);
 }
 
-/** What the Media index file list filters on. */
-export type FileState = "here" | "changed" | "edited" | "removed";
+/**
+ * What the Media index file list filters on. `tba`: here, and still named
+ * TBA where its episode title goes.
+ */
+export type FileState = "here" | "changed" | "edited" | "removed" | "tba";
 
 export type FileEventKind =
   | "indexed"
@@ -129,6 +132,7 @@ export type FileEventKind =
   | "undone"
   | "renamed"
   | "removed"
+  | "remote_removed"
   | "restored"
   | "fixed";
 

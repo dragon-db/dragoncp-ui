@@ -92,7 +92,13 @@ def as_target(row: Dict[str, Any]) -> Target:
 
 
 def ping_rule(route: Optional[Dict[str, Any]], event_key: str) -> str:
-    """When `event_key` pings: the route's choice, else the catalogue's default."""
+    """When `event_key` pings: the route's choice, else the catalogue's default.
+
+    An event whose ping is locked always pings, whatever a route says.
+    """
+    locked = event_catalogue.get(event_key)
+    if locked is not None and locked.ping_locked:
+        return event_catalogue.PING_ALWAYS
     when = (route or {}).get('ping_when')
     if when in event_catalogue.PING_CHOICES:
         return when
@@ -114,6 +120,11 @@ def mentions_for(store, connector_id: str, event_key: str, severity: str,
     ids = (route or {}).get('mention_ids')
     if ids is None:
         ids = target_row.get('mention_ids') or []
+    entry = event_catalogue.get(event_key)
+    if not ids and entry is not None and entry.ping_locked:
+        # A compulsory ping with nobody chosen: everyone saved for this
+        # service, so it cannot go out silently.
+        return [as_mention(row) for row in store.list_mentions(connector_id)]
     return [as_mention(row) for row in store.mentions_by_ids(connector_id, ids)]
 
 

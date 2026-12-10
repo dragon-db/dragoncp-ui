@@ -1558,6 +1558,12 @@ def _merge(item: Dict[str, Any], service: Optional[Dict[str, Any]],
                 # The files' combined size, to the byte: what the list's size
                 # check matches against the files here.
                 'size_on_disk': stats.get('sizeOnDisk') or 0,
+                # When the season's next episode airs and when its last one
+                # did, as Sonarr has them. Remote space reads "has this season
+                # ended" from these.
+                'next_airing': stats.get('nextAiring') or None,
+                'previous_airing': stats.get('previousAiring') or None,
+                'total_episode_count': stats.get('totalEpisodeCount') or 0,
                 'files_here': our_season_files.get(number, 0),
                 'synced_here': our_season_files.get(number, 0) > 0,
                 'counts_towards_state': bool(files and number > 0),
@@ -1595,7 +1601,7 @@ def _merge(item: Dict[str, Any], service: Optional[Dict[str, Any]],
     stats = (service or {}).get('statistics') or {}
     entry = {
         'external_id': item['external_id'],
-        'service_item_id': item.get('service_item_id'),
+        'service_item_id': (service or {}).get('id') or item.get('service_item_id'),
         # The service's own folder, on the machine the files come *from*. It is
         # not derivable from the local one: a show filed here as
         # "Alpha Bravo" is "ALPHA BRAVO (2020)" there, and building a
@@ -1606,6 +1612,7 @@ def _merge(item: Dict[str, Any], service: Optional[Dict[str, Any]],
         'media_type': (folder or {}).get('media_type') or item.get('media_type'),
         'monitored': bool((service or {}).get('monitored')),
         'service_status': (service or {}).get('status'),
+        'title_slug': (service or {}).get('titleSlug') or item.get('title_slug') or '',
         'poster': _poster(service),
         'present_in_service': listed,
         'service_answered': service is not None,

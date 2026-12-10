@@ -62,6 +62,7 @@ KINDS = {
     'job_failing': 'Scheduler',
     'fast_route_failed': 'Fast transfers',
     'titles_ready': 'Titles ready',
+    'storage': 'Storage',
 }
 
 
@@ -562,6 +563,35 @@ class AlertService:
         if closed:
             self._emit()
         return closed
+
+    def storage_open(self, key: str, title: str, message: str,
+                     severity: str = WARNING) -> None:
+        """A storage alert, opened once and left alone while it stays open.
+
+        Not announced from here: the storage monitor sends its own messages,
+        because they repeat at set times and always ping. Dismissed, it stays
+        closed for a day; the Discord reminders carry on regardless.
+        """
+        dedupe = f"storage:{key}"
+        try:
+            if self.store.find_open(dedupe):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        self.raise_alert('storage', title, message, severity, dedupe_key=dedupe,
+                         link='/?storage=open', actions=('dismiss',),
+                         quiet_after_dismiss=True)
+
+    def storage_clear(self, key: str) -> None:
+        """The condition ended: close its open alert, if there is one."""
+        try:
+            existing = self.store.find_open(f"storage:{key}")
+            if existing:
+                from actor import SYSTEM_ACTOR
+                self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
+                self._emit()
+        except Exception:  # noqa: BLE001
+            pass
 
     def job_failing(self, job: str, label: str, error: str, failures: int) -> None:
         self.raise_alert(

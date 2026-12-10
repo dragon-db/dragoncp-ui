@@ -9,7 +9,7 @@ Five labels, and every decision in Explore is built from them:
                 extra folder the media server cannot see   -> repair, never sync
     MISSING     on the remote, not local            -> download
     UPGRADED    both sides, different file          -> replace (back up the old one)
-    LOCAL_ONLY  local, not on the remote            -> removal candidate, never silent
+    LOCAL_ONLY  local, not on the remote            -> kept; nothing acts on it
 
 Two rules that are easy to get wrong and matter a lot:
 
@@ -36,9 +36,10 @@ what they are, and the page tags them "Nested" beside the status, the way it
 tags an upgrade: a season can be missing one episode and have another stranded.
 
 LOCAL_ONLY files deliberately do NOT push a season out of SYNCED. "In sync with
-the remote" means you hold everything the remote holds; files the remote has
-since dropped are a separate fact, surfaced as their own count and warned about
-loudly at sync time (that is the scenario where a mirror would delete them).
+the remote" means you hold everything the remote holds. The remote is where
+media arrives and the media server is where it is kept, so a file the remote
+has since dropped is the expected state, not a difference to settle: it is
+shown as its own count, and no sync, download or replacement touches it.
 """
 
 from dataclasses import dataclass, field
@@ -121,7 +122,7 @@ class Counts:
     # bytes that would move if this scope were synced
     incoming_bytes: int = 0
     # bytes that would be moved to backup if local extras were removed
-    removable_bytes: int = 0
+    local_only_bytes: int = 0
 
     def add(self, other: 'Counts') -> 'Counts':
         return Counts(
@@ -132,7 +133,7 @@ class Counts:
             local_only=self.local_only + other.local_only,
             nested_files=self.nested_files + other.nested_files,
             incoming_bytes=self.incoming_bytes + other.incoming_bytes,
-            removable_bytes=self.removable_bytes + other.removable_bytes,
+            local_only_bytes=self.local_only_bytes + other.local_only_bytes,
         )
 
     @property
@@ -165,7 +166,7 @@ class Counts:
             'nested_files': self.nested_files,
             'remote_total': self.remote_total,
             'incoming_bytes': self.incoming_bytes,
-            'removable_bytes': self.removable_bytes,
+            'local_only_bytes': self.local_only_bytes,
         }
 
 
@@ -431,7 +432,7 @@ def compare_season(media_type: str, series: str, season: Optional[int],
             matched_local.add(entry.relative_path)
             diff.episodes.append(EpisodeDiff(label=LOCAL_ONLY, key=key, local=entry))
             diff.counts.local_only += 1
-            diff.counts.removable_bytes += entry.size
+            diff.counts.local_only_bytes += entry.size
 
     # Media files carrying no episode number (movies, extras). Matched by name;
     # for movies the "main file" rule turns a name change into an upgrade rather
@@ -466,7 +467,7 @@ def compare_season(media_type: str, series: str, season: Optional[int],
             local_file = local_plain[name]
             diff.episodes.append(EpisodeDiff(label=LOCAL_ONLY, local=local_file))
             diff.counts.local_only += 1
-            diff.counts.removable_bytes += local_file.size
+            diff.counts.local_only_bytes += local_file.size
 
     for name, remote_file in remote_plain.items():
         if name not in local_plain:

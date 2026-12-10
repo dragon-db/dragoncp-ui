@@ -13,7 +13,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from services.explore.compare import compare_library
 from services.explore.inventory import StaticInventory
 from services.explore.planner import (
-    FETCH, REMOVE, SUPERSEDE,
+    FETCH, SUPERSEDE,
     evaluate, plan_download, plan_replace, plan_season_sync, plan_seasons_sync,
     plan_series_sync,
 )
@@ -41,15 +41,14 @@ class SeasonSyncTests(unittest.TestCase):
         series = diff_for(remote, local).find('Show')
 
         plan = plan_season_sync('tvshows', series, series.seasons[0], REMOTE_ROOT, LOCAL_ROOT)
-        evaluate(plan, series.seasons[0], local_media_total=5)
+        evaluate(plan)
 
         self.assertEqual(len(plan.fetches), 5)
         self.assertEqual(len(plan.supersedes), 0)
-        self.assertEqual(len(plan.removals), 0)
+        self.assertEqual(plan.backup_rels, [])
         self.assertTrue(plan.safe)
         self.assertEqual(plan.incoming_bytes, 10 * GB)
-        self.assertIn('downloads 5', plan.verdict())
-        self.assertIn('removes nothing', plan.verdict())
+        self.assertEqual(plan.verdict(), 'This season sync downloads 5.')
         # rsync gets bare filenames relative to the season folder.
         self.assertTrue(all('/' not in rel for rel in plan.transfer_rels))
 
@@ -69,37 +68,59 @@ class SeasonSyncTests(unittest.TestCase):
         self.assertIn('OLD', action.local_rel)    # what is backed up
         self.assertEqual(plan.backup_rels, [action.local_rel])
 
-    def test_remote_shrinking_is_stopped_for_review(self):
-        # Scenario B: remote has 2, local has 10.
+    def test_files_the_remote_dropped_are_kept_and_never_listed(self):
+        # The remote was cleaned up: it holds 2, the media server holds 10.
+        # That is the expected state, not a difference to settle.
         remote = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in range(1, 3)]
         local = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in range(1, 11)]
         series = diff_for(remote, local).find('Show')
 
         plan = plan_season_sync('tvshows', series, series.seasons[0], REMOTE_ROOT, LOCAL_ROOT)
-        evaluate(plan, series.seasons[0], local_media_total=10)
+        evaluate(plan)
 
-        self.assertEqual(len(plan.removals), 8)
-        self.assertEqual(len(plan.fetches), 0)
-        self.assertFalse(plan.safe)
+        self.assertTrue(plan.is_empty)
+        self.assertEqual(plan.backup_rels, [])
+        self.assertFalse(plan.is_destructive)
+        self.assertTrue(plan.safe)
+        self.assertEqual(plan.kept_here, 8)
+        self.assertEqual(plan.to_dict()['kept_here'], 8)
+        self.assertEqual(
+            plan.verdict(),
+            'Nothing to do — everything the remote holds is already here. '
+            '8 files kept only here are left as they are.')
+        self.assertNotIn('remove', plan.to_dict()['counts'])
 
-        failed = {c.id for c in plan.checks if not c.passed}
-        self.assertIn('removals_vs_arrivals', failed)
-        self.assertIn('removal_share', failed)
-        self.assertIn('remote_shrunk', failed)
-        self.assertIn('removes 8', plan.verdict())
-
-    def test_download_and_replace_only_mode_leaves_extras_alone(self):
-        remote = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in range(1, 3)]
-        local = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in range(1, 11)]
+    def test_a_new_episode_arrives_beside_the_ones_kept_only_here(self):
+        # The remote dropped E01-E03 and gained E05. E05 is fetched; the three
+        # the remote no longer holds are not moved, listed or counted against it.
+        remote = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in (4, 5)]
+        local = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in range(1, 5)]
         series = diff_for(remote, local).find('Show')
 
-        plan = plan_season_sync('tvshows', series, series.seasons[0],
-                                REMOTE_ROOT, LOCAL_ROOT, include_removals=False)
-        evaluate(plan, series.seasons[0], local_media_total=10)
+        plan = plan_season_sync('tvshows', series, series.seasons[0], REMOTE_ROOT, LOCAL_ROOT)
+        evaluate(plan)
 
-        self.assertEqual(len(plan.removals), 0)
+        self.assertEqual([a.action for a in plan.actions], [FETCH])
+        self.assertEqual(plan.actions[0].code, 'S01E05')
+        self.assertEqual(plan.backup_rels, [])
         self.assertTrue(plan.safe)
-        self.assertTrue(plan.is_empty)
+        self.assertEqual(plan.verdict(),
+                         'This season sync downloads 1. '
+                         '3 files kept only here are left as they are.')
+
+    def test_an_upgrade_is_still_replaced_beside_files_kept_only_here(self):
+        # The one local file a plan may move: the copy an arriving file replaces.
+        remote = [(ep('Show', 'Season 01', 'S01E02', 'Bluray-2160p', 'NEW'), 8 * GB, 200)]
+        local = [(ep('Show', 'Season 01', 'S01E01'), 2 * GB, 100),
+                 (ep('Show', 'Season 01', 'S01E02', 'WEBDL-1080p', 'OLD'), 2 * GB, 100)]
+        series = diff_for(remote, local).find('Show')
+
+        plan = plan_season_sync('tvshows', series, series.seasons[0], REMOTE_ROOT, LOCAL_ROOT)
+
+        self.assertEqual([a.action for a in plan.actions], [SUPERSEDE])
+        self.assertEqual(len(plan.backup_rels), 1)
+        self.assertIn('OLD', plan.backup_rels[0])
+        self.assertEqual(plan.kept_here, 1)
 
     def test_new_files_go_into_the_existing_local_season_folder(self):
         # Local spells it "Season 1"; a fetch must not create "Season 01"
@@ -116,7 +137,7 @@ class SeasonSyncTests(unittest.TestCase):
 
 
 class SeriesSyncTests(unittest.TestCase):
-    def test_one_plan_grouped_by_season_with_removals_first(self):
+    def test_one_plan_grouped_by_season(self):
         remote = (
             [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 10) for i in range(1, 6)]
             + [(ep('Show', 'Season 02', 'S02E01'), 2 * GB, 99)]
@@ -128,21 +149,20 @@ class SeriesSyncTests(unittest.TestCase):
         series = diff_for(remote, local).find('Show')
 
         plan = plan_series_sync('tvshows', series, REMOTE_ROOT, LOCAL_ROOT)
-        evaluate(plan, series, local_media_total=7)
+        evaluate(plan)
 
         self.assertEqual(len(plan.fetches), 3)   # S01E03..05
-        self.assertEqual(len(plan.removals), 4)  # S02E02..05
+        self.assertEqual(plan.kept_here, 4)      # S02E02..05 stay where they are
+        self.assertEqual(plan.backup_rels, [])
 
         groups = plan.grouped()
-        # The season that loses files is presented first.
-        self.assertEqual(groups[0]['season_label'], 'Season 02')
-        self.assertEqual(groups[0]['remove'], 4)
-        self.assertEqual(groups[1]['season_label'], 'Season 01')
-        self.assertEqual(groups[1]['fetch'], 3)
+        self.assertEqual([g['season_label'] for g in groups], ['Season 01'])
+        self.assertEqual(groups[0]['fetch'], 3)
+        self.assertNotIn('remove', groups[0])
         # Each season is its own transfer, rooted at its own folder, so the
-        # file list is bare names rather than season-prefixed paths.
-        self.assertEqual([u.season_label for u in plan.units], ['Season 01', 'Season 02'],
-                         'a season that only loses files still needs a run to back them up')
+        # file list is bare names rather than season-prefixed paths. A season
+        # holding only files the remote dropped has nothing to run.
+        self.assertEqual([u.season_label for u in plan.units], ['Season 01'])
         self.assertTrue(all('/' not in rel for rel in plan.transfer_rels))
 
 
@@ -181,13 +201,12 @@ class ReplaceTests(unittest.TestCase):
 
         plan = plan_replace('tvshows', series, series.seasons[0],
                             REMOTE_ROOT, LOCAL_ROOT, codes=['S01E23'])
-        evaluate(plan, series.seasons[0], local_media_total=23)
+        evaluate(plan)
 
         self.assertEqual(len(plan.actions), 1)
         self.assertEqual(plan.actions[0].action, SUPERSEDE)
-        self.assertEqual(len(plan.removals), 0)
-        # The other 22 local episodes are untouched — the whole point of this
-        # operation, versus a season sync which would list them for removal.
+        self.assertEqual(len(plan.backup_rels), 1)
+        # The other 22 local episodes are untouched.
         self.assertTrue(plan.safe)
 
 
@@ -197,7 +216,7 @@ class FreeSpaceTests(unittest.TestCase):
             [(ep('Show', 'Season 01', 'S01E01'), 2 * GB, 100)], []
         ).find('Show')
         plan = plan_season_sync('tvshows', series, series.seasons[0], REMOTE_ROOT, '/tmp')
-        evaluate(plan, series.seasons[0], local_media_total=0)
+        evaluate(plan)
         space = [c for c in plan.checks if c.id == 'free_space']
         self.assertEqual(len(space), 1)
 
@@ -257,7 +276,7 @@ class ReplaceAnInSyncFileTests(unittest.TestCase):
                             REMOTE_ROOT, LOCAL_ROOT, [code])
 
         self.assertEqual(len(plan.supersedes), 1)
-        self.assertEqual(len(plan.removals), 0, 'a re-fetch never removes anything')
+        self.assertEqual(plan.kept_here, 0, 'a picked-file operation counts nothing kept')
         self.assertTrue(plan.supersedes[0].local_rel, 'the local copy is preserved first')
         self.assertIn('already matches', plan.supersedes[0].reason)
 

@@ -181,7 +181,7 @@ class FileListTests(_Base):
         self.files.removed(film, actor=ADMIN)
         page = self.store.search()
         self.assertEqual(page['counts'], {'all': 3, 'here': 2, 'changed': 1, 'edited': 1,
-                                          'removed': 1})
+                                          'removed': 1, 'tba': 0})
         changed = self.store.search(state='changed')['rows']
         self.assertEqual([r['rel_path'] for r in changed], [self.EP1])
         self.assertEqual((changed[0]['last_kind'], changed[0]['event_count']), ('edited', 2))

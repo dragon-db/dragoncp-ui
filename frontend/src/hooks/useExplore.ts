@@ -41,6 +41,8 @@ function useTreeCheck(mediaType: string, check: "auto" | "refresh") {
     },
     onSuccess: (data) => {
       queryClient.setQueryData(["explore", "tree", mediaType], data);
+      // The TBA counts come from the file records, not from this read.
+      queryClient.invalidateQueries({ queryKey: ["explore", "titles", mediaType], exact: true });
       if (data.walked) {
         queryClient.invalidateQueries({ queryKey: ["explore", "series", mediaType] });
         queryClient.invalidateQueries({ queryKey: ["explore", "season", mediaType] });
@@ -201,10 +203,9 @@ export interface PlanRequest {
   operation: "sync_series" | "sync_season" | "sync_seasons" | "download" | "replace";
   folder: string;
   season?: string | null;
-  /** Several ticked seasons, reconciled as one plan and one transfer. */
+  /** Several ticked seasons, brought up to date as one plan. */
   seasons?: string[];
   codes?: string[];
-  include_removals?: boolean;
 }
 
 /**

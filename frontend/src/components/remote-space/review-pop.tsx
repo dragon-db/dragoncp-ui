@@ -1,0 +1,609 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import { IconAlertTriangle, IconCheck, IconFlask, IconRefresh, IconX } from "@tabler/icons-react";
+import { toast } from "sonner";
+import { formatSize } from "@/components/dashboard/disk-utils";
+import {
+  useSpaceDelete,
+  useSpaceJob,
+  useSpaceRename,
+  useSpaceReview,
+} from "@/hooks/useRemoteSpace";
+import { errorText } from "@/lib/api-error";
+import {
+  RUN_STEPS,
+  type JobItem,
+  type ReviewItem,
+  type SpaceJob,
+  type SpaceReview,
+} from "@/lib/remote-space-types";
+import type { StorageDisk } from "@/lib/storage-types";
+import { cn } from "@/lib/utils";
+import { STATE_LABEL } from "./vocab";
+
+/**
+ * The page's one pop-up: the review of what was ticked, then the run, then
+ * what it did. Centred on a computer, rising from the bottom on a phone.
+ *
+ * Opening it asks the server to check every ticked season and film again,
+ * file by file; the figures here are that answer, never the list's.
+ */
+
+export type SpacePop = { kind: "review"; keys: string[] } | { kind: "job"; jobId: string };
+
+interface Props {
+  pop: SpacePop | null;
+  /** The remote disk's last reading, for "Remote disk after". */
+  disk: StorageDisk | undefined;
+  onClose: () => void;
+  onStarted: (job: SpaceJob) => void;
+}
+
+function sameTitle(typed: string | undefined, title: string) {
+  return Boolean(title) && (typed ?? "").trim().toLowerCase() === title.trim().toLowerCase();
+}
+
+function percentAfter(disk: StorageDisk | undefined, frees: number): number | null {
+  if (!disk || disk.used_bytes == null || !disk.total_bytes) return null;
+  return (100 * Math.max(0, disk.used_bytes - frees)) / disk.total_bytes;
+}
+
+/* ------------------------------------------------------------------ review */
+
+function reviewLine(item: ReviewItem): { text: string; stopped: boolean } {
+  if (item.gone) return { text: "Already gone from the remote server.", stopped: true };
+  if (item.stop) return { text: item.stop, stopped: true };
+  return { text: item.does, stopped: false };
+}
+
+function Review({
+  keys,
+  disk,
+  onClose,
+  onStarted,
+}: {
+  keys: string[];
+  disk: StorageDisk | undefined;
+  onClose: () => void;
+  onStarted: (job: SpaceJob) => void;
+}) {
+  const review = useSpaceReview();
+  const start = useSpaceDelete();
+  const rename = useSpaceRename();
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [password, setPassword] = useState("");
+  const [refused, setRefused] = useState<{ text: string; password: boolean } | null>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const firstGate = useRef<HTMLInputElement>(null);
+  const asked = useRef(false);
+
+  const { mutate: ask } = review;
+  useEffect(() => {
+    if (asked.current) return;
+    asked.current = true;
+    ask(keys);
+  }, [ask, keys]);
+
+  const data: SpaceReview | undefined = review.data;
+  useEffect(() => {
+    if (!data) return;
+    (firstGate.current ?? passwordRef.current)?.focus({ preventScroll: true });
+  }, [data]);
+
+  if (review.isError) {
+    return (
+      <>
+        <div className="pop-body">
+          <div>
+            <Dialog.Title render={<h2 />}>Could not check these</Dialog.Title>
+            <p className="sub">
+              {errorText(review.error, "The server did not answer. Nothing was deleted.")}
+            </p>
+          </div>
+        </div>
+        <div className="pop-foot">
+          <div className="foot-row">
+            <p className="fine">Nothing was deleted or unmonitored.</p>
+            <button type="button" className="btn" onClick={() => review.mutate(keys)}>
+              Try again
+            </button>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="pop-body">
+        <div>
+          <Dialog.Title render={<h2 />}>Checking what you picked</Dialog.Title>
+          <p className="sub">
+            Asking Sonarr and Radarr again and comparing each file with the media server. This can
+            take up to a minute for a long list.
+          </p>
+        </div>
+        <p className="loading" role="status">
+          <IconRefresh className="ico spin" aria-hidden />
+          Checking {keys.length} {keys.length === 1 ? "item" : "items"}, file by file…
+        </p>
+      </div>
+    );
+  }
+
+  const can = data.items.filter((item) => !item.stop && !item.gone);
+  const gated = can.filter((item) => item.state !== "clear");
+  const gatesOk = gated.every((item) => sameTitle(typed[item.key], item.title));
+  const after = percentAfter(disk, data.totals.frees_bytes);
+  const ready = can.length > 0 && gatesOk && password.length > 0 && !start.isPending;
+  const left = data.items.length - can.length;
+
+  /** Rename what Sonarr has titles for, then check everything again. */
+  const renameFirst = (item: ReviewItem) => {
+    rename.mutate(item.key, {
+      onSuccess: (result) => {
+        if (result.rehearsal) {
+          toast.message(result.message);
+          return;
+        }
+        toast.success(result.message);
+        setTyped((now) => {
+          const rest = { ...now };
+          delete rest[item.key];
+          return rest;
+        });
+        review.mutate(keys);
+      },
+      onError: (error) =>
+        toast.error(errorText(error, "The rename did not start. Nothing was renamed.")),
+    });
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready) return;
+    setRefused(null);
+    start.mutate(
+      { items: can.map((item) => item.key), typed, password },
+      {
+        onSuccess: onStarted,
+        onError: (error) => {
+          const code = (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
+          const wrong = code === "INVALID_CREDENTIALS" || code === "TOO_MANY_ATTEMPTS";
+          setRefused({
+            text: errorText(error, "The server did not answer. Nothing was deleted."),
+            password: wrong,
+          });
+          if (wrong) {
+            setPassword("");
+            passwordRef.current?.focus();
+          }
+        },
+      }
+    );
+  };
+
+  return (
+    <>
+      <div className="pop-body">
+        <div>
+          <Dialog.Title render={<h2 />}>
+            {can.length
+              ? `Delete ${can.length} from the remote server`
+              : "Nothing here can be deleted right now"}
+          </Dialog.Title>
+          <p className="sub">
+            The media server's copy is never touched. A remote delete cannot be undone.
+          </p>
+        </div>
+
+        {data.rehearsal && (
+          <p className="testnote">
+            <IconFlask className="ico" aria-hidden />
+            Test mode: this run is a rehearsal. It makes every check and records what it would do.
+            Nothing is deleted or unmonitored.
+          </p>
+        )}
+
+        <div className="figs">
+          <div className="fig ok">
+            <span>Frees now</span>
+            <b>{formatSize(data.totals.frees_bytes)}</b>
+            {!data.totals.seeding_known && <small>counts every file, see below</small>}
+          </div>
+          <div className="fig">
+            <span>Still seeding</span>
+            <b>{data.totals.seeding_known ? formatSize(data.totals.seeding_bytes) : "Not read"}</b>
+            <small>frees when its torrent goes</small>
+          </div>
+          <div className="fig">
+            <span>Remote disk after</span>
+            <b>{after == null ? "—" : `${after.toFixed(1)}%`}</b>
+            <small>
+              {disk?.percent == null ? "no reading yet" : `now ${disk.percent.toFixed(1)}%`}
+            </small>
+          </div>
+        </div>
+
+        {data.seeding_unread && (
+          <p className="fine">
+            What is still seeding could not be read: {data.seeding_unread} “Frees now” counts every
+            file, so the real figure can be lower.
+          </p>
+        )}
+
+        <div>
+          <h3>What happens to each</h3>
+          <ul className="what">
+            {data.items.map((item) => {
+              const line = reviewLine(item);
+              return (
+                <li key={item.key} className={cn(line.stopped && "stopped halted")}>
+                  <b>{item.label}</b>
+                  <span className="does">{line.text}</span>
+                  {!line.stopped && item.titles && !item.titles.hold && item.titles.text && (
+                    <span className="does">{item.titles.text}</span>
+                  )}
+                  {line.stopped ? (
+                    <span className="run halt">
+                      <IconAlertTriangle className="ico" aria-hidden />
+                      Left alone
+                    </span>
+                  ) : (
+                    <span className="sz">
+                      {formatSize(item.frees_bytes)}
+                      {item.seeding_bytes ? (
+                        <span>+ {formatSize(item.seeding_bytes)} seeding</span>
+                      ) : null}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+
+        {gated.length > 0 && (
+          <div className="caution">
+            <p>
+              <IconAlertTriangle className="ico" aria-hidden />
+              {gated.length} of these {gated.length === 1 ? "is" : "are"} not clear to delete. You
+              can still go ahead: type each title to confirm.
+            </p>
+            {gated.map((item, index) => {
+              const id = `rs-gate-${index}`;
+              return (
+                <div className="gate" key={item.key}>
+                  <span className="t">
+                    {item.label}
+                    <span className={cn("state", item.state)}>{STATE_LABEL[item.state]}</span>
+                  </span>
+                  <p className="r">
+                    {item.warnings.length
+                      ? item.warnings.map((warning) => warning.text).join(" ")
+                      : item.why}
+                  </p>
+                  {item.titles && item.titles.ready > 0 && (
+                    <div className="renames">
+                      <ul>
+                        {item.titles.renames.map((one) => (
+                          <li key={one.old_name}>
+                            <span className="old">{one.old_name}</span>
+                            <span className="new">{one.new_name}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {item.titles.ready > item.titles.renames.length && (
+                        <p className="r">
+                          and {item.titles.ready - item.titles.renames.length} more.
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={rename.isPending || start.isPending}
+                        onClick={() => renameFirst(item)}
+                      >
+                        {rename.isPending && rename.variables === item.key
+                          ? "Renaming…"
+                          : data.rehearsal
+                            ? `Rehearse renaming ${item.titles.ready}`
+                            : `Rename ${item.titles.ready} first`}
+                      </button>
+                      <p className="r">
+                        Renames the files on the media server and Sonarr's copies, then checks
+                        again. Undo is under Webhooks, Renames.
+                      </p>
+                    </div>
+                  )}
+                  <label htmlFor={id}>
+                    {item.titles && item.titles.ready > 0 ? "Or type " : "Type "}
+                    <code>{item.title}</code>
+                    {item.titles && item.titles.ready > 0
+                      ? " to delete without renaming"
+                      : " to confirm"}
+                  </label>
+                  <input
+                    ref={index === 0 ? firstGate : undefined}
+                    id={id}
+                    className={cn("field", sameTitle(typed[item.key], item.title) && "match")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={typed[item.key] ?? ""}
+                    onChange={(event) =>
+                      setTyped((now) => ({ ...now, [item.key]: event.target.value }))
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <p className="fine">
+          Right before each delete, DragonCP checks both disks again. If a sync, download or import
+          has started for an item, that item is skipped and the rest carry on.
+          {left > 0 && can.length > 0
+            ? ` ${left} of what you picked ${left === 1 ? "is" : "are"} left alone, as shown above.`
+            : ""}
+        </p>
+      </div>
+
+      <div className="pop-foot">
+        {refused && (
+          <p className="err" role="alert">
+            {refused.text}
+          </p>
+        )}
+        {can.length ? (
+          <form className="pw" onSubmit={submit}>
+            <div>
+              <label htmlFor="rs-password">Your password</label>
+              <input
+                ref={passwordRef}
+                id="rs-password"
+                className={cn("field", refused?.password && "bad")}
+                type="password"
+                autoComplete="current-password"
+                placeholder="Enter it again to confirm"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </div>
+            <button type="button" className="btn quiet" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="btn danger" disabled={!ready}>
+              {start.isPending
+                ? "Starting…"
+                : data.rehearsal
+                  ? "Run the rehearsal"
+                  : "Delete from remote server"}
+            </button>
+          </form>
+        ) : (
+          <div className="foot-row">
+            <p className="fine">Nothing was deleted or unmonitored.</p>
+            <button type="button" className="btn" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+/* --------------------------------------------------------------------- run */
+
+function RunRow({ item }: { item: JobItem }) {
+  let tag = <span className="run">Waiting</span>;
+  if (item.status === "running") {
+    tag = (
+      <span className="run">
+        <IconRefresh className="ico spin" aria-hidden />
+        {RUN_STEPS[item.step ?? 0] ?? RUN_STEPS[0]}
+      </span>
+    );
+  } else if (item.status === "deleted") {
+    tag = (
+      <span className="run ok">
+        <IconCheck className="ico" aria-hidden />
+        Deleted
+      </span>
+    );
+  } else if (item.status === "rehearsed") {
+    tag = (
+      <span className="run ok">
+        <IconFlask className="ico" aria-hidden />
+        Rehearsed
+      </span>
+    );
+  } else if (item.status === "skipped") {
+    tag = (
+      <span className="run halt">
+        <IconAlertTriangle className="ico" aria-hidden />
+        Skipped
+      </span>
+    );
+  } else if (item.status === "failed") {
+    tag = (
+      <span className="run fail">
+        <IconAlertTriangle className="ico" aria-hidden />
+        Failed
+      </span>
+    );
+  }
+  return (
+    <li className={cn(item.status === "skipped" && "halted", item.status === "failed" && "failed")}>
+      <b>{item.label}</b>
+      <span className="does">{item.message || " "}</span>
+      {tag}
+    </li>
+  );
+}
+
+function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
+  const { data: job, isError } = useSpaceJob(jobId);
+  const headRef = useRef<HTMLHeadingElement>(null);
+  const over = job ? job.status !== "running" : false;
+
+  useEffect(() => {
+    if (over) headRef.current?.focus({ preventScroll: true });
+  }, [over]);
+
+  if (!job) {
+    return (
+      <div className="pop-body">
+        <Dialog.Title render={<h2 />}>
+          {isError ? "This run could not be read" : "Loading the run…"}
+        </Dialog.Title>
+      </div>
+    );
+  }
+
+  const done = job.items.filter((item) => item.status !== "waiting" && item.status !== "running");
+  const count = (status: JobItem["status"]) =>
+    job.items.filter((item) => item.status === status).length;
+  const rows = (
+    <ul className="what">
+      {job.items.map((item) => (
+        <RunRow key={item.key} item={item} />
+      ))}
+    </ul>
+  );
+
+  if (!over) {
+    return (
+      <>
+        <div className="pop-body">
+          <div>
+            <Dialog.Title render={<h2 />}>
+              {job.rehearsal ? "Rehearsing the delete" : "Deleting from the remote server"}
+            </Dialog.Title>
+            <p className="sub" aria-live="polite">
+              {done.length} of {job.items.length} done. You can close this, it carries on in the
+              background.
+            </p>
+          </div>
+          <div className="progress">
+            <i style={{ transform: `scaleX(${done.length / Math.max(1, job.items.length)})` }} />
+          </div>
+          {rows}
+        </div>
+        <div className="pop-foot">
+          <div className="foot-row">
+            <p className="fine">Every step is recorded in Activity.</p>
+            <button type="button" className="btn" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  const deleted = count("deleted");
+  const skipped = count("skipped");
+  const failed = count("failed");
+  const rehearsed = count("rehearsed");
+  let title = "Nothing was deleted";
+  if (job.status === "interrupted") title = "The run was cut short";
+  else if (job.rehearsal) title = rehearsed ? "Rehearsal finished" : "Nothing would be deleted";
+  else if (deleted) title = `Freed ${formatSize(job.freed_bytes)}`;
+
+  const notes: string[] = [];
+  if (job.status === "interrupted" || job.rehearsal) notes.push(job.message);
+  if (!job.rehearsal && job.remote_percent != null) {
+    notes.push(`The remote server is now ${job.remote_percent.toFixed(1)}% full.`);
+  }
+  if (skipped) notes.push(`${skipped} skipped, see below.`);
+  if (failed) notes.push(`${failed} failed, see below.`);
+  const kept = job.items.find((item) => item.status === "deleted");
+
+  return (
+    <>
+      <div className="pop-body">
+        <div>
+          <Dialog.Title render={<h2 ref={headRef} tabIndex={-1} />}>
+            {!job.rehearsal && deleted > 0 && job.status === "done" && (
+              <span className="okmark">
+                <IconCheck className="ico" aria-hidden />
+              </span>
+            )}
+            {title}
+          </Dialog.Title>
+          {notes.length > 0 && <p className="sub">{notes.filter(Boolean).join(" ")}</p>}
+        </div>
+        {rows}
+        {kept && !job.rehearsal && (
+          <div className="after">
+            <h3>Where you will see this afterwards</h3>
+            <div className="line">
+              <b>Media index</b>
+              <span>each file's history: “Deleted from the remote server”, with your name</span>
+            </div>
+            <div className="line">
+              <b>Discord</b>
+              <span>REMOTE CLEANUP · freed {formatSize(job.freed_bytes)}</span>
+            </div>
+            <div className="line">
+              <b>Sonarr and Radarr</b>
+              <span>the season or film is unmonitored; a series itself stays monitored</span>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="pop-foot">
+        <div className="foot-row">
+          <p className="fine">
+            Recorded in Activity{job.actor_name ? ` under ${job.actor_name}` : ""}.
+          </p>
+          <button type="button" className="btn primary" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------- shell */
+
+export function ReviewPop({ pop, disk, onClose, onStarted }: Props) {
+  // Kept while the pop-up animates out, so it does not empty before it is gone.
+  const [shown, setShown] = useState(pop);
+  if (pop && pop !== shown) setShown(pop);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const part = shown?.kind === "review" ? `review:${shown.keys.join("|")}` : `job:${shown?.jobId}`;
+
+  return (
+    <Dialog.Root
+      open={pop !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Backdrop className="rs-backdrop" />
+        <Dialog.Popup className="rs-pop" initialFocus={closeRef}>
+          <div className="pop-top">
+            <Dialog.Close ref={closeRef} className="btn quiet x" aria-label="Close">
+              <IconX className="ico" aria-hidden />
+            </Dialog.Close>
+          </div>
+          {shown?.kind === "review" && (
+            <Review
+              key={part}
+              keys={shown.keys}
+              disk={disk}
+              onClose={onClose}
+              onStarted={onStarted}
+            />
+          )}
+          {shown?.kind === "job" && <Run key={part} jobId={shown.jobId} onClose={onClose} />}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

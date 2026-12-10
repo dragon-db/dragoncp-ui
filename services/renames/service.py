@@ -1209,17 +1209,36 @@ class RenamesService:
             'message': RenamesService._sonarr_summary(src)['message'],
         }
 
+    def named(self, media_type: str) -> Optional[Dict[str, Dict[str, Any]]]:
+        """Episodes still named TBA per series folder, from the file records.
+
+        `{series folder: {'count': n, 'seasons': {season folder: n}}}`, or
+        None when the records cannot answer for this library yet (Index files
+        has not filled it), which means: read the names from the disk.
+        """
+        if media_type not in LIBRARIES:
+            return None
+        files = media_files_recorder()
+        return files.named_tba(media_type) if files is not None else None
+
     def folders_to_check(self, media_type: str) -> List[str]:
-        """Series folders here with a TBA episode, or one named from TMDB."""
+        """Series folders here with a TBA episode, or one named from TMDB.
+
+        Asked of the file records, which every rename and sync keeps current,
+        so the check walks no library to find them. The disk is walked only
+        while the records cannot answer yet.
+        """
         root = self._root(media_type)
-        inventory = LocalInventory().read(media_type, root)
-        folders = {e.series for e in inventory.files
-                   if e.series and e.is_media and not e.misplaced
-                   and naming.is_placeholder(e.name)}
-        for folder in self.store.tmdb_titled_folders(media_type):
-            if os.path.isdir(os.path.join(root, folder)):
-                folders.add(folder)
-        return sorted(folders)
+        named = self.named(media_type)
+        if named is not None:
+            folders = set(named)
+        else:
+            inventory = LocalInventory().read(media_type, root)
+            folders = {e.series for e in inventory.files
+                       if e.series and e.is_media and not e.misplaced
+                       and naming.is_placeholder(e.name)}
+        folders.update(self.store.tmdb_titled_folders(media_type))
+        return sorted(f for f in folders if os.path.isdir(os.path.join(root, f)))
 
     def check_all(self, trigger: str = 'manual',
                   media_types: Sequence[str] = tuple(LIBRARIES)) -> Dict[str, Any]:
