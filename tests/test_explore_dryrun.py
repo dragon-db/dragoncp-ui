@@ -104,18 +104,20 @@ class VerdictTests(unittest.TestCase):
         self.assertIn('1 would be replaced', verdict)
         self.assertNotIn('backed up first,', verdict)
 
-    def test_a_removals_only_plan_does_not_claim_rsync_said_so(self):
-        report = dryrun.DryRunReport(ran=False, removals=[{'local_size': 1}])
+    def test_an_empty_plan_does_not_claim_rsync_said_so(self):
+        report = dryrun.DryRunReport(ran=False)
         self.assertNotIn('rsync', report.verdict())
-        self.assertIn('Nothing would be downloaded', report.verdict())
+        self.assertIn('Nothing would change', report.verdict())
 
     def test_a_failure_reports_its_own_reason(self):
         report = dryrun.DryRunReport(ok=False, error='rsync exited with code 23')
         self.assertEqual(report.verdict(), 'rsync exited with code 23')
 
-    def test_removals_are_named_as_backup_then_removal(self):
-        report = dryrun.DryRunReport(removals=[{'local_size': 10}])
-        self.assertIn('moved to backup', report.verdict())
+    def test_the_report_has_no_removals(self):
+        report = dryrun.DryRunReport().to_dict()
+        self.assertNotIn('removals', report)
+        self.assertNotIn('removed', report['summary'])
+        self.assertNotIn('removed_bytes', report['summary'])
 
 
 class TailTests(unittest.TestCase):

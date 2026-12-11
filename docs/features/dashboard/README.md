@@ -24,21 +24,18 @@ The page stacks four panels top to bottom (`dashboard.tsx`):
 
 ## How the page stays current
 
-Every panel polls. None of them listen to the websocket - the dashboard
-components contain no socket code, so realtime being on or off makes no
-difference to what you see here.
+Every panel polls. Only the storage strip also listens to the websocket: it
+refetches when the server finishes a storage check.
 
 | Data | Endpoint | Poll interval |
 | --- | --- | --- |
 | Active transfers + queue counts | `GET /api/transfers/active` | 5 seconds |
 | Webhook notifications | `GET /api/webhook/notifications` | 10 seconds |
-| Local disk usage | `GET /api/disk-usage/local` | 60 seconds |
-| Remote disk usage | `GET /api/disk-usage/remote` | 60 seconds |
+| Storage (every disk, traffic, alert lines) | `GET /api/storage` | 60 seconds |
 
 Intervals are set on the hooks: `useActiveTransfers` and
 `useWebhookNotifications` in `frontend/src/hooks/useTransfers.ts` and
-`useWebhooks.ts`, `useLocalDiskUsage` and `useRemoteDiskUsage` in
-`useConfig.ts`. Failed requests are retried once and results are considered
+`useWebhooks.ts`, `useStorage` in `useStorage.ts`. Failed requests are retried once and results are considered
 fresh for a minute (`frontend/src/lib/query-client.ts`); the page does not
 refetch when you switch back to the browser tab, so on returning to a tab that
 has been in the background you may briefly see figures up to one poll interval
@@ -52,9 +49,10 @@ so the browser issues three requests per cycle.
 
 ### One thing to know about errors
 
-**No panel on this page shows an error.** If a backend call fails, the panel
-falls back to its empty state - "No active transfers", "No webhook activity",
-"No disk information available". There is no toast and no error banner: the
+**The transfer and webhook panels show no error.** If a backend call fails,
+the panel falls back to its empty state - "No active transfers", "No webhook
+activity". The storage strip is the exception since 2.4.0: a disk that cannot
+be read stays on screen and says so. There is no toast and no error banner: the
 only global response to a failed request is a 401, which logs you out and sends
 you to the login page (`frontend/src/lib/api.ts`).
 
@@ -68,9 +66,10 @@ before you conclude nothing is running.
 A single line across the top. Left to right:
 
 - **Status light and word.** Green pulse and "Operational / All systems
-  nominal" normally. Amber pulse and "Attention / N disks near full" as soon as
-  any one disk - local or remote - is at or above 78% used. Disk fullness is
-  the only thing that flips this indicator; failed transfers, a backed-up queue
+  nominal" normally. Amber pulse and "Attention / N disks need a look" as soon
+  as any one disk - local or remote - is at or above the storage warning line
+  (90% unless changed) or cannot be read. Disks are the only thing that flips
+  this indicator; failed transfers, a backed-up queue
   and an unreachable server do not.
 - **Peak disk.** The highest usage percentage across every disk the storage
   strip knows about, coloured by the same severity thresholds. Shows `—` when
@@ -92,110 +91,22 @@ A single line across the top. Left to right:
 
 ## Panel 2 - Storage strip
 
-One cell per disk, up to four across. Each cell shows an icon (a drive for
-local, a cloud for remote), a name, the usage percentage, a fill bar, the mount
-point, and "X used / Y free". Hovering the path line shows the mount point and
-the backing device together.
+One cell per disk the storage monitor reads, plus remote traffic. Each cell
+shows the usage percentage, a bar, used and free, how and when it was read, a
+line for the last 7 days and, when the disk is filling, "full in about N
+days". Any cell opens the Storage pop-up.
 
-The heading carries a count like "2 local · 1 remote".
+The figures come from stored readings (`GET /api/storage`); the server reads
+the disks every 15 minutes. A disk that cannot be read keeps its cell: amber
+with its last known figure, then red after 24 hours. The bar turns amber and
+red at the same two lines the Discord alerts use.
 
-Data comes from `useDisks` (`frontend/src/components/dashboard/disk-utils.ts`),
-which merges the two disk endpoints. Local entries with `available: false` are
-dropped, and the remote entry only appears if the response reports
-`available: true`.
-
-**Local disks are named by position, not by configuration.** The first
-reachable local disk is labelled "Local Disk 1", the second "Local Disk 2", and
-so on. If `DISK_PATH_1` is unset or unreachable, the disk configured as
-`DISK_PATH_2` is displayed as "Local Disk 1". Read the mount point under the
-bar, not the label, when you need to know which disk you are looking at. The
-remote entry is always named "Remote Storage" and shows "remote endpoint" where
-a local disk shows its mount point.
-
-### Severity thresholds
-
-`diskSeverity` in `disk-utils.ts` maps a percentage to three bands:
-
-| Usage | Band | Appearance |
-| --- | --- | --- |
-| below 78% | ok | brand-coloured bar and figure |
-| 78% to 91% | warn | amber bar and figure |
-| 92% and above | crit | rose bar and figure, and the "free" figure also turns rose |
-
-The same 78% line is what makes the ticker say "Attention". These are display
-thresholds only - nothing in the transfer path consults them, so a disk at 99%
-will not stop or refuse a sync.
-
-### Empty and loading states
+Everything else - how the remote server is read, the alerts, the reminder
+times, the settings - is in [Storage monitor](../storage/README.md).
 
 While the first request is outstanding the strip shows four grey placeholder
-blocks. Afterwards, if no disk qualified, it shows "No disk information
-available". That single message covers all of: nothing configured, configured
-paths that do not exist, `df` failing or timing out, the remote API being
-unset, unreachable, or returning an unexpected body. The strip does not
-distinguish between them.
-
-To tell them apart you have to call the endpoints directly - both return a
-per-disk `error` string (local) or a `message` (remote) that the dashboard
-never renders. See [the API reference](../../reference/api.md).
-
-### What an operator must configure
-
-Local disks (`routes/debug.py`, `api_local_disk_usage`):
-
-- `DISK_PATH_1`, `DISK_PATH_2`, `DISK_PATH_3` - up to three paths to watch.
-  Set in the environment file (see `dragoncp_env_sample.env`). The Settings
-  page shows them read-only: they are environment settings, so changing one
-  means editing the file on the server and restarting.
-- `DISK_PATH_1` defaults to `/home` when unset or empty. `DISK_PATH_2` and
-  `DISK_PATH_3` have no default and are simply skipped.
-- Each path must exist as seen by the backend process. The endpoint shells out
-  to `df -h <path>` with a 10-second timeout and parses the first data row:
-  filesystem, size, used, available, use percent, mount point. A path inside a
-  container that does not map to the host filesystem will report the
-  container's view, not the host's.
-- The percentage shown is `df`'s own `Use%` column, unmodified. The used/free
-  strings are `df -h`'s human-readable output verbatim, so they are the same
-  values you would read from a shell on that machine.
-
-Remote storage (`routes/debug.py`, `api_remote_disk_usage`):
-
-- `DISK_API_ENDPOINT` - an HTTP(S) URL the backend fetches with a 10-second
-  timeout. Without it the endpoint returns an error and no remote cell appears.
-- `DISK_API_TOKEN` - optional; when set it is sent as
-  `Authorization: Bearer <token>`.
-- The response must be JSON containing a `service_stats_info` object with
-  `total_storage_value`, `used_storage_value` and `free_storage_gb`. Any other
-  shape is rejected as "Invalid API response format" and, again, the cell just
-  does not appear.
-
-### Remote figures are converted, and will not match the remote server
-
-This one matters, because the discrepancy is silent.
-
-The backend assumes the remote API reports in **GiB** - including
-`free_storage_gb`, despite its name (there is an explicit code comment to that
-effect). It multiplies total, used and free by 1.073741824 and labels the
-results "GB":
-
-```
-total_gb = round(total_gib * 1.073741824)
-```
-
-So if the remote server itself says it has 466 free, the dashboard shows
-**500 GB free**. The figure is roughly 7.4% higher than the number the remote
-machine reports, and neither the strip nor the tooltip says a conversion
-happened. When you are reconciling the dashboard against the storage host, do
-the conversion by hand or you will conclude the two disagree.
-
-Two follow-on notes:
-
-- The usage percentage is computed after conversion, from converted used over
-  converted total, so it is unaffected by the conversion except for rounding.
-  The percentage is trustworthy even when the absolute figures surprise you.
-- If your remote API genuinely reports `free_storage_gb` in GB rather than GiB,
-  the free figure is simply inflated by 7.4% with no way to turn the conversion
-  off. There is no configuration flag for this.
+blocks. With no disk configured at all it shows "No disk information
+available".
 
 ## Panel 3 - Active transfers
 
@@ -310,20 +221,15 @@ again, is also what a failed request looks like.
   `queue_reason` values actually mean
 - [Transfers](../transfers/README.md) - the full history and per-transfer logs
 - [Webhooks](../webhooks/README.md) - the full notification list and its actions
+- [Storage monitor](../storage/README.md) - disk readings, alerts and reminders
 - [API reference](../../reference/api.md) - the endpoints listed above
 - [Frontend reference](../../reference/frontend.md) - hooks and component layout
 
 ## Known gaps
 
-- No panel surfaces an error. Every failure mode renders as an empty panel, and
-  the per-disk `error` strings the backend already returns are discarded by the
-  UI.
+- The transfer and webhook panels surface no error: every failure renders as
+  an empty panel.
 - The ticker's "Webhooks" figure and the rail's badge are both capped by their
   own request limits (10 and 30), so neither is a true total.
 - The ticker's "updated" stamp is a render time, not a data timestamp, and is
   therefore optimistic for the disk figures next to it.
-- Remote storage figures are silently converted from GiB to GB and will not
-  match what the storage host reports.
-- Not verified: whether the storage strip's four-column layout hides a fifth
-  disk. Only three local paths and one remote endpoint are configurable, so
-  four is the maximum reachable today and the case does not arise.

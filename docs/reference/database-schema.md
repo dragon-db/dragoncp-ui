@@ -28,6 +28,8 @@ This document describes the current SQLite schema used by DragonCP.
 - `sync_run`, `sync_run_stage`, `sync_run_event` *(the sync engine, 2.3.0)*
 - `alert` *(the Notifications page, 2.3.0)*
 - `scheduled_job` *(the scheduler, 2.3.0)*
+- `storage_reading`, `storage_state` *(the storage monitor, 2.4.0)*
+- `remote_cleanup_job` *(delete runs from the Remote space page, 2.4.0)*
 - `sweep_finding` *(gaps the auto-scanner has seen)*
 - `title_check`, `episode_title` *(renames from Explore)*
 - `media_title`, `media_title_season` *(every show and film, with its TMDB id; `media_item` before)*
@@ -1589,6 +1591,108 @@ CREATE TABLE alert (
 
 ---
 
+## Table: `storage_reading`
+
+**Purpose:** One row per disk per storage check (every 15 minutes), failed
+ones included. The dashboard reads these and never asks a disk itself; they
+also feed the change over 24 hours and the "full in about N days" forecast.
+Rows older than 90 days are deleted by the check.
+
+**Schema:**
+```sql
+CREATE TABLE storage_reading (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    disk_key TEXT NOT NULL,
+    used_bytes INTEGER,
+    total_bytes INTEGER,
+    free_bytes INTEGER,
+    source TEXT,
+    ok INTEGER NOT NULL DEFAULT 1,
+    error TEXT,
+    at TEXT NOT NULL
+)
+```
+
+**Column Descriptions:**
+- `disk_key` - `local:1`..`local:3`, `local:backup` or `remote`
+- `used_bytes`, `free_bytes` - the percentage shown is used / (used + free).
+  For a local disk `free_bytes` is what a normal user can still write
+- `total_bytes` - the filesystem's size, or the remote account's quota
+- `source` - `local`, `disk_api` or `ssh` (`quota -w`)
+- `ok` - 0 for a failed reading; the figures are then NULL and `error` holds
+  the reason, with any web address removed
+- `at` - ISO-8601 UTC
+
+**Indexes:** `idx_storage_reading_disk` on `(disk_key, at DESC)`.
+
+## Table: `storage_state`
+
+**Purpose:** The storage monitor's memory across restarts, so a restart sends
+no alert twice.
+
+**Schema:**
+```sql
+CREATE TABLE storage_state (
+    key TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+```
+
+**Column Descriptions:**
+- `key` - a disk key, or `_monitor`
+- `data` - JSON. Per disk: `band` (`ok`, `warning`, `critical`), `band_since`,
+  `unreadable_since`, `unreadable_alerted`, `mount_point`, `device`. For
+  `_monitor`: `last_reminder_slot` (`YYYY-MM-DD HH:MM`, local time),
+  `api_down_since`, `api_answered_at`, `api_error`, `api_down_alerted`,
+  `traffic` and `traffic_alerted_for`
+- The key `remote_links` belongs to the Remote space page: `at` (when the
+  remote library was last walked) and `folders` (per title folder and season:
+  files, bytes, bytes a download still holds)
+
+---
+
+## Table: `remote_cleanup_job`
+
+**Purpose:** One row per delete run started from the Remote space page, so a
+run can be followed live, read back later, and closed properly after a
+restart. See `../features/storage/remote-space.md`.
+
+**Schema:**
+```sql
+CREATE TABLE remote_cleanup_job (
+    job_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    rehearsal INTEGER NOT NULL DEFAULT 0,
+    actor_name TEXT,
+    actor_account_id INTEGER,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    freed_bytes INTEGER NOT NULL DEFAULT 0,
+    items TEXT NOT NULL,
+    message TEXT,
+    remote_percent REAL
+)
+```
+
+**Column Descriptions:**
+- `status` - `running`, `done`, or `interrupted` (a restart cut it short;
+  nothing is resumed)
+- `rehearsal` - 1 for a test-mode run, which changes nothing
+- `actor_name`, `actor_account_id` - the admin who entered their password
+- `freed_bytes` - what the deleted items freed; 0 for a rehearsal. An item
+  deleted while the remote server could not be read adds nothing and carries
+  `freed_known: false` in `items`
+- `items` - JSON list, one per season or film: its key
+  (`sonarr:<tvdb id>:<season>` or `radarr:<tmdb id>`), label, sizes, the
+  advice at the time, `status` (`waiting`, `running`, `deleted`, `rehearsed`,
+  `skipped`, `failed`), `step` and `message`
+- `message` - the run's one-line result
+- `remote_percent` - how full the remote server was right after the run; null
+  when nothing was deleted or the disk could not be read
+
+---
+
 ## Table: `scheduled_job`
 
 **Purpose:** The scheduler's memory: one row per background job, saying when
@@ -2215,6 +2319,7 @@ CREATE TABLE media_file (
     last_transfer_id TEXT,
     state TEXT NOT NULL DEFAULT 'arrived',
     last_recipe TEXT,
+    placeholder INTEGER NOT NULL DEFAULT 0,
     first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     last_checked_at DATETIME,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -2247,12 +2352,22 @@ CREATE TABLE media_file (
   confirmed the file
 - `state` - `arrived`, `edited` (Edit tracks changed it) or `removed`
 - `last_recipe` - JSON: the last Edit tracks recipe, for Re-apply
+- `placeholder` - `1` while the file's name still has `TBA` where its episode
+  title goes (2.4.0). It is read from the name in the same write that sets
+  `rel_path`, so a rename that gives the file its title clears it, and it
+  cannot disagree with the name. Rows from before are marked at start-up.
+  What the new name would be is not stored here: that depends on Sonarr, and
+  lives in `title_check`. Read by Explore's TBA tags, the title check's
+  search for series, Remote space's list and Media index's **Named TBA**
+  filter. A file renamed outside DragonCP keeps its old value until Check
+  files records the move.
 - `last_checked_at` - the last index run that saw it
 
 **Indexes:** `idx_media_file_title (media_title_id, season, episode)`,
 `idx_media_file_slot (slot_key)`, `idx_media_file_inode (device, inode)`,
 `idx_media_file_quick (quick_hash)`, `idx_media_file_full (full_hash)`,
-`idx_media_file_state (state)`
+`idx_media_file_state (state)`,
+`idx_media_file_placeholder (media_type) WHERE placeholder = 1`
 
 ### Table: `media_file_event`
 

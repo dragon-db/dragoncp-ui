@@ -6,6 +6,12 @@ Nothing here touches the disk. A plan says exactly which files will be fetched,
 which local files will be moved to backup, and why — which is what makes the
 preview honest and what the executor is then held to.
 
+A plan only ever ADDS or REPLACES. The remote server is where media arrives;
+the media server is where it is kept. A file that is here and not on the remote
+is the expected state once the remote has been cleaned up, so no plan lists it,
+moves it or counts it against a sync. The one local file a plan may move to
+backup is the copy an arriving file takes the place of.
+
 Why an explicit plan instead of `rsync --delete`:
 
   * `--delete` removes anything the transfer set does not contain, including
@@ -29,8 +35,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
 
 from .compare import (
-    IN_SYNC, LOCAL_ONLY, MISSING, NESTED, UPGRADED,
-    EpisodeDiff, SeasonDiff, SeriesDiff,
+    IN_SYNC, MISSING, NESTED, UPGRADED,
+    SeasonDiff, SeriesDiff,
 )
 
 # Operations
@@ -43,11 +49,6 @@ REPLACE = 'replace'
 # Actions
 FETCH = 'fetch'      # copy a file that is not there
 SUPERSEDE = 'supersede'  # back up the local file, then copy the new one
-REMOVE = 'remove'    # move a local file to backup, nothing replaces it
-
-# A sync that would clear out more than this share of a season's local media
-# files is stopped for review even if the raw counts look acceptable.
-DEFAULT_REMOVAL_SHARE = 0.20
 
 
 @dataclass
@@ -123,7 +124,6 @@ class Plan:
     season_label: Optional[str] = None
     actions: List[PlanAction] = field(default_factory=list)
     checks: List[SafetyCheck] = field(default_factory=list)
-    include_removals: bool = True
     warnings: List[str] = field(default_factory=list)
     # One per season. A season-scoped plan has exactly one; a series plan has
     # one for every season it touches, and each becomes its own transfer.
@@ -131,6 +131,10 @@ class Plan:
     # Local media files in the scope that sit in a nested folder. A plan never
     # moves them — Repair does — but an empty plan has to say why it is empty.
     nested_files: int = 0
+    # Local media files in the scope that the remote does not hold. A plan
+    # leaves them where they are; the review says how many, so "in sync" beside
+    # a longer local list is not a puzzle.
+    kept_here: int = 0
 
     # ---- derived ----------------------------------------------------------
 
@@ -143,16 +147,12 @@ class Plan:
         return [a for a in self.actions if a.action == SUPERSEDE]
 
     @property
-    def removals(self) -> List[PlanAction]:
-        return [a for a in self.actions if a.action == REMOVE]
-
-    @property
     def incoming_bytes(self) -> int:
         return sum(a.size for a in self.actions if a.action in (FETCH, SUPERSEDE))
 
     @property
     def backup_bytes(self) -> int:
-        return sum(a.local_size for a in self.actions if a.action in (SUPERSEDE, REMOVE))
+        return sum(a.local_size for a in self.actions if a.action == SUPERSEDE)
 
     @property
     def transfer_rels(self) -> List[str]:
@@ -163,11 +163,11 @@ class Plan:
     def backup_rels(self) -> List[str]:
         """Local files that move to backup before anything is written."""
         return [a.local_rel for a in self.actions
-                if a.action in (SUPERSEDE, REMOVE) and a.local_rel]
+                if a.action == SUPERSEDE and a.local_rel]
 
     @property
     def is_destructive(self) -> bool:
-        return bool(self.supersedes or self.removals)
+        return bool(self.supersedes)
 
     @property
     def safe(self) -> bool:
@@ -185,19 +185,18 @@ class Plan:
             group = groups.setdefault(label, {
                 'season_label': label,
                 'season': action.season,
-                'fetch': 0, 'supersede': 0, 'remove': 0,
+                'fetch': 0, 'supersede': 0,
                 'incoming_bytes': 0, 'backup_bytes': 0,
                 'actions': [],
             })
             group[action.action] += 1
             if action.action in (FETCH, SUPERSEDE):
                 group['incoming_bytes'] += action.size
-            if action.action in (SUPERSEDE, REMOVE):
+            if action.action == SUPERSEDE:
                 group['backup_bytes'] += action.local_size
             group['actions'].append(action.to_dict())
 
-        # Removals first: a season that loses files is what you need to see.
-        return sorted(groups.values(), key=lambda g: (-g['remove'], g['season_label']))
+        return sorted(groups.values(), key=lambda g: g['season_label'])
 
     def verdict(self) -> str:
         """One sentence, in the terms you care about."""
@@ -206,6 +205,9 @@ class Plan:
                     f"file{'' if self.nested_files == 1 else 's'} here "
                     f"{'is' if self.nested_files == 1 else 'are'} inside a nested folder. "
                     f"Repair moves {'it' if self.nested_files == 1 else 'them'} into place.")
+        if self.is_empty and self.kept_here:
+            return (f"Nothing to do — everything the remote holds is already here. "
+                    f"{self._kept_sentence()}")
         if self.is_empty:
             return 'Nothing to do — the local copy already matches the remote.'
         parts = []
@@ -213,11 +215,13 @@ class Plan:
             parts.append(f"downloads {len(self.fetches)}")
         if self.supersedes:
             parts.append(f"replaces {len(self.supersedes)}")
-        if self.removals:
-            parts.append(f"removes {len(self.removals)}")
-        else:
-            parts.append('removes nothing')
-        return f"This {_scope_word(self.operation)} {', '.join(parts)}."
+        sentence = f"This {_scope_word(self.operation)} {', '.join(parts)}."
+        return f"{sentence} {self._kept_sentence()}" if self.kept_here else sentence
+
+    def _kept_sentence(self) -> str:
+        one = self.kept_here == 1
+        return (f"{self.kept_here} file{'' if one else 's'} kept only here "
+                f"{'is' if one else 'are'} left as {'it is' if one else 'they are'}.")
 
     def to_dict(self) -> Dict:
         return {
@@ -227,16 +231,15 @@ class Plan:
             'season_label': self.season_label,
             'source_root': self.source_root,
             'dest_root': self.dest_root,
-            'include_removals': self.include_removals,
             'safe': self.safe,
             'is_destructive': self.is_destructive,
             'is_empty': self.is_empty,
             'nested_files': self.nested_files,
+            'kept_here': self.kept_here,
             'verdict': self.verdict(),
             'counts': {
                 'fetch': len(self.fetches),
                 'supersede': len(self.supersedes),
-                'remove': len(self.removals),
                 'incoming_bytes': self.incoming_bytes,
                 'backup_bytes': self.backup_bytes,
             },
@@ -266,10 +269,14 @@ def _season_dest_folder(season: SeasonDiff) -> str:
 
 
 def _episode_actions(season: SeasonDiff, prefix: str,
-                     include_removals: bool,
                      only_codes: Optional[Sequence[str]] = None,
                      labels: Sequence[str] = (MISSING, UPGRADED)) -> List[PlanAction]:
-    """Turn one season's episode diffs into plan actions."""
+    """
+    Turn one season's episode diffs into plan actions.
+
+    A LOCAL_ONLY episode produces nothing, whatever the operation: the media
+    server keeps what the remote no longer holds.
+    """
     actions: List[PlanAction] = []
     dest_folder = _season_dest_folder(season)
     label_name = season.display_name
@@ -321,21 +328,6 @@ def _episode_actions(season: SeasonDiff, prefix: str,
                         if episode.label == NESTED
                         else 'Asked for again, though the local copy already matches'),
             ))
-        # Removal is gated on include_removals alone. `labels` narrows which
-        # *arrivals* a selection-based operation may produce; download and
-        # replace pass include_removals=False, so they can never remove.
-        elif episode.label == LOCAL_ONLY and include_removals:
-            actions.append(PlanAction(
-                action=REMOVE,
-                rel='',
-                size=0,
-                code=episode.code,
-                season=season.season,
-                season_label=label_name,
-                local_rel=_local_rel(prefix, dest_folder, episode.local),
-                local_size=episode.local.size,
-                reason='Not on the remote any more',
-            ))
 
     return actions
 
@@ -368,7 +360,6 @@ def _local_rel(prefix: str, dest_folder: str, entry) -> str:
 # --------------------------------------------------------------------------
 
 def _build_unit(series: str, season: SeasonDiff, remote_root: str, local_root: str,
-                include_removals: bool,
                 only_codes: Optional[Sequence[str]] = None,
                 labels: Sequence[str] = (MISSING, UPGRADED)) -> PlanUnit:
     """
@@ -389,14 +380,13 @@ def _build_unit(series: str, season: SeasonDiff, remote_root: str, local_root: s
         else os.path.join(remote_root, series),
         dest_root=os.path.join(local_root, series, dest_folder) if dest_folder
         else os.path.join(local_root, series),
-        actions=_episode_actions(season, '', include_removals,
-                                 only_codes=only_codes, labels=labels),
+        actions=_episode_actions(season, '', only_codes=only_codes, labels=labels),
     )
 
 
 def _single_unit_plan(operation: str, media_type: str, series_diff: SeriesDiff,
-                      unit: PlanUnit, include_removals: bool,
-                      season_label: Optional[str], nested_files: int = 0) -> Plan:
+                      unit: PlanUnit, season_label: Optional[str],
+                      nested_files: int = 0, kept_here: int = 0) -> Plan:
     plan = Plan(
         media_type=media_type,
         operation=operation,
@@ -404,57 +394,47 @@ def _single_unit_plan(operation: str, media_type: str, series_diff: SeriesDiff,
         season_label=season_label,
         source_root=unit.source_root,
         dest_root=unit.dest_root,
-        include_removals=include_removals,
         units=[unit],
         nested_files=nested_files,
+        kept_here=kept_here,
     )
     plan.actions = unit.actions
     return plan
 
 
 def plan_season_sync(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
-                     remote_root: str, local_root: str,
-                     include_removals: bool = True) -> Plan:
-    """Reconcile one season: download what is missing, replace what changed."""
-    unit = _build_unit(series_diff.series, season, remote_root, local_root, include_removals)
+                     remote_root: str, local_root: str) -> Plan:
+    """Bring one season up to date: download what is missing, replace what changed."""
+    unit = _build_unit(series_diff.series, season, remote_root, local_root)
     return _single_unit_plan(SYNC_SEASON, media_type, series_diff, unit,
-                             include_removals, season.display_name,
-                             season.counts.nested_files)
+                             season.display_name, season.counts.nested_files,
+                             season.counts.local_only)
 
 
 def plan_series_sync(media_type: str, series_diff: SeriesDiff,
-                     remote_root: str, local_root: str,
-                     include_removals: bool = True) -> Plan:
-    """
-    Reconcile every season of a series as ONE plan, grouped by season.
-
-    A series with one season needing downloads and another needing removals is a
-    single decision — the review screen groups it and puts the removals first.
-    """
+                     remote_root: str, local_root: str) -> Plan:
+    """Bring every season of a series up to date as ONE plan, grouped by season."""
     return _multi_season_plan(SYNC_SERIES, media_type, series_diff,
-                              series_diff.seasons, remote_root, local_root,
-                              include_removals)
+                              series_diff.seasons, remote_root, local_root)
 
 
 def plan_seasons_sync(media_type: str, series_diff: SeriesDiff,
                       seasons: Sequence[SeasonDiff],
-                      remote_root: str, local_root: str,
-                      include_removals: bool = True) -> Plan:
+                      remote_root: str, local_root: str) -> Plan:
     """
-    Reconcile the seasons that were ticked, as ONE plan.
+    Bring the seasons that were ticked up to date, as ONE plan.
 
     Identical in shape to a series sync — the only difference is which seasons
     are in it. One plan means one transfer and one review, however many seasons
     were picked.
     """
     return _multi_season_plan(SYNC_SEASONS, media_type, series_diff, seasons,
-                              remote_root, local_root, include_removals)
+                              remote_root, local_root)
 
 
 def _multi_season_plan(operation: str, media_type: str, series_diff: SeriesDiff,
                        seasons: Sequence[SeasonDiff],
-                       remote_root: str, local_root: str,
-                       include_removals: bool) -> Plan:
+                       remote_root: str, local_root: str) -> Plan:
     """
     One review covering several seasons, carried out as one transfer EACH.
 
@@ -465,7 +445,7 @@ def _multi_season_plan(operation: str, media_type: str, series_diff: SeriesDiff,
     of serialising a single run through every season.
 
     The plan itself stays whole: one verdict, one set of safety checks, one
-    review grouped by season with the removals at the top.
+    review grouped by season.
     """
     plan = Plan(
         media_type=media_type,
@@ -475,13 +455,12 @@ def _multi_season_plan(operation: str, media_type: str, series_diff: SeriesDiff,
         # carried out against each unit's own pair of season folders.
         source_root=os.path.join(remote_root, series_diff.series),
         dest_root=os.path.join(local_root, series_diff.series),
-        include_removals=include_removals,
         nested_files=sum(season.counts.nested_files for season in seasons),
+        kept_here=sum(season.counts.local_only for season in seasons),
     )
 
     for season in seasons:
-        unit = _build_unit(series_diff.series, season, remote_root, local_root,
-                           include_removals)
+        unit = _build_unit(series_diff.series, season, remote_root, local_root)
         if not unit.actions:
             continue
         plan.units.append(unit)
@@ -491,8 +470,7 @@ def _multi_season_plan(operation: str, media_type: str, series_diff: SeriesDiff,
 
 
 def plan_movie_sync(media_type: str, series_diff: SeriesDiff,
-                    remote_root: str, local_root: str,
-                    include_removals: bool = True) -> Plan:
+                    remote_root: str, local_root: str) -> Plan:
     """A movie folder has no season layer; otherwise identical to a season."""
     unit = PlanUnit(
         season_label='Files',
@@ -501,9 +479,10 @@ def plan_movie_sync(media_type: str, series_diff: SeriesDiff,
         dest_root=os.path.join(local_root, series_diff.series),
     )
     for season in series_diff.seasons:
-        unit.actions.extend(_episode_actions(season, '', include_removals))
+        unit.actions.extend(_episode_actions(season, ''))
     return _single_unit_plan(SYNC_SEASON, media_type, series_diff, unit,
-                             include_removals, None, series_diff.counts.nested_files)
+                             None, series_diff.counts.nested_files,
+                             series_diff.counts.local_only)
 
 
 def plan_download(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
@@ -515,13 +494,13 @@ def plan_download(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
     """
     # Only MISSING episodes are fetchable here: an UPGRADED one would need its
     # local counterpart moved aside first, which is the replace operation.
-    unit = _build_unit(series_diff.series, season, remote_root, local_root, False,
+    unit = _build_unit(series_diff.series, season, remote_root, local_root,
                        only_codes=codes, labels=(MISSING,))
     # A download's scope is the episodes asked for, so only those count.
     nested = sum(1 for episode in season.episodes
                  if episode.code in codes and episode.label == NESTED)
     return _single_unit_plan(DOWNLOAD, media_type, series_diff, unit,
-                             False, season.display_name, nested)
+                             season.display_name, nested)
 
 
 def plan_replace(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
@@ -531,59 +510,24 @@ def plan_replace(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
     Swap the selected episodes: back up the local file, bring the remote one.
     Nothing else in the season is touched.
     """
-    unit = _build_unit(series_diff.series, season, remote_root, local_root, False,
+    unit = _build_unit(series_diff.series, season, remote_root, local_root,
                        only_codes=codes, labels=(MISSING, UPGRADED, IN_SYNC, NESTED))
     return _single_unit_plan(REPLACE, media_type, series_diff, unit,
-                             False, season.display_name)
+                             season.display_name)
 
 
 # --------------------------------------------------------------------------
 # safety
 # --------------------------------------------------------------------------
 
-def evaluate(plan: Plan, season_or_series, local_media_total: int,
-             removal_share: float = DEFAULT_REMOVAL_SHARE,
-             duplicate_codes: Optional[Sequence[str]] = None) -> Plan:
+def evaluate(plan: Plan, duplicate_codes: Optional[Sequence[str]] = None) -> Plan:
     """
     Run the safety checks over a built plan.
 
-    All counts are media files. Artwork, subtitles and metadata travel with the
-    media and never trip a threshold — the library holds roughly twice as many
-    of them as episodes, so including them would make every number meaningless.
+    A plan removes nothing, so there is nothing to weigh removals against. What
+    is left to check is that a replacement is unambiguous and that there is room.
     """
     checks: List[SafetyCheck] = []
-
-    arrivals = len(plan.fetches) + len(plan.supersedes)
-    removals = len(plan.removals)
-
-    checks.append(SafetyCheck(
-        id='removals_vs_arrivals',
-        label='Removals do not outnumber arrivals',
-        passed=removals <= arrivals,
-        detail=(f"{removals} would be removed, {arrivals} would arrive"
-                if removals else 'Nothing would be removed'),
-    ))
-
-    if local_media_total > 0 and removals:
-        share = removals / local_media_total
-        checks.append(SafetyCheck(
-            id='removal_share',
-            label='Removals stay under the safety threshold',
-            passed=share <= removal_share,
-            detail=f"{removals} of {local_media_total} local episodes ({share:.0%})",
-        ))
-
-    remote_total = getattr(season_or_series, 'counts', None)
-    if remote_total is not None:
-        counts = season_or_series.counts
-        local_total = counts.in_sync + counts.upgraded + counts.local_only
-        checks.append(SafetyCheck(
-            id='remote_shrunk',
-            label='The remote is not smaller than the local copy',
-            passed=counts.remote_total >= local_total or not plan.removals,
-            detail=(f"remote holds {counts.remote_total} episodes, "
-                    f"local holds {local_total}"),
-        ))
 
     if duplicate_codes:
         checks.append(SafetyCheck(

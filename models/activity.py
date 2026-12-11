@@ -49,6 +49,10 @@ ACTIONS = {
     'alert.resolve': 'Acted on an alert',
     # the scheduler
     'scheduler.run_now': 'Ran a background job now',
+    # storage
+    'storage.disk_api_restart': "Restarted the remote server's disk API",
+    'storage.remote_delete': 'Deleted from the remote server',
+    'storage.remote_delete_rehearsal': 'Rehearsed a remote delete in test mode',
     # backups
     'backup.capture': 'Kept files a sync was about to replace',
     'backup.restore': 'Restored a backup',

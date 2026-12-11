@@ -2909,13 +2909,15 @@ with its newest history line.
             "last_summary": "Found here when the library was first indexed",
             "last_actor": "admin", "event_count": 1}],
  "total": 1, "limit": 50, "offset": 0,
- "counts": {"all": 4953, "here": 4950, "changed": 14, "edited": 12, "removed": 3}}
+ "counts": {"all": 4953, "here": 4950, "changed": 14, "edited": 12, "removed": 3,
+            "tba": 229}}
 ```
 `q` matches part of the path inside the library (`%` and `_` are plain
 characters). `library` is `movies`, `tvshows` or `anime`; `title` a
 `media_title` id. `state` is `here` (not removed), `changed` (here, with a
-history line other than the first fill's `indexed`), `edited` or `removed`;
-anything else, or none, is every file. `counts` follow `q`, `library` and
+history line other than the first fill's `indexed`), `edited`, `removed` or
+`tba` (here, and still named TBA where its episode title goes); anything
+else, or none, is every file. `counts` follow `q`, `library` and
 `title` but not `state`. `limit` is 1 to 200.
 
 ### GET `/media-files/<id>?limit=100`
@@ -3361,46 +3363,203 @@ Output JSON:
 {"status":"success","files":["file1.mkv","file2.srt"]}
 ```
 
-### GET `/disk-usage/local`
-What it does: runs local disk checks for configured paths and returns usage stats.
+### GET `/storage`
+What it does: every disk's last stored reading, the remote server's traffic,
+the disk API's state and the alert lines. Reads the database only; it never
+asks a disk or the remote server. Implementation: `routes/storage.py`. Replaces
+`/disk-usage/local` and `/disk-usage/remote` (removed in 2.4.0).
 
 Auth: required.
 
-Output JSON:
+Output JSON (sizes in bytes):
 ```json
 {
-  "status": "success",
-  "disk_info": [
+  "success": true,
+  "checked_at": "2026-12-08T03:30:05+00:00",
+  "next_check_at": "2026-12-08T03:45:00+00:00",
+  "checking": false,
+  "alerts_enabled": true,
+  "warning_percent": 90,
+  "critical_percent": 95,
+  "traffic_warning_percent": 90,
+  "reminder_times": ["09:00", "18:00"],
+  "time_zone": "IST",
+  "disks": [
     {
-      "path": "/media",
-      "total_size": "10T",
-      "used_size": "4T",
-      "available_size": "6T",
-      "usage_percent": 40,
-      "available": true
+      "key": "remote",
+      "label": "Remote server",
+      "kind": "remote",
+      "state": "live",
+      "band": "critical",
+      "muted": false,
+      "percent": 95.5,
+      "used_bytes": 1910186803200,
+      "free_bytes": 90194313216,
+      "total_bytes": 2000381116416,
+      "source": "disk_api",
+      "read_at": "2026-12-08T03:30:05+00:00",
+      "age_seconds": 120,
+      "change_24h_bytes": 12884901888,
+      "full_in_days": 6.5,
+      "error": "",
+      "history": [{"at": "2026-12-01T04:00:00+00:00", "percent": 91.2}]
     }
-  ]
+  ],
+  "traffic": {"used_percent": 9.0, "next_reset": "2026-12-19T00:00:00",
+              "warning_percent": 90, "age_seconds": 120},
+  "disk_api": {"configured": true, "down_since": null,
+               "answered_at": "2026-12-08T03:30:05+00:00", "error": "",
+               "can_restart": true}
 }
 ```
 
-### GET `/disk-usage/remote`
-What it does: calls configured remote disk API (`DISK_API_ENDPOINT`) and normalizes storage stats.
+- `kind`: `local` or `remote`. `key`: `local:1`..`local:3`, `local:backup`, `remote`.
+- `state`: `live` (read in the last 45 minutes), `stale` (last good figure,
+  older or the newest attempt failed), `unreadable` (no good reading in 24
+  hours), `pending` (not read yet).
+- `source`: `local`, `disk_api` or `ssh`.
+- `band`: `ok`, `warning` or `critical`.
+- `total_bytes` is used plus free.
+- `history`: the last 7 days, one point per two hours.
+
+### POST `/storage/check`
+What it does: reads every disk now. Returns at once; the result arrives in
+`GET /storage` a few seconds later (and the `storage_changed` socket event
+says when).
 
 Auth: required.
 
-Output JSON:
-```json
-{
-  "status": "success",
-  "storage_info": {
-    "free_storage_gb": 500,
-    "total_storage_value": 2000,
-    "used_storage_value": 1500,
-    "usage_percent": 75,
-    "available": true
-  }
-}
-```
+Errors: `429` when a check ran less than a minute ago or one is running.
+
+### POST `/storage/disk-api/restart`
+What it does: runs `DISK_API_RESTART_COMMAND` on the remote server over the
+shared SSH session, then reads the disks again 20 seconds later. Recorded in
+Activity.
+
+Auth: required.
+
+Errors: `409` with the reason when no disk API is configured, the SSH session
+cannot be opened, or the command fails.
+
+### GET `/remote-space`
+What it does: every season and film Sonarr or Radarr has files for on the
+remote server, each with what DragonCP suggests. Asks Sonarr and Radarr only;
+nothing goes over SSH. The answer is kept for two minutes. Implementation:
+`routes/remote_space.py`. Behaviour: `../features/storage/remote-space.md`.
+
+Auth: required.
+
+Query params:
+- `refresh=1` asks Sonarr and Radarr again now.
+
+Response fields:
+- `items[]`: `key` (`sonarr:<tvdb id>:<season>` or `radarr:<tmdb id>`),
+  `source`, `service`, `library`, `title`, `year`, `what`, `season_number`,
+  `files`, `bytes`, `seeding_bytes` (null until the remote server has been
+  read), `frees_bytes`, `state` (`clear`, `airing`, `notlocal`, `busy`), `why`,
+  `warnings[]`, `tba` (episodes of it on the media server still named TBA,
+  from the file records), `poster`, `service_url`, `monitored`
+- `counts` per state; `clear` totals; `services` (did each answer)
+- `stops[]`: why deletes are off for a service (recycle bin on, settings
+  unreadable)
+- `seeding_read_at`, `seeding_age_seconds`
+- `rehearsal`: true in test mode
+- `max_items`: the most one run takes
+- `running_job`: the id of a run in progress, or null
+
+### POST `/remote-space/seeding`
+What it does: one walk of the remote library folders over the shared SSH
+session, storing how much of each season a download still holds (files with
+more than one hard link).
+
+Auth: required.
+
+Errors: `429` within a minute of the last read; `409` when the remote folders
+are not set or the remote server cannot be reached or read.
+
+### POST `/remote-space/review`
+What it does: reads the given items again from Sonarr or Radarr, compares each
+with the media server file by file, and reads the exact remote files for what
+is still seeding. Deletes nothing.
+
+Auth: required.
+
+Body: `{"items": ["sonarr:123:2", "radarr:456"]}` (at most 60).
+
+Response fields: `items[]` (as above, plus `label`, `stop`, `gone`, `does`,
+`seen`), `totals` (`count`, `bytes`, `frees_bytes`, `seeding_bytes`,
+`seeding_known`), `seeding_unread`, `needs_title`, `rehearsal`.
+
+`seen` is a short text that stands for what this review showed for the item:
+its warnings and its exact files. The delete call sends it back, so a delete
+can only start for what was reviewed. It is empty for an item the review left
+alone.
+
+Errors: `400` when the body is not a JSON object, `items` is not a list of
+keys, nothing is picked, there are more than 60, or a key is malformed.
+
+An item's `state` can also be `titles` here: Sonarr has real titles for
+episodes still named TBA. Its `titles` is null unless a name on either server
+says TBA; otherwise `named`, `ready`, `waiting`, `renames[]` (`old_name`,
+`new_name`, the first 30), `hold` and `text`.
+
+### POST `/remote-space/rename`
+What it does: gives one season's episodes still named TBA the titles Sonarr
+has: the files on the media server and Sonarr's own copies. The rename Browse
+media runs, for the names the review showed; recorded under Webhooks → Renames
+with Undo. Deletes nothing. In test mode it is a rehearsal.
+
+Auth: required.
+
+Body: `{"item": "sonarr:123:2"}`.
+
+Response fields: `renamed`, `failed`, `rehearsal`, `message`.
+
+Errors: `400` for a film, an unknown key, or a body that is not a JSON object
+with a text `item`; `409` when a delete run is in
+progress, the season is busy, a transfer is writing into the series, or
+nothing has a title waiting any more.
+
+### POST `/remote-space/delete`
+What it does: starts a delete run in the background and returns it. In test
+mode the run is a rehearsal and changes nothing.
+
+Auth: required, and the signed-in admin's password again in the body.
+
+Body: `{"items": [...], "seen": {"<key>": "<seen>"}, "typed": {"<key>":
+"<title>"}, "password": "..."}`. `seen` carries, for every item, the `seen`
+text its review returned. `typed` carries the title for every item that is not
+clear to delete.
+
+The items are read again before the run starts. The call is refused when an
+item has no `seen`, when its files are not the ones the review listed, or when
+it has a warning the review did not show. A typed title therefore only
+confirms the warnings that were on screen.
+
+Errors, each with a `code` where one is listed:
+- `400` when the body is not a JSON object or `items` is not a list of keys
+- `400 PASSWORD_NEEDED` when the password is missing, empty or not text
+- `403 INVALID_CREDENTIALS` (403, not 401, so the browser keeps the session)
+- `429 TOO_MANY_ATTEMPTS` (the login lock-out; a correct password clears the
+  count, as on the login page)
+- `409 REVIEW_CHANGED` when an item is not as it was reviewed. Nothing is
+  deleted; review again
+- `400 TITLE_NEEDED` when a title was not typed
+- `409` when a run is already going, or nothing given can be deleted now
+
+### GET `/remote-space/jobs/latest`, GET `/remote-space/jobs/{job_id}`
+What it does: a run and its items. Each item has `status` (`waiting`,
+`running`, `deleted`, `rehearsed`, `skipped`, `failed`), `step` (0 to 3 while
+running) and `message`. The run has `status` (`running`, `done`,
+`interrupted`), `freed_bytes`, `remote_percent` and `message`.
+
+A deleted item has `freed_bytes` and `freed_known`. `freed_known` is false
+when it was deleted while the remote server could not be read: its size is
+then unknown and it adds nothing to the run's `freed_bytes`.
+
+Auth: required. `404` for an unknown id.
+
+The same run is pushed on the `remote_space_job` socket event after each step.
 
 ---
 
@@ -3654,7 +3813,7 @@ Output JSON (abridged):
       "counts": {"in_sync": 40, "nested": 0, "missing": 2, "upgraded": 1,
                  "local_only": 0, "nested_files": 0,
                  "remote_total": 43, "incoming_bytes": 6442450944,
-                 "removable_bytes": 0},
+                 "local_only_bytes": 0},
       "seasons": [ ... ]
     }
   ]
@@ -4049,8 +4208,9 @@ When Sonarr was not asked, `asked_sonarr` is false and `summary` carries the
 fresh check of the folder.
 
 ### GET `/explore/titles/{media_type}`
-What it does: the last title check of every series in one library, for
-Explore's tags and strip. Asks nothing.
+What it does: the last title check of every series in one library, and how
+many episodes of each are still named TBA by the file records, for Explore's
+tags and strip. Asks nothing and reads no folder.
 
 Auth: required.
 
@@ -4066,11 +4226,21 @@ Output JSON:
       "seasons": {"Season 01": {"ready": 12, "waiting": 3, "skipped": 0}},
       "tmdb": {"state": "off"}, "sonarr": {"state": "found", "series_id": 7}
     }
+  },
+  "named": {
+    "Example Show (2024)": {"count": 15, "seasons": {"Season 01": 15}}
   }
 }
 ```
-`state` is `ready`, `waiting`, `not_in_sonarr` or `unknown`. A series with
-nothing left to rename has no entry.
+`state` is `ready`, `waiting`, `not_in_sonarr`, `unknown` or `clear` (checked,
+nothing named TBA on disk).
+
+`named` is read from `media_file.placeholder`: episodes sitting straight
+inside a season folder whose name still has TBA, per series folder and season
+folder. A series with none has no entry. It is `null` while Index files has
+not filled that library, and the caller then counts from Explore's last walk.
+It follows every change DragonCP makes to a file; one renamed outside
+DragonCP is counted until Check files records it.
 
 ### GET `/explore/titles/{media_type}/{folder}`
 What it does: what the last check proposed for each file of one series, keyed
@@ -4183,8 +4353,7 @@ Input JSON:
   "folder": "Example Series (2019)",
   "season": "Season 05",
   "seasons": ["Season 04", "Season 05"],
-  "codes": ["S05E06"],
-  "include_removals": true
+  "codes": ["S05E06"]
 }
 ```
 
@@ -4194,7 +4363,9 @@ Input JSON:
 | `season` | `sync_season`, `download`, `replace` | Season folder name; ignored for movies |
 | `seasons` | `sync_seasons` | Season folder names; one plan covers them all |
 | `codes` | `download`, `replace` | Episode codes such as `S05E06` |
-| `include_removals` | the sync operations | `false` leaves local-only files alone |
+
+No operation removes a file the remote does not hold. `include_removals`, which
+asked for that until 2.4.0, is ignored.
 
 Output JSON (abridged):
 ```json
@@ -4203,19 +4374,20 @@ Output JSON (abridged):
   "plan": {
     "plan_id": "plan_9f2c1ab34de5f678",
     "operation": "sync_season",
-    "verdict": "This season sync downloads 2, replaces 1, removes nothing.",
+    "verdict": "This season sync downloads 2, replaces 1. 3 files kept only here are left as they are.",
     "safe": true,
     "is_destructive": true,
     "is_empty": false,
     "nested_files": 0,
+    "kept_here": 3,
     "requires_override": false,
-    "counts": {"fetch": 2, "supersede": 1, "remove": 0,
+    "counts": {"fetch": 2, "supersede": 1,
                "incoming_bytes": 6442450944, "backup_bytes": 2147483648},
     "checks": [{"id": "free_space", "label": "The destination has room",
                 "passed": true, "detail": "6.0 GB incoming, 900.1 GB free"}],
     "warnings": [],
     "groups": [{"season_label": "Season 05", "fetch": 2, "supersede": 1,
-                "remove": 0, "actions": [ ... ]}]
+                "actions": [ ... ]}]
   }
 }
 ```
@@ -4223,6 +4395,12 @@ Output JSON (abridged):
 `nested_files`: local media files in the plan's scope sitting in a nested
 folder — for a download, only the episodes asked for. A plan never moves them
 (Repair does); an empty plan with some says so in its `verdict`.
+
+`kept_here`: local media files in a sync's scope that the remote does not hold.
+A plan never lists, moves or counts them; the `verdict` says how many. Always 0
+for `download` and `replace`. An action is `fetch` or `supersede`; `checks` holds
+`free_space` and, when an episode matches more than one local file,
+`duplicate_identity`.
 
 ### POST `/explore/dry-run`
 What it does: runs the plan's own rsync command with `--dry-run` and reports
@@ -4244,13 +4422,12 @@ Output JSON (abridged):
     "exit_code": 0,
     "verdict": "rsync agrees: 2 file(s) would be downloaded, 1 would be replaced, with the current copy backed up first.",
     "summary": {"new": 2, "replaced": 1, "unchanged": 0, "directories": 0,
-                "deleted": 0, "backed_up": 1, "removed": 0,
+                "deleted": 0, "backed_up": 1,
                 "incoming_bytes": 6442450944, "backup_bytes": 2147483648,
-                "removed_bytes": 0, "media_new": 2, "media_replaced": 1},
+                "media_new": 2, "media_replaced": 1},
     "files": [{"change": "new", "rel": "Season 05/...mkv", "size": 3221225472,
                "itemize": ">f+++++++++", "is_media": true}],
     "backups": [ ... ],
-    "removals": [ ... ],
     "warnings": [],
     "raw_tail": "Number of files: 3\n..."
   }
@@ -4303,10 +4480,8 @@ for each. They land on distinct destinations and run in parallel up to the
 queue's slot cap.
 
 `transfer_id` is a convenience for the common single-season case and is `null`
-whenever there is not exactly one. A run with `state: "done"` moved files to
-backup and had nothing to download — it is recorded as a completed
-`explore_prune` transfer rather than queued, and as an `explore` sync run that
-is already `completed`.
+whenever there is not exactly one. A plan with nothing to download starts
+nothing and answers 400: there is no removal-only run since 2.4.0.
 
 ---
 

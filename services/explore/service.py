@@ -82,16 +82,12 @@ class _RemoteRead:
 class _SeasonSelection:
     """
     The seasons someone ticked, standing in for a series when the safety checks
-    run. Only `counts` and `seasons` are read there, and both mean the same
-    thing for a subset as for the whole.
+    run. Only `seasons` is read there, and it means the same thing for a subset
+    as for the whole.
     """
 
     def __init__(self, seasons):
         self.seasons = list(seasons)
-        counts = cmp.Counts()
-        for season in self.seasons:
-            counts = counts.add(season.counts)
-        self.counts = counts
 
 
 class ExploreError(Exception):
@@ -360,28 +356,29 @@ class ExploreService:
     def plan(self, media_type: str, operation: str, folder: str,
              season_label: Optional[str] = None,
              codes: Optional[Sequence[str]] = None,
-             include_removals: bool = True,
              created_by: Optional[str] = None,
              season_labels: Optional[Sequence[str]] = None) -> Dict:
         """
         Evaluate an operation and store it for approval.
 
         Always built from a fresh comparison — a plan approved against a stale
-        view could remove a file that has since come back.
+        view could replace a file that has since changed.
+
+        No operation removes a file the remote does not hold: the media server
+        keeps what the remote has dropped (see `planner`).
         """
         remote_root, local_root = self._roots(media_type)
         series, _read = self._series_diff(media_type, folder)
 
         return self._build_plan(media_type, operation, folder, season_label, codes,
-                                include_removals, created_by, season_labels,
+                                created_by, season_labels,
                                 series, remote_root, local_root)
 
     def _build_plan(self, media_type, operation, folder, season_label, codes,
-                    include_removals, created_by, season_labels,
+                    created_by, season_labels,
                     series, remote_root, local_root) -> Dict:
         if operation == planner.SYNC_SERIES:
-            plan = planner.plan_series_sync(
-                media_type, series, remote_root, local_root, include_removals)
+            plan = planner.plan_series_sync(media_type, series, remote_root, local_root)
             scope = series
             season_name = None
         elif operation == planner.SYNC_SEASONS:
@@ -389,7 +386,7 @@ class ExploreService:
                 raise ExploreError('Pick at least one season', 400)
             seasons = [self._find_season(series, label) for label in season_labels]
             plan = planner.plan_seasons_sync(
-                media_type, series, seasons, remote_root, local_root, include_removals)
+                media_type, series, seasons, remote_root, local_root)
             scope = _SeasonSelection(seasons)
             # The transfer is scoped to the series folder, because the file
             # list spans seasons. Naming one of them would be a lie.
@@ -405,11 +402,10 @@ class ExploreService:
                 season = self._find_season(series, season_label)
 
             if operation == planner.SYNC_SEASON:
-                plan = (planner.plan_movie_sync(media_type, series, remote_root, local_root,
-                                                include_removals)
+                plan = (planner.plan_movie_sync(media_type, series, remote_root, local_root)
                         if media_type == 'movies'
                         else planner.plan_season_sync(media_type, series, season,
-                                                      remote_root, local_root, include_removals))
+                                                      remote_root, local_root))
             elif operation == planner.DOWNLOAD:
                 plan = planner.plan_download(media_type, series, season,
                                              remote_root, local_root, codes or [])
@@ -421,9 +417,7 @@ class ExploreService:
         else:
             raise ExploreError(f"Unknown operation '{operation}'", 400)
 
-        local_media_total = self._local_media_total(scope)
-        planner.evaluate(plan, scope, local_media_total,
-                         duplicate_codes=self._duplicate_codes(scope))
+        planner.evaluate(plan, duplicate_codes=self._duplicate_codes(scope))
 
         # SECURITY: the destination must resolve inside the configured local
         # library before this plan is ever offered for approval.
@@ -438,10 +432,6 @@ class ExploreService:
         payload['plan_id'] = plan_id
         payload['requires_override'] = not plan.safe
         return payload
-
-    @staticmethod
-    def _local_media_total(scope) -> int:
-        return scope.counts.local_media
 
     @staticmethod
     def _duplicate_codes(scope) -> List[str]:
@@ -471,8 +461,8 @@ class ExploreService:
         because the plan is one review however many runs it becomes.
 
         The plan stays executable afterwards: rehearsing an operation must not
-        be the thing that stops you performing it. Removals and backups never
-        reach rsync — the plan performs those itself before the transfer starts
+        be the thing that stops you performing it. Backups never reach rsync —
+        the plan moves a replaced file aside itself before the transfer starts
         — so they are folded in from the plan and labelled as such.
         """
         record = self.store.peek_plan(plan_id)
@@ -494,7 +484,6 @@ class ExploreService:
             backups = unit.get('backups', [])
             season = unit.get('season_label') or ''
             report.backups.extend(b for b in backups if b.get('action') == 'supersede')
-            report.removals.extend(b for b in backups if b.get('action') == 'remove')
 
             rels = unit.get('transfers', [])
             if not rels:
@@ -544,12 +533,10 @@ class ExploreService:
                 tails.append(f"— {season} —\n{tail}" if label_paths and season else tail)
 
         if not ran_any:
-            # Removals only. There is nothing for rsync to be asked about, and
-            # saying "rsync found nothing" would read as "nothing happens".
+            # An empty plan: there is nothing for rsync to be asked about.
             report.ran = False
             report.warnings.append(
-                'No files would be transferred, so rsync was not run. '
-                'The local changes below are made by DragonCP itself.')
+                'No files would be transferred, so rsync was not run.')
 
         report.raw_tail = '\n\n'.join(tails)
         return self._dry_run_payload(record, report)
@@ -603,6 +590,11 @@ class ExploreService:
         if not record:
             raise ExploreError(
                 'That plan has expired or was already used. Re-check and try again.', 409)
+
+        if not any(unit.get('transfers') for unit in record['exec'].get('units') or []):
+            # Nothing is missing and nothing changed. Files kept only here are
+            # not work for a plan, so there is nothing to start.
+            raise ExploreError('This plan has nothing to do.', 400)
 
         if not record['safe'] and not override:
             raise ExploreError(

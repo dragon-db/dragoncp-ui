@@ -239,9 +239,13 @@ removed, its newest history line with the time, and its size.
 - **Filters**, each with its count: **Here** (not removed; the list opens on
   it), **DragonCP changed** (here, and with any history line after the first
   fill's *Found here*: what a sync, Explore, Edit tracks, a rename or a
-  restore did), Edited and Removed (each only when it holds a file), All. On
-  a test instance DragonCP changed stays at 0, because a rehearsal changes no
-  file.
+  restore did), Edited, Removed and **Named TBA** (each only when it holds a
+  file), All. On a test instance DragonCP changed stays at 0, because a
+  rehearsal changes no file. **Named TBA** is every episode whose name still
+  has TBA where its title goes (`media_file.placeholder`); Explore's TBA tags
+  count the same list, see
+  [Renames](../renames/README.md#where-the-count-comes-from). A file renamed
+  outside DragonCP stays in it until Check files records the move.
 - **Search** matches part of the path inside the library (folder or file
   name). **Library** narrows to one library. Opened from a title, a line
   says whose files these are, and **Every title** goes back to all of them.

@@ -99,6 +99,8 @@ tags:
     description: Which of MKVToolNix, ffprobe and MediaInfo each machine has, and one file's basic information. Read only
   - name: Media Index
     description: Every show and film folder on the media server, with its TMDB id
+  - name: Storage
+    description: Disk readings, storage alerts and the remote disk API (2.4.0)
 
 security:
   - bearerAuth: []
@@ -263,6 +265,127 @@ components:
         maximum: 200
 
   schemas:
+    RemoteSpaceItem:
+      type: object
+      description: One season, or one film, on the remote server
+      properties:
+        key:
+          type: string
+          description: sonarr:<tvdb id>:<season> or radarr:<tmdb id>
+        source:
+          type: string
+          enum: [sonarr, radarr]
+        library:
+          type: string
+          enum: [movies, tvshows, anime]
+        title:
+          type: string
+        what:
+          type: string
+          description: Season 2, Specials or Film
+        season_number:
+          type: integer
+          nullable: true
+        files:
+          type: integer
+        bytes:
+          type: integer
+        seeding_bytes:
+          type: integer
+          nullable: true
+          description: Held by a download; null until the remote server has been read
+        frees_bytes:
+          type: integer
+        state:
+          type: string
+          enum: [clear, airing, notlocal, titles, busy]
+          description: >-
+            `titles` only in a review or a run: Sonarr has real titles for
+            episodes still named TBA.
+        why:
+          type: string
+        tba:
+          type: integer
+          description: Episodes of it on the media server still named TBA (the list)
+        titles:
+          type: object
+          nullable: true
+          description: >-
+            In a review or a run, when a name on either server says TBA: what
+            Sonarr can rename now. Null otherwise.
+          properties:
+            named:
+              type: integer
+            ready:
+              type: integer
+            waiting:
+              type: integer
+            hold:
+              type: boolean
+            text:
+              type: string
+            renames:
+              type: array
+              items:
+                type: object
+                properties:
+                  old_name:
+                    type: string
+                  new_name:
+                    type: string
+        poster:
+          type: string
+        service_url:
+          type: string
+        monitored:
+          type: boolean
+    RemoteCleanupJob:
+      type: object
+      properties:
+        job_id:
+          type: string
+        status:
+          type: string
+          enum: [running, done, interrupted]
+        rehearsal:
+          type: boolean
+        actor_name:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+        finished_at:
+          type: string
+          nullable: true
+        freed_bytes:
+          type: integer
+        remote_percent:
+          type: number
+          nullable: true
+        message:
+          type: string
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              label:
+                type: string
+              status:
+                type: string
+                enum: [waiting, running, deleted, rehearsed, skipped, failed]
+              step:
+                type: integer
+                nullable: true
+              message:
+                type: string
+              freed_bytes:
+                type: integer
+              freed_known:
+                type: boolean
+                description: False when it was deleted with the remote server unread, so its size is unknown
     MediaTool:
       type: object
       properties:
@@ -3736,47 +3859,400 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /disk-usage/local:
+  # ==================== STORAGE ====================
+
+  /storage:
     get:
-      tags: [Debug]
-      summary: Return disk usage for the configured local paths
+      tags: [Storage]
+      summary: Every disk's last stored reading, the remote traffic and the alert lines
+      description: >-
+        Reads the database only; it never asks a disk or the remote server. The
+        scheduler's storage check reads the disks every 15 minutes. Sizes are
+        in bytes. Replaces /disk-usage/local and /disk-usage/remote (removed
+        in 2.4.0).
       responses:
         '200':
-          description: Per-path usage
+          description: The storage overview
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  status:
+                  success:
+                    type: boolean
+                  checked_at:
                     type: string
-                  disk_info:
+                    nullable: true
+                  next_check_at:
+                    type: string
+                    nullable: true
+                  checking:
+                    type: boolean
+                  alerts_enabled:
+                    type: boolean
+                  warning_percent:
+                    type: integer
+                  critical_percent:
+                    type: integer
+                  traffic_warning_percent:
+                    type: integer
+                    description: The saved traffic line; also on `traffic`, which is null until the disk API answers
+                  reminder_times:
+                    type: array
+                    items:
+                      type: string
+                      example: '09:00'
+                  time_zone:
+                    type: string
+                  disks:
                     type: array
                     items:
                       type: object
-                      additionalProperties: true
+                      properties:
+                        key:
+                          type: string
+                          example: remote
+                        label:
+                          type: string
+                        kind:
+                          type: string
+                          enum: [local, remote]
+                        state:
+                          type: string
+                          enum: [live, stale, unreadable, pending]
+                        band:
+                          type: string
+                          enum: [ok, warning, critical]
+                        muted:
+                          type: boolean
+                        percent:
+                          type: number
+                          nullable: true
+                        used_bytes:
+                          type: integer
+                          nullable: true
+                        free_bytes:
+                          type: integer
+                          nullable: true
+                        total_bytes:
+                          type: integer
+                          nullable: true
+                        source:
+                          type: string
+                          enum: [local, disk_api, ssh]
+                          nullable: true
+                        read_at:
+                          type: string
+                          nullable: true
+                        age_seconds:
+                          type: integer
+                          nullable: true
+                        change_24h_bytes:
+                          type: integer
+                          nullable: true
+                        full_in_days:
+                          type: number
+                          nullable: true
+                        error:
+                          type: string
+                        history:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              at:
+                                type: string
+                              percent:
+                                type: number
+                  traffic:
+                    type: object
+                    nullable: true
+                    additionalProperties: true
+                  disk_api:
+                    type: object
+                    properties:
+                      configured:
+                        type: boolean
+                      down_since:
+                        type: string
+                        nullable: true
+                      answered_at:
+                        type: string
+                        nullable: true
+                      error:
+                        type: string
+                      can_restart:
+                        type: boolean
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /disk-usage/remote:
-    get:
-      tags: [Debug]
-      summary: Call the configured remote disk API and normalise its storage figures
+  /storage/check:
+    post:
+      tags: [Storage]
+      summary: Read every disk now
+      description: Returns at once; the result arrives in GET /storage a few seconds later.
       responses:
         '200':
-          description: Remote storage figures
+          description: The check started
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  status:
+                  success:
+                    type: boolean
+                  message:
                     type: string
-                  storage_info:
-                    type: object
-                    additionalProperties: true
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: A check ran less than a minute ago, or one is running
+
+  /storage/disk-api/restart:
+    post:
+      tags: [Storage]
+      summary: Restart the remote server's disk API over SSH
+      description: >-
+        Runs DISK_API_RESTART_COMMAND on the remote server over the shared SSH
+        session, then reads the disks again 20 seconds later. Recorded in
+        Activity.
+      responses:
+        '200':
+          description: Restarted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: No disk API configured, no SSH session, or the command failed
+
+  /remote-space:
+    get:
+      tags: [Storage]
+      summary: Seasons and films on the remote server, with what DragonCP suggests
+      description: >-
+        Asks Sonarr and Radarr only; nothing goes over SSH. Kept for two
+        minutes. See docs/features/storage/remote-space.md.
+      parameters:
+        - name: refresh
+          in: query
+          description: Set to 1 to ask Sonarr and Radarr again now
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The list, counts and any reason deletes are off
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RemoteSpaceItem'
+                  counts:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  stops:
+                    type: array
+                    items:
+                      type: object
+                  seeding_read_at:
+                    type: string
+                    nullable: true
+                  seeding_age_seconds:
+                    type: integer
+                    nullable: true
+                  rehearsal:
+                    type: boolean
+                    description: True in test mode, where a run changes nothing
+                  max_items:
+                    type: integer
+                  running_job:
+                    type: string
+                    nullable: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /remote-space/seeding:
+    post:
+      tags: [Storage]
+      summary: Read once, over SSH, what downloads still hold on the remote server
+      responses:
+        '200':
+          description: Read
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Remote folders not set, or the remote server could not be read
+        '429':
+          description: Read less than a minute ago
+
+  /remote-space/review:
+    post:
+      tags: [Storage]
+      summary: Check the picked seasons and films again, file by file
+      description: Deletes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 60
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: >-
+            What a run would do to each item, and the totals. Each item
+            carries `seen`, a short text standing for the warnings and files
+            this review showed; the delete call sends it back.
+        '400':
+          description: Not a JSON object, nothing picked, too many, or a malformed key
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /remote-space/rename:
+    post:
+      tags: [Storage]
+      summary: Rename one season's TBA episodes to the titles Sonarr has
+      description: >-
+        The rename Browse media runs, for the names the review showed: the
+        files on the media server and Sonarr's own copies. Deletes nothing. In
+        test mode it is a rehearsal.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item]
+              properties:
+                item:
+                  type: string
+                  description: sonarr:<tvdb id>:<season>
+      responses:
+        '200':
+          description: How many were renamed, and whether it was a rehearsal
+        '400':
+          description: A film, a malformed key, or a body that is not a JSON object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A run is in progress, the season is busy, or nothing has a title waiting
+
+  /remote-space/delete:
+    post:
+      tags: [Storage]
+      summary: Start a delete run on the remote server
+      description: >-
+        Runs in the background through Sonarr and Radarr: unmonitor, delete,
+        confirm. Needs the signed-in admin's password again. In test mode the
+        run is a rehearsal and changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, password]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: string
+                seen:
+                  type: object
+                  description: >-
+                    Item key to the `seen` text its review returned. An item
+                    without one, or whose files or warnings differ from it
+                    now, is refused with REVIEW_CHANGED.
+                  additionalProperties:
+                    type: string
+                typed:
+                  type: object
+                  description: Item key to typed title, for each item not clear to delete
+                  additionalProperties:
+                    type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: The run that started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  job:
+                    $ref: '#/components/schemas/RemoteCleanupJob'
+        '400':
+          description: PASSWORD_NEEDED, TITLE_NEEDED, or a body that is not a JSON object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: INVALID_CREDENTIALS. The password was wrong; nothing was deleted
+        '409':
+          description: >-
+            REVIEW_CHANGED when an item is not as it was reviewed (review it
+            again), a run is already going, or nothing given can be deleted now
+        '429':
+          description: TOO_MANY_ATTEMPTS
+
+  /remote-space/jobs/latest:
+    get:
+      tags: [Storage]
+      summary: The newest delete run
+      responses:
+        '200':
+          description: The run, or null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /remote-space/jobs/{job_id}:
+    get:
+      tags: [Storage]
+      summary: One delete run and its items
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The run
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  job:
+                    $ref: '#/components/schemas/RemoteCleanupJob'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No such run
 
   # ==================== SERVER LOGS ====================
 
@@ -4378,7 +4854,7 @@ paths:
   /explore/titles/{media_type}:
     get:
       tags: [Explore]
-      summary: The last title check of every series in one library; asks nothing
+      summary: The last title check of every series in one library, and how many episodes of each are still named TBA by the file records; asks nothing
       parameters:
         - name: media_type
           in: path
@@ -4386,7 +4862,7 @@ paths:
           schema: { type: string, enum: [tvshows, anime] }
       responses:
         '200':
-          description: "titles keyed by series folder: state, ready, waiting, skipped, seasons, checked_at"
+          description: "titles keyed by series folder: state, ready, waiting, skipped, seasons, checked_at. named keyed by series folder: count and seasons (season folder to count), read from media_file.placeholder; null while the library is not indexed"
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -4558,7 +5034,6 @@ paths:
                 codes:
                   type: array
                   items: { type: string }
-                include_removals: { type: boolean, default: true }
       responses:
         '200':
           description: The plan, its verdict, safety checks and plan_id
@@ -4623,7 +5098,7 @@ paths:
                   description: Must equal the season label, or the series name when there is none
       responses:
         '200':
-          description: "Started or queued; transfer_id is null for a removals-only plan"
+          description: "Started or queued; transfer_id is null unless exactly one transfer started"
         '400':
           description: plan_id missing
         '401':
@@ -6515,7 +6990,7 @@ paths:
       parameters:
         - { name: q, in: query, required: false, schema: { type: string }, description: 'Part of the path inside the library' }
         - { name: library, in: query, required: false, schema: { type: string, enum: [movies, tvshows, anime] } }
-        - { name: state, in: query, required: false, schema: { type: string, enum: [here, changed, edited, removed] } }
+        - { name: state, in: query, required: false, schema: { type: string, enum: [here, changed, edited, removed, tba] } }
         - { name: title, in: query, required: false, schema: { type: integer }, description: 'Only this media_title id' }
         - { name: limit, in: query, required: false, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
         - { name: offset, in: query, required: false, schema: { type: integer, default: 0, minimum: 0 } }
@@ -6532,7 +7007,7 @@ paths:
                   total: { type: integer }
                   limit: { type: integer }
                   offset: { type: integer }
-                  counts: { type: object, description: 'all, here, changed, edited, removed; follow q, library and title, not state' }
+                  counts: { type: object, description: 'all, here, changed, edited, removed, tba; follow q, library and title, not state' }
         '401':
           $ref: '#/components/responses/Unauthorized'
   /media-files/{file_id}:

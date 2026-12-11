@@ -102,7 +102,7 @@ export function RoutingPanel({ connector }: { connector: Connector }) {
   }, [catalogue.data, draft, connector.id]);
 
   /** "Webhook's pings (Admins)" for the webhook this row sends to. */
-  const inheritLabel = (targetId: string) => {
+  const inheritLabel = (targetId: string, locked = false) => {
     const target =
       targetId === USE_DEFAULT
         ? defaultTarget
@@ -110,6 +110,10 @@ export function RoutingPanel({ connector }: { connector: Connector }) {
     const names = mentions
       .filter((mention) => target?.mention_ids.includes(mention.mention_id))
       .map((mention) => mention.label);
+    // A compulsory ping with nobody on the webhook goes to everyone saved.
+    if (!names.length && locked && mentions.length) {
+      return `Everyone saved (${mentions.map((mention) => mention.label).join(", ")})`;
+    }
     return `Webhook’s pings (${names.length ? names.join(", ") : "nobody"})`;
   };
 
@@ -125,7 +129,10 @@ export function RoutingPanel({ connector }: { connector: Connector }) {
             enabled: current.enabled,
             // The notification's own default is stored as "default", so a
             // later version that changes it is followed.
-            ping_when: current.pingWhen === event.default_ping ? null : current.pingWhen,
+            ping_when:
+              event.ping_locked || current.pingWhen === event.default_ping
+                ? null
+                : current.pingWhen,
             mention_ids: current.mentionIds,
           };
         })
@@ -168,10 +175,13 @@ export function RoutingPanel({ connector }: { connector: Connector }) {
         const current = draft[event.key] ?? savedDraft(event, connector.id);
         const set = (patch: Partial<RouteDraft>) =>
           setDraft((previous) => ({ ...previous, [event.key]: { ...current, ...patch } }));
-        const pingItems = (Object.keys(PING_LABELS) as PingWhen[]).map((value) => ({
-          value,
-          label: `${PING_LABELS[value]}${value === event.default_ping ? " (default)" : ""}`,
-        }));
+        // A compulsory ping has one answer, shown but not offered as a choice.
+        const pingItems = event.ping_locked
+          ? [{ value: "always" as PingWhen, label: "Always pings (cannot be turned off)" }]
+          : (Object.keys(PING_LABELS) as PingWhen[]).map((value) => ({
+              value,
+              label: `${PING_LABELS[value]}${value === event.default_ping ? " (default)" : ""}`,
+            }));
         const items = [
           { label: `Use default (${defaultTarget.label})`, value: USE_DEFAULT },
           ...targets.map((target) => ({ label: target.label, value: target.target_id })),
@@ -239,12 +249,12 @@ export function RoutingPanel({ connector }: { connector: Connector }) {
               <div className="flex flex-col gap-2 sm:basis-full sm:flex-row sm:items-center">
                 <Select
                   items={pingItems}
-                  value={current.pingWhen}
+                  value={event.ping_locked ? "always" : current.pingWhen}
                   onValueChange={(value) => set({ pingWhen: value as PingWhen })}
                 >
                   <SelectTrigger
                     className="w-full sm:w-[22rem]"
-                    disabled={!current.enabled}
+                    disabled={!current.enabled || Boolean(event.ping_locked)}
                     aria-label={`When ${event.label} pings`}
                   >
                     <SelectValue />
@@ -263,8 +273,10 @@ export function RoutingPanel({ connector }: { connector: Connector }) {
                   mentions={mentions}
                   value={current.mentionIds}
                   onChange={(next) => set({ mentionIds: next })}
-                  inheritLabel={inheritLabel(current.targetId)}
-                  disabled={!current.enabled || current.pingWhen === "never"}
+                  inheritLabel={inheritLabel(current.targetId, Boolean(event.ping_locked))}
+                  disabled={
+                    !current.enabled || (!event.ping_locked && current.pingWhen === "never")
+                  }
                   className="w-full sm:w-64"
                   ariaLabel={`Who ${event.label} pings`}
                 />

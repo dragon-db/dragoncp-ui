@@ -103,9 +103,14 @@ def api_titles_refresh(media_type, folder):
 @require_auth
 @handled
 def api_titles(media_type):
-    """The last title check of every series in one library. Asks nothing."""
+    """
+    The last title check of every series in one library, and how many
+    episodes of each are still named TBA by the file records (`named`, null
+    while the records cannot answer for this library). Asks nothing.
+    """
     return jsonify({'status': 'success', 'media_type': media_type,
-                    'titles': renames_service.library_status(media_type)})
+                    'titles': renames_service.library_status(media_type),
+                    'named': renames_service.named(media_type)})
 
 
 @renames_bp.route('/explore/titles/<media_type>/<path:folder>')

@@ -13,7 +13,6 @@ import {
   IconDots,
   IconDownload,
   IconExchange,
-  IconEye,
   IconFolderExclamation,
   IconHistory,
   IconInfoCircle,
@@ -83,7 +82,7 @@ import {
   useTitleStatus,
   useTmdbLink,
 } from "@/hooks/useRenames";
-import { titleCounts, type TitleStatus } from "@/lib/rename-types";
+import { namedFor, titleCounts, type NamedTba, type TitleStatus } from "@/lib/rename-types";
 import { RestoreDialog } from "@/components/backups/restore-dialog";
 import { usePlanRestore, useRestoreCapture } from "@/hooks/useBackups";
 import type { RestorePlan } from "@/lib/backup-types";
@@ -136,13 +135,23 @@ function matchesFilter(
     placeholders?: number;
   },
   filter: StatusFilter,
-  titles?: { status?: Record<string, TitleStatus>; walkedAt?: string | null }
+  titles?: {
+    status?: Record<string, TitleStatus>;
+    named?: Record<string, NamedTba> | null;
+    walkedAt?: string | null;
+  }
 ) {
   if (filter === "all") return true;
   if (filter === "UPGRADE") return entry.counts.upgraded > 0;
   if (filter === "NESTED") return entry.misplaced_count > 0;
   if (filter === "TITLES") {
-    const tba = titleCounts(entry.placeholders, titles?.status?.[entry.name], titles?.walkedAt);
+    const tba = titleCounts(
+      entry.placeholders,
+      titles?.status?.[entry.name],
+      titles?.walkedAt,
+      undefined,
+      namedFor(titles?.named, entry.name)
+    );
     return tba.count > 0 || tba.ready > 0;
   }
   return entry.status === filter;
@@ -365,7 +374,8 @@ export function ExplorePage({
   );
   const repair = useExploreRepair(mediaType);
   const titleStatus = useTitleStatus(mediaType);
-  const titles = titleStatus.data;
+  const titles = titleStatus.data?.status;
+  const named = titleStatus.data?.named;
   const walkedAt = tree.data?.checked_at ?? null;
   const renamePlan = useRenamePlan(
     mediaType,
@@ -389,21 +399,23 @@ export function ExplorePage({
     let list = series;
     if (needle) list = list.filter((s) => s.name.toLowerCase().includes(needle));
     if (statusFilter !== "all")
-      list = list.filter((s) => matchesFilter(s, statusFilter, { status: titles, walkedAt }));
+      list = list.filter((s) =>
+        matchesFilter(s, statusFilter, { status: titles, named, walkedAt })
+      );
     return [...list].sort((a, b) =>
       sort === "name" ? a.name.localeCompare(b.name) : b.remote_mtime - a.remote_mtime
     );
-  }, [series, query, statusFilter, sort, titles, walkedAt]);
+  }, [series, query, statusFilter, sort, titles, named, walkedAt]);
 
   const counts = useMemo(() => {
     const base: Record<string, number> = { all: series.length };
     for (const filter of STATUS_FILTERS.slice(1)) {
       base[filter.id] = series.filter((s) =>
-        matchesFilter(s, filter.id, { status: titles, walkedAt })
+        matchesFilter(s, filter.id, { status: titles, named, walkedAt })
       ).length;
     }
     return base;
-  }, [series, titles, walkedAt]);
+  }, [series, titles, named, walkedAt]);
 
   /** Every ready episode in the library, for Rename all ready. */
   const readyTotals = useMemo(() => {
@@ -426,9 +438,10 @@ export function ExplorePage({
   const episodes = useMemo(() => activeSeason?.episodes ?? [], [activeSeason]);
   const seasons = useMemo(() => activeSeries?.seasons ?? [], [activeSeries]);
 
-  // TBA episodes in what is open: counted from the last walk and the last
-  // title check, whichever is newer (see `titleCounts`).
+  // TBA episodes in what is open: counted from the file records, with how
+  // many are ready from the last title check (see `titleCounts`).
   const activeTitles = activeSeries ? titles?.[activeSeries.name] : undefined;
+  const activeNamed = activeSeries ? namedFor(named, activeSeries.name) : undefined;
   const activeSeasonRow = seasons.find((s) => s.name === selectedSeason);
   const activeSeasonKey = activeSeasonRow?.local_folder ?? selectedSeason ?? undefined;
   const activeTba = activeSeries
@@ -436,7 +449,8 @@ export function ExplorePage({
         selectedSeason ? activeSeasonRow?.placeholders : activeSeries.placeholders,
         activeTitles,
         walkedAt,
-        selectedSeason ? activeSeasonKey : undefined
+        selectedSeason ? activeSeasonKey : undefined,
+        activeNamed
       )
     : { count: 0, ready: 0 };
   const seasonTitles = useSeasonTitles(
@@ -452,11 +466,12 @@ export function ExplorePage({
         season.placeholders,
         activeTitles,
         walkedAt,
-        season.local_folder ?? season.name
+        season.local_folder ?? season.name,
+        activeNamed
       );
     }
     return out;
-  }, [seasons, activeTitles, walkedAt]);
+  }, [seasons, activeTitles, activeNamed, walkedAt]);
   const rowCount = selectedSeason ? episodes.length : seasons.length;
   const nodeKey = `${selectedSeries ?? ""}|${selectedSeason ?? ""}`;
   const cursor = cursorAt.node === nodeKey ? cursorAt.index : 0;
@@ -1132,6 +1147,7 @@ export function ExplorePage({
             treeError ?? (query ? `No series match “${query}”.` : "This library is empty.")
           }
           titles={titles}
+          named={named}
           walkedAt={walkedAt}
         />
 
@@ -1953,14 +1969,8 @@ function Inspector({
                   primary
                   Icon={IconPlayerPlay}
                   title={`Sync ${seasonsPicked} season${seasonsPicked === 1 ? "" : "s"}`}
-                  detail="One plan and one transfer, however many are picked."
+                  detail="Downloads what is missing, replaces what changed. Removes nothing."
                   onClick={() => onPlan(seasonsRequest())}
-                />
-                <Action
-                  Icon={IconEye}
-                  title="Download & replace only"
-                  detail="Leaves local files the remote no longer has."
-                  onClick={() => onPlan({ ...seasonsRequest(), include_removals: false })}
                 />
                 <Action
                   Icon={IconTestPipe}
@@ -1981,14 +1991,8 @@ function Inspector({
                   primary
                   Icon={IconPlayerPlay}
                   title={isMovies ? "Sync this movie" : "Sync this season"}
-                  detail="Download what is missing, replace what changed."
+                  detail="Downloads what is missing, replaces what changed. Removes nothing."
                   onClick={() => onPlan(seasonRequest())}
-                />
-                <Action
-                  Icon={IconEye}
-                  title="Download & replace only"
-                  detail="Leaves local files the remote no longer has."
-                  onClick={() => onPlan({ ...seasonRequest(), include_removals: false })}
                 />
                 <Action
                   Icon={IconTestPipe}
@@ -2009,14 +2013,8 @@ function Inspector({
                   primary
                   Icon={IconPlayerPlay}
                   title="Sync the whole series"
-                  detail="One plan, grouped by season, reviewed before it runs."
+                  detail="Downloads what is missing, replaces what changed. Removes nothing."
                   onClick={() => onPlan(seriesRequest())}
-                />
-                <Action
-                  Icon={IconEye}
-                  title="Download & replace only"
-                  detail="Leaves local files the remote no longer has."
-                  onClick={() => onPlan({ ...seriesRequest(), include_removals: false })}
                 />
                 <Action
                   Icon={IconTestPipe}
@@ -2301,7 +2299,12 @@ function NestedBanner({
 /**
  * Above the file list when episodes here are still named TBA: how many can get
  * their real titles now, how many are still waiting, and the button for each.
- * Built from the last title check, so it asks Sonarr nothing to appear.
+ * Built from the file records and the last title check, so it reads no folder
+ * and asks Sonarr nothing to appear.
+ *
+ * The records only know what DragonCP did. When they still list an episode as
+ * TBA and a check has found none on disk, the banner says so and points at
+ * Check files, which is what records a file renamed outside DragonCP.
  */
 function TitlesBanner({
   tba,
@@ -2335,11 +2338,14 @@ function TitlesBanner({
       ? status.waiting + status.skipped
       : 0;
   const checked = Boolean(status && status.state !== "clear");
+  const foundNone = Boolean(status?.state === "clear" && status.checked_at && tba.count > 0);
   const notInSonarr = status?.state === "not_in_sonarr";
   const plural = (n: number) => (n === 1 ? "episode" : "episodes");
 
   let text: string;
-  if (!checked) {
+  if (foundNone) {
+    text = `The file records list ${tba.count} ${plural(tba.count)} in this ${scope} as still named TBA, but the last check found none on disk. Check again.`;
+  } else if (!checked) {
     text = `${tba.count} ${plural(tba.count)} in this ${scope} ${tba.count === 1 ? "is" : "are"} still named TBA. Check whether ${tba.count === 1 ? "its title exists" : "their titles exist"} yet.`;
   } else if (tba.ready > 0) {
     text = `${tba.ready} ${plural(tba.ready)} can get ${tba.ready === 1 ? "its" : "their"} real title${tba.ready === 1 ? "" : "s"}`;
@@ -2359,6 +2365,16 @@ function TitlesBanner({
       <IconTag className="size-4 flex-none text-violet-300" />
       <span className="min-w-0 flex-1">
         {text}
+        {foundNone && (
+          <>
+            {" "}
+            If it still finds none, a file was renamed outside DragonCP:{" "}
+            <Link to="/media-index" className="underline underline-offset-2 hover:text-violet-50">
+              Check files on Media index
+            </Link>{" "}
+            records it.
+          </>
+        )}
         {checked && status?.checked_at && (
           <span className="ml-2 font-mono text-[10.5px] text-violet-200/60">
             checked {formatWhen(status.checked_at)}
@@ -2512,8 +2528,8 @@ function NotOnRemoteNote({ counts }: { counts: ExploreCounts }) {
           <>
             The remote holds no episodes here, so there is nothing to measure your copy against. The{" "}
             {counts.local_only} file{counts.local_only === 1 ? "" : "s"} below are yours alone —
-            either the remote never had them, or it has since dropped them. Re-checking will report
-            the same thing.
+            either the remote never had them, or it has since dropped them. That is normal once the
+            remote is cleaned up: they stay here, and no sync touches them.
           </>
         ) : (
           <>Neither side holds any episodes here. The folder exists but is empty of media.</>

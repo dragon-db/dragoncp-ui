@@ -691,6 +691,26 @@ class MediaFilesService:
             return None
         return {'file': row, 'events': self.store.events(row['id'])}
 
+    # -- still named TBA --------------------------------------------------------------
+
+    def named_tba(self, media_type: str) -> Optional[Dict[str, Dict[str, Any]]]:
+        """
+        Episodes still named TBA per series folder of one library, read from
+        the table: `{series folder: {'count': n, 'seasons': {season folder: n}}}`.
+
+        None until Index files has filled that library, so a caller can tell
+        "none are named TBA" from "not known yet" and read the disk instead.
+        A file renamed outside DragonCP keeps its old answer until Check
+        files records the move.
+        """
+        try:
+            if media_type not in self._last_run().get('filled', {}):
+                return None
+            return self.store.placeholder_counts(media_type)
+        except Exception:  # noqa: BLE001 - the caller reads the disk instead
+            log.exception('Could not read which files are still named TBA')
+            return None
+
     # -- the index job ----------------------------------------------------------------
 
     def overview(self) -> Dict[str, Any]:

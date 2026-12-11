@@ -11,6 +11,74 @@ Newest first.
 
 ---
 
+## 2.4.0
+
+Storage monitor: know how full every disk is, and hear about it on Discord
+before the remote server stops. And a way to free space on the remote server.
+
+- **New page: Library → Remote space.** Every season and film on the remote
+  server, largest first, with its poster, a link to it in Sonarr or Radarr,
+  and what DragonCP suggests: clear to delete, still airing, not on the media
+  server, or busy.
+- **Delete from the remote server**, a whole season or a film at a time. Tick
+  what should go, review it, enter your password. DragonCP unmonitors the
+  season (the series stays monitored) or the film, then has Sonarr or Radarr
+  delete the files, then confirms they are gone.
+- **Nothing is ever deleted automatically**, and the media server's copy is
+  never touched.
+- **Titles before a delete.** A season with episodes still named TBA is
+  checked against Sonarr in the review. When Sonarr has the real titles, the
+  review lists each new name and offers **Rename first**, which renames the
+  copy here and Sonarr's own. When Sonarr has none yet, the delete goes ahead.
+  The list marks such seasons ("3 still named TBA").
+- **Still named TBA is kept in the file records.** Each file's record says
+  whether its name still has TBA, and every rename, Undo and sync updates it
+  with the name. Browse media's TBA tags and the title check read it instead
+  of reading file names, and Media index lists the files under **Named TBA**.
+  A file renamed outside DragonCP is counted until **Check files** records it.
+- "Still airing" and "Not on the media server" are warnings: typing the title
+  overrides them. Something syncing, downloading or importing cannot be
+  deleted, and neither can anything while the service's recycle bin is on.
+- **A delete is for what was reviewed.** If a season gains a file or a
+  warning between the review and the delete, the delete is refused and the
+  review runs again; the same is checked right before each item's turn. A
+  delete that neither Sonarr/Radarr nor the remote server can confirm is
+  reported as failed, never as deleted. A delete made while the remote
+  server cannot be read says its size is unknown instead of "freed 0".
+- The page shows how much each delete frees now and how much stays until its
+  torrent is removed.
+- Each delete is in Activity, in the file's history on Media index, and on
+  Discord as **REMOTE CLEANUP**.
+- On a test instance a run is a rehearsal: every check, no changes.
+- **Browse media never removes what the remote server dropped.** A sync used
+  to list episodes that are here and no longer on the remote as removal
+  candidates. It now downloads what is missing, replaces what changed, and
+  leaves everything else. Those episodes are tagged **Kept here**, the review
+  says how many, and the *Download & replace only* button is gone because
+  every sync is that now.
+
+- **The remote disk figure no longer disappears.** It is read through the
+  remote server's disk API, and over SSH when that API is down. The
+  dashboard keeps showing the last known figure, in amber, if both fail.
+- **Discord alerts** when any disk reaches 90% (warning) and 95% (critical),
+  sent the moment it crosses the line.
+- **Reminders twice a day**, 09:00 and 18:00, while a disk stays at or above
+  90%. The times can be changed.
+- **These messages always ping.** Who is pinged and which channel they go to
+  is on the Discord page, under Routing.
+- **Remote traffic** is on the dashboard, with a warning at 90% of the month.
+- **Dashboard → Storage** now shows, per disk: how it was read and when, the
+  last 7 days as a line, and "full in about N days" when it is filling. Any
+  cell opens a pop-up with the details, **Read the disks now**, **Restart
+  disk API** and the alert settings.
+- The bar turns amber at 90% and red at 95% (it was 78% and 92%), the same
+  lines the alerts use.
+- **Sizes are in GiB**, the unit the remote server itself reports. The old
+  remote figure was about 7% too high.
+- A disk that cannot be read for 30 minutes is announced too.
+- Disks are read every 15 minutes in the background. Opening the dashboard no
+  longer calls the remote server.
+
 ## 2.3.6
 
 Media tools: see what is inside a video file, tidy its tracks, and keep a

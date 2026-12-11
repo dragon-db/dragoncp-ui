@@ -789,7 +789,13 @@ export function EpisodeRows({
               <Td>
                 <EpisodeLabel
                   label={episode.label}
-                  title={episode.label === "NESTED" ? nestedWhere(episode.local_path) : undefined}
+                  title={
+                    episode.label === "NESTED"
+                      ? nestedWhere(episode.local_path)
+                      : episode.label === "LOCAL_ONLY"
+                        ? "On the media server only. The remote server does not hold it, and no sync removes it."
+                        : undefined
+                  }
                 />
               </Td>
               <Td className={DETAILS_COL}>

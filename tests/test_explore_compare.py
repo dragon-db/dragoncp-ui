@@ -101,8 +101,8 @@ class LabelTests(unittest.TestCase):
         self.assertTrue(season.episodes[0].renamed)
         self.assertEqual(season.status, SYNCED)
 
-    def test_remote_shrank_so_local_extras_are_removal_candidates(self):
-        # Your scenario B: remote has 2, local has 10.
+    def test_remote_shrank_so_local_extras_are_counted_as_kept_here(self):
+        # The remote was cleaned up: it has 2, local has 10.
         remote = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in range(1, 3)]
         local = [(ep('Show', 'Season 01', f'S01E{i:02d}'), 2 * GB, 100) for i in range(1, 11)]
         season = build('tvshows', remote, local).find('Show').seasons[0]
@@ -110,9 +110,9 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(season.counts.in_sync, 2)
         self.assertEqual(season.counts.missing, 0)
         self.assertEqual(season.counts.local_only, 8)
-        self.assertEqual(season.counts.removable_bytes, 16 * GB)
+        self.assertEqual(season.counts.local_only_bytes, 16 * GB)
         # Holding everything the remote holds is still "synced"; the extras are
-        # reported separately and warned about when a sync would remove them.
+        # reported separately, and nothing acts on them.
         self.assertEqual(season.status, SYNCED)
 
     def test_nothing_local_reads_as_out_of_sync(self):

@@ -40,6 +40,14 @@ class SonarrConnector(ArrConnector):
     #: a series. Nothing else is ever sent.
     allowed_commands = frozenset({'RenameFiles', 'RefreshSeries'})
 
+    #: Remote cleanup (2.4.0): unmonitor one season, then delete its files.
+    #: Sent only from a delete an admin reviewed and confirmed.
+    allowed_writes = (
+        ('PUT', r'/api/v3/series/\d+'),
+        ('PUT', r'/api/v3/episode/monitor'),
+        ('DELETE', r'/api/v3/episodefile/bulk'),
+    )
+
     # The TMDB key lives here rather than on a connector of its own (operator,
     # 2026-10-23): renaming is a Sonarr feature, and TMDB only fills the titles
     # Sonarr does not have.
@@ -197,6 +205,54 @@ class SonarrConnector(ArrConnector):
                 if self._row_id(r) in (None, series_id)]
 
         return self._assess(rows, label)
+
+    def _web_path(self, base: str, row: Dict[str, Any]) -> str:
+        slug = str(row.get('titleSlug') or '').strip()
+        return f"{base}/series/{slug}" if slug else ''
+
+    def unmonitor_season(self, series_id: Any, season_number: int) -> Tuple[bool, str]:
+        """Stop Sonarr looking for one season. The series itself stays monitored.
+
+        The season's switch is on the series row, so the row is read fresh,
+        that one season turned off, and the row sent back unchanged otherwise.
+        Sonarr turns the season's episodes off with it; any it left on are
+        turned off by name, so nothing of the season is searched for again.
+        """
+        ok, row = self.item(series_id)
+        if not ok or not row:
+            return False, 'Sonarr did not answer'
+        seasons = [s for s in row.get('seasons') or [] if isinstance(s, dict)]
+        target = [s for s in seasons if s.get('seasonNumber') == season_number]
+        if not target:
+            return False, f'Sonarr lists no season {season_number} for this series'
+        if any(s.get('monitored') for s in target):
+            for season in target:
+                season['monitored'] = False
+            done, _, words = self.write('PUT', f"/api/v3/series/{row['id']}", row)
+            if not done:
+                return False, words
+        ok, episodes = self._get('/api/v3/episode',
+                                 {'seriesId': series_id, 'seasonNumber': season_number},
+                                 timeout=20.0)
+        if not ok or not isinstance(episodes, list):
+            return False, 'Sonarr did not confirm the season is unmonitored'
+        still_on = [e['id'] for e in episodes
+                    if isinstance(e, dict) and e.get('monitored') and e.get('id') is not None]
+        if still_on:
+            done, _, words = self.write('PUT', '/api/v3/episode/monitor',
+                                        {'episodeIds': still_on, 'monitored': False})
+            if not done:
+                return False, words
+        return True, 'Unmonitored'
+
+    def delete_episode_files(self, file_ids: List[Any]) -> Tuple[bool, str]:
+        """Delete episode files through Sonarr, so its own records stay right."""
+        ids = [i for i in file_ids if i is not None]
+        if not ids:
+            return True, 'Nothing to delete'
+        done, _, words = self.write('DELETE', '/api/v3/episodefile/bulk',
+                                    {'episodeFileIds': ids}, timeout=180.0)
+        return done, words
 
     def season_files(self, series_id: Any, season_number: int):
         """How much of one season the service already holds a file for."""

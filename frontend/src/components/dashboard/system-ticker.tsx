@@ -21,13 +21,17 @@ function Cell({
 }
 
 export function SystemTicker() {
-  const { disks } = useDisks();
+  const { disks, warning, critical } = useDisks();
   const activeQuery = useActiveTransfers();
   const webhooksQuery = useWebhookNotifications({ limit: 10 });
 
-  const peak = disks.reduce((m, d) => Math.max(m, d.pct), 0);
-  const nearFull = disks.filter((d) => d.pct >= 78).length;
-  const peakSev = diskSeverity(peak);
+  const read = disks.filter((d) => d.percent != null);
+  const peak = read.reduce((m, d) => Math.max(m, d.percent ?? 0), 0);
+  // The same line the Discord alerts use; a disk that cannot be read counts too.
+  const nearFull = disks.filter(
+    (d) => (d.percent ?? 0) >= warning || d.state === "unreadable"
+  ).length;
+  const peakSev = diskSeverity(peak, warning, critical);
 
   const running = activeQuery.data?.queue_status.running_count ?? 0;
   const maxConcurrent = activeQuery.data?.queue_status.max_concurrent ?? 3;
@@ -64,14 +68,14 @@ export function SystemTicker() {
         </span>
         <span className="text-xs text-muted-foreground">
           {attention
-            ? `${nearFull} disk${nearFull > 1 ? "s" : ""} near full`
+            ? `${nearFull} disk${nearFull > 1 ? "s" : ""} need${nearFull > 1 ? "" : "s"} a look`
             : "All systems nominal"}
         </span>
       </div>
 
       <span className="hidden h-4 w-px bg-border sm:block" />
 
-      <Cell label="Peak disk" value={disks.length ? `${peak}%` : "—"} tone={sevText[peakSev]} />
+      <Cell label="Peak disk" value={read.length ? `${peak}%` : "—"} tone={sevText[peakSev]} />
       <Cell label="Queue" value={`${running}/${maxConcurrent}`} tone="text-brand-hover" />
       <Cell label="Queued" value={String(queued)} />
       <Cell label="Webhooks" value={String(hooks)} />

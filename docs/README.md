@@ -37,6 +37,8 @@ map; `INDEX.md` is the catalogue.
 | Every show and film on the media server, local-only ones too, and their TMDB ids (Library → Media index → Titles, table `media_title`) | `features/media-index/README.md` | `reference/database-schema.md` |
 | Every video file on the media server and its history: the master media table (Library → Media index → Files, tables `media_file`, `media_file_event`, `media_file_metadata`; written by the sync, Explore, Edit tracks, renames and Restore) | `features/media-index/README.md` | `reference/database-schema.md`, `reference/api.md` |
 | Searching indexers from a phone, sending a release on, or which Prowlarr indexers work | `features/prowlarr/README.md` | `features/integrations/README.md` |
+| How full a disk is, the remote disk reading, storage alerts and reminder times | `features/storage/README.md` | `features/dashboard/README.md` |
+| Deleting from the remote server: the Remote space page, its checks, the review and the run | `features/storage/remote-space.md` | `features/integrations/README.md` |
 | Adding or changing an HTTP endpoint | `reference/api.md` | `reference/openapi.yaml`, then the owning feature doc |
 | Adding or changing a database column | `reference/database-schema.md` | The owning feature doc's `Data` section |
 | Adding or changing a Socket.IO event | `reference/realtime.md` | The owning feature doc's `API` section |

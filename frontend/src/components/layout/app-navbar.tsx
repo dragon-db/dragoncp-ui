@@ -23,6 +23,7 @@ const CRUMBS: Array<[string, Crumb]> = [
   ["/media/tvshows", { section: "Library", label: "TV Shows" }],
   ["/media/anime", { section: "Library", label: "Anime" }],
   ["/media-index", { section: "Library", label: "Media index" }],
+  ["/remote-space", { section: "Library", label: "Remote space" }],
   ["/backups", { section: "System", label: "Backups" }],
   ["/activity", { section: "System", label: "Activity" }],
   ["/settings", { section: "System", label: "Settings" }],

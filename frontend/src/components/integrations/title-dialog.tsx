@@ -731,7 +731,6 @@ function Confirm({
 }) {
   const fetch = pending.plans.reduce((sum, plan) => sum + plan.counts.fetch, 0);
   const replace = pending.plans.reduce((sum, plan) => sum + plan.counts.supersede, 0);
-  const remove = pending.plans.reduce((sum, plan) => sum + plan.counts.remove, 0);
   const bytes = pending.plans.reduce((sum, plan) => sum + plan.counts.incoming_bytes, 0);
   const failed = pending.plans.flatMap((plan) => plan.checks).find((check) => !check.passed);
   const blocked = pending.plans.some((plan) => !plan.safe || plan.requires_override);
@@ -754,7 +753,7 @@ function Confirm({
   } else {
     sentence = `Replace ${plural(replace || fetch, "file")} here with ${replace + fetch === 1 ? "the one" : "the ones"} on the remote server (${formatSize(bytes)}). The files here now are kept in Backups first.`;
   }
-  const runnable = !blocked && fetch + replace > 0 && remove === 0;
+  const runnable = !blocked && fetch + replace > 0;
 
   return (
     <div className="space-y-3">

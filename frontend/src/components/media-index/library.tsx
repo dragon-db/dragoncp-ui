@@ -543,6 +543,14 @@ const FILE_STATE_LABEL: Record<FileState, string> = {
   changed: "DragonCP changed",
   edited: "Edited",
   removed: "Removed",
+  tba: "Named TBA",
+};
+
+/** What a filter chip says on hover, where its name is not enough. */
+const FILE_STATE_HINT: Partial<Record<FileState, string>> = {
+  tba:
+    "Episodes still named TBA, by these records. Browse media's TBA tags count the same list. " +
+    "A file renamed outside DragonCP stays here until Check files records the move.",
 };
 
 function FileStateTag({ state }: { state: FileListItem["state"] }) {
@@ -663,7 +671,7 @@ function FileList({
   const chips: FileState[] = [
     "here",
     "changed",
-    ...(["edited", "removed"] as const).filter(
+    ...(["edited", "removed", "tba"] as const).filter(
       (state) => (counts?.[state] ?? 0) > 0 || filters.state === state
     ),
   ];
@@ -703,6 +711,7 @@ function FileList({
               key={state}
               type="button"
               className="chip"
+              title={FILE_STATE_HINT[state]}
               aria-pressed={filters.state === state}
               onClick={() => setFilters({ state })}
             >

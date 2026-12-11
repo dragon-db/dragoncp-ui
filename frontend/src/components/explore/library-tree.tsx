@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { NestedTag, StatusBadge, TitlesTag, UpgradeTag } from "./explore-bits";
 import { formatAge, formatBytes } from "@/lib/explore-format";
 import type { ExploreSeriesSummary } from "@/lib/explore-types";
-import { titleCounts, type TitleStatus } from "@/lib/rename-types";
+import { namedFor, titleCounts, type NamedTba, type TitleStatus } from "@/lib/rename-types";
 
 /**
  * The library tree.
@@ -39,7 +39,9 @@ interface LibraryTreeProps {
   emptyMessage: string;
   /** The last title check per series, for the TBA tags. */
   titles?: Record<string, TitleStatus>;
-  /** When the library was last walked, to tell which count is newer. */
+  /** Episodes still named TBA per series, by the file records. */
+  named?: Record<string, NamedTba> | null;
+  /** When the library was last walked: the count's source without `named`. */
   walkedAt?: string | null;
 }
 
@@ -84,6 +86,7 @@ export function LibraryTree({
   onCollapseAll,
   emptyMessage,
   titles,
+  named,
   walkedAt,
 }: LibraryTreeProps) {
   return (
@@ -134,7 +137,14 @@ export function LibraryTree({
               const inBranch = selectedSeries === entry.name;
               const seriesSelected = inBranch && !selectedSeason;
               const seasons = entry.seasons ?? [];
-              const tba = titleCounts(entry.placeholders, titles?.[entry.name], walkedAt);
+              const seriesNamed = namedFor(named, entry.name);
+              const tba = titleCounts(
+                entry.placeholders,
+                titles?.[entry.name],
+                walkedAt,
+                undefined,
+                seriesNamed
+              );
 
               return (
                 <div
@@ -247,7 +257,8 @@ export function LibraryTree({
                             walkedAt,
                             // The check knows the folder here, which can be
                             // spelled differently from the remote one.
-                            season.local_folder ?? season.name
+                            season.local_folder ?? season.name,
+                            seriesNamed
                           );
                           return (
                             <div key={season.name} className="explore-kid">

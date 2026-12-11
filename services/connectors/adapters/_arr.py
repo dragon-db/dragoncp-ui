@@ -12,8 +12,10 @@ that let a season sync wait for the season to actually be complete instead of
 for a timer.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 from env_flags import test_mode_enabled
 from services.connectors import transport
@@ -96,6 +98,11 @@ UNKNOWN = InFlight(known=False, reason='No usable answer from the service')
 #: The one exception is `command()`, and it is narrow on purpose: an adapter
 #: names the commands it may send (`allowed_commands`), and nothing else ever
 #: leaves as a write.
+#:
+#: 2.4.0 adds a second, just as narrow: `write()`, for the remote cleanup an
+#: admin reviews and confirms with their password. An adapter lists the exact
+#: verb and path shapes it may send (`allowed_writes`); everything else is
+#: still refused, and all of it is refused in test mode.
 READ_ONLY_METHODS = frozenset({'GET', 'HEAD'})
 
 
@@ -372,6 +379,63 @@ class ArrConnector(Connector):
             return False, None, result.error or f"{self.display_name} refused it"
         answer = result.json if isinstance(result.json, dict) else {}
         return True, answer, f"{self.display_name} accepted it"
+
+    #: The writes this service may be sent, as (verb, path pattern). Empty:
+    #: none. A pattern is matched against the whole path.
+    allowed_writes: Tuple[Tuple[str, str], ...] = ()
+
+    def write(self, method: str, path: str, body: Any = None,
+              timeout: float = 60.0) -> Tuple[bool, Any, str]:
+        """Send one allowed write. Returns (done, answer, words).
+
+        Refused, with the reason in words, when the verb and path are not on
+        this adapter's list, in test mode, or when the service is not set up.
+        Never retried: a delete sent twice is two deletes.
+        """
+        verb = (method or '').upper()
+        if not any(verb == allowed and re.fullmatch(pattern, path or '')
+                   for allowed, pattern in self.allowed_writes):
+            print(f"⛔ Refused {verb} {path} to {self.display_name} "
+                  f"— not a change DragonCP may make")
+            return False, None, f"DragonCP never sends that change to {self.display_name}"
+        if test_mode_enabled():
+            print(f"🧪 TEST_MODE: did not send {verb} {path} to {self.display_name}")
+            return False, None, f"Test mode: {self.display_name} was not changed"
+        base = self.base_url()
+        if not base or not self.api_key():
+            return False, None, f"{self.display_name} is not set up"
+        result = transport.send(
+            verb, f"{base}{path}", json=body,
+            headers={'X-Api-Key': self.api_key()}, timeout=timeout, max_retries=0,
+        )
+        if not result.ok:
+            return False, None, result.error or f"{self.display_name} refused it"
+        return True, result.json, f"{self.display_name} accepted it"
+
+    def recycle_bin(self) -> Optional[str]:
+        """The recycle bin folder this service is set to use: '' when off.
+
+        None when it could not be asked. While a bin is set, a delete only
+        moves the file into it on the same disk and frees nothing.
+        """
+        ok, config = self._get('/api/v3/config/mediamanagement', timeout=10.0)
+        if not ok or not isinstance(config, dict):
+            return None
+        return str(config.get('recycleBin') or '').strip()
+
+    def web_url(self, row: Optional[Dict[str, Any]]) -> str:
+        """Where a person opens this title in the service's own interface.
+
+        '' when the address DragonCP uses is one only this machine can reach.
+        """
+        base = self.base_url()
+        host = (urlparse(base).hostname or '').lower()
+        if not base or not row or host in ('', 'localhost', '127.0.0.1', '::1'):
+            return ''
+        return self._web_path(base, row)
+
+    def _web_path(self, base: str, row: Dict[str, Any]) -> str:
+        return ''
 
     def command_status(self, command_id: Any) -> Optional[str]:
         """'queued', 'started', 'completed', 'failed'…, or None when unknown."""

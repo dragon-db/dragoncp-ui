@@ -695,7 +695,8 @@ What remains:
 - **Three kinds of sync run have no tests** — **verified** 2026-10-05. Nothing
   in `tests/` exercises a `simulation` run or its deletion at cleanup, a
   restore's run (`SyncEngine.begin_restore`), or Explore's removals-only record
-  (`SyncEngine.record_finished_run`). The backup and Explore suites run without
+  (`SyncEngine.record_finished_run`). Since 2.4.0 Explore removes nothing, so
+  `record_finished_run` has no caller left; it is unused code to delete. The backup and Explore suites run without
   the sync engine and take each service's no-engine path; the simulation suite's
   coordinator is a mock, engine included.
 

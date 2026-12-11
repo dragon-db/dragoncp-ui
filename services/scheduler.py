@@ -17,8 +17,8 @@ What every job gets without asking (decided 2026-10-02):
     webhooks get lost.
 
 Registered jobs: the Sonarr and Radarr auto-scanners, the title check,
-Jellyfin's play recorder and Seerr's 5-minute check. Backup cleanup and a disk-space check are meant to
-move in later as more entries.
+Jellyfin's play recorder, Seerr's 5-minute check and the storage check.
+Backup cleanup is meant to move in later as one more entry.
 """
 
 import json

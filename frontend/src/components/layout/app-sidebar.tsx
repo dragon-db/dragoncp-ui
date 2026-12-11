@@ -31,6 +31,7 @@ import {
   IconBell,
   IconCategory2,
   IconDatabase,
+  IconCloud,
   IconMovie,
   IconDeviceTv,
   IconBrandNetflix,
@@ -238,6 +239,17 @@ export function AppSidebar() {
                 >
                   <IconDatabase />
                   <span>Media index</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  render={<Link to="/remote-space" />}
+                  isActive={location.pathname === "/remote-space"}
+                  onClick={closeMobile}
+                  className={navButton}
+                >
+                  <IconCloud />
+                  <span>Remote space</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>

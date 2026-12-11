@@ -85,7 +85,7 @@ frontend/
 │   │   ├── backups/        # version list, history, housekeeping, restore and
 │   │   │                   #   delete dialogs
 │   │   ├── dashboard/      # system-ticker, storage-strip, transfers-panel,
-│   │   │                   #   webhook-rail, disk-utils
+│   │   │                   #   webhook-rail, disk-utils, storage-dialog
 │   │   ├── dry-run/        # dry-run-report (view, summary, dialog)
 │   │   ├── explore/        # library-tree, contents-table, explore-bits, plan
 │   │   │                   #   and repair dialogs
@@ -142,6 +142,8 @@ routes/
     ├── settings.tsx        → components/pages/settings.tsx (`?tab=index` redirects to /media-index)
     ├── media-index/
     │   └── index.tsx       → components/pages/media-index.tsx (`?tab=titles|files`, `?title=`, `?q=`)
+    ├── remote-space/
+    │   └── index.tsx       → components/pages/remote-space.tsx
     ├── pipeline/
     │   ├── index.tsx       # redirects to /transfers (the page was retired 2026-10-06)
     │   └── $runId.tsx      # redirects to /transfers?sync=<run id>
@@ -329,7 +331,7 @@ store says the backend is unreachable, with a retry that refetches.
 
 | Component | What it is |
 |---|---|
-| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime; Media index, flat beside it since 2026-11-29), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Backups, Activity, Settings) — plus the user footer with a log-out button. Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
+| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime; Media index, flat beside it since 2026-11-29; Remote space since 2.4.0), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Backups, Activity, Settings) — plus the user footer with a log-out button. Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
 | `app-navbar.tsx` | Breadcrumb from a prefix path table, the live metrics pill (realtime status, Active, Queued), the bell and settings links, and a version badge. The bell links to Notifications and shows a dot while any alert is open; until 2026-10-05 it linked to Webhooks and lit for pending webhooks |
 | `mobile-nav.tsx` | Bottom bar below `md`: Home, Transfers, Webhooks and a Menu button that opens the sidebar sheet, which is where Notifications is on a phone; counts come from active transfers and pending notifications |
 | `realtime-status.tsx` | The connection popover — state, session minutes, active WebSocket count, and enable/extend/disable/reconnect |
@@ -376,6 +378,24 @@ so switching library discards the open series, season, expanded rows and ticks
 rather than carrying a TV series into Anime.
 
 Behaviour and endpoints: [`../features/explore/README.md`](../features/explore/README.md).
+
+## Remote Space Page
+
+`components/pages/remote-space.tsx` (2.4.0): summary cards, the list of
+seasons and films on the remote server, a selection bar that rises when
+something is ticked, and one pop-up. What the page does and why is in
+`../features/storage/remote-space.md`.
+
+| File | What it is |
+| --- | --- |
+| `components/remote-space/review-pop.tsx` | The one pop-up (Base UI Dialog; a bottom sheet under 760 px): the review, then the live run, then the result. It keeps the password and typed titles in its own state and drops them when it closes. A season in the `titles` state lists each old and new name with **Rename N first** (`useSpaceRename`), which runs the review again when it has renamed |
+| `components/remote-space/vocab.ts` | State labels, list order, and `smallPoster`, which swaps Sonarr's and Radarr's full-size poster address for the image host's small one (the row falls back to the full one, then to a plain tile) |
+| `components/remote-space/remote-space.css` | Scoped to `.rs`, `.rs-pick` and `.rs-pop`, tokens `--rs-*`, same sizes as Media index |
+| `hooks/useRemoteSpace.ts` | The list (`["remote-space"]`), the seeding read, review, rename, delete, and `useSpaceJob`, which follows a run on the `remote_space_job` socket event with a 3-second poll behind it |
+
+The selection bar is portalled to `<body>` and sits above the phone navigation
+bar. A wrong password answers 403, because the API client signs the admin out
+on any 401.
 
 ## Media Index Page
 
@@ -671,9 +691,12 @@ Behaviour: [integrations](../features/integrations/README.md).
 `components/pages/dashboard.tsx` is a thin composition of four pieces from
 `components/dashboard/`: `SystemTicker` (status dot, peak disk, queue, queued,
 webhook count, refresh stamp), `StorageStrip`, `TransfersPanel` and
-`WebhookRail`. `disk-utils.ts` normalises local and remote disk usage into one
-`DiskItem` list and defines the severity thresholds used across the dashboard —
-`warn` at 78%, `crit` at 92%.
+`WebhookRail`. `StorageStrip` and its pop-up (`storage-dialog.tsx`) read
+`GET /api/storage` through `hooks/useStorage.ts`, which refetches every minute
+and on the socket event `storage_changed`. `disk-utils.ts` holds the size and
+age formatting and the bar's severity, which follows the two alert lines the
+server sends (90% and 95% unless changed). See
+`../features/storage/README.md`.
 
 ## Page Tab Bar
 

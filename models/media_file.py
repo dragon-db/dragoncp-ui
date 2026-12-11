@@ -31,6 +31,8 @@ import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
+from services.renames.naming import is_placeholder
+
 STATE_ARRIVED = 'arrived'
 STATE_EDITED = 'edited'
 STATE_REMOVED = 'removed'
@@ -45,9 +47,12 @@ KIND_RENAMED = 'renamed'
 KIND_REMOVED = 'removed'
 KIND_RESTORED = 'restored'
 KIND_FIXED = 'fixed'
+#: The remote server's copy was deleted. The file here is untouched.
+KIND_REMOTE_REMOVED = 'remote_removed'
 
 KINDS = (KIND_INDEXED, KIND_ARRIVED, KIND_REPLACED, KIND_UPGRADED, KIND_EDITED,
-         KIND_UNDONE, KIND_RENAMED, KIND_REMOVED, KIND_RESTORED, KIND_FIXED)
+         KIND_UNDONE, KIND_RENAMED, KIND_REMOVED, KIND_RESTORED, KIND_FIXED,
+         KIND_REMOTE_REMOVED)
 
 #: The state a change leaves the file in. A rename or an approved fix leaves
 #: it as it was.
@@ -73,6 +78,7 @@ _DEFAULT_SUMMARY = {
     KIND_REMOVED: 'Removed',
     KIND_RESTORED: 'Restored from Backups',
     KIND_FIXED: 'Corrected by an index check',
+    KIND_REMOTE_REMOVED: 'Deleted from the remote server',
 }
 
 #: Columns a change may set on the row. Identity (`id`, `first_seen_at`) and
@@ -93,6 +99,15 @@ LINK_COLUMNS = ('transfer_id', 'webhook_source', 'webhook_id', 'backup_capture_i
 #: still says what was replaced after the row has moved on.
 _KEPT_IN_DETAIL = ('full_hash', 'quality', 'service_file_id', 'segment_uid', 'mtime',
                    'inode', 'state', 'last_recipe')
+
+
+def names_placeholder(rel_path: str) -> bool:
+    """Whether the file at this path still has TBA where its title goes.
+
+    What the `placeholder` column holds. It is set wherever `rel_path` is, so
+    a rename that gives the file its title clears it in the same write.
+    """
+    return is_placeholder((rel_path or '').replace('\\', '/').rsplit('/', 1)[-1])
 
 
 def _escape_like(term: str) -> str:
@@ -146,6 +161,34 @@ class MediaFileStore:
                 (media_type, len(start), start)).fetchall()
         return [dict(r) for r in rows]
 
+    def placeholders(self, media_type: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Files here still named TBA: `media_type`, `rel_path`, `season`."""
+        sql = ("SELECT media_type, rel_path, season FROM media_file "
+               " WHERE placeholder = 1 AND state != ?")
+        args: List[Any] = [STATE_REMOVED]
+        if media_type:
+            sql += ' AND media_type = ?'
+            args.append(media_type)
+        with self.db.get_connection() as conn:
+            return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def placeholder_counts(self, media_type: str) -> Dict[str, Dict[str, Any]]:
+        """Episodes still named TBA per series folder of one library.
+
+        `{series folder: {'count': n, 'seasons': {season folder: n}}}`. Only a
+        file sitting straight inside a season folder counts: a nested or loose
+        one needs Repair first, and Browse media leaves it out the same way.
+        """
+        out: Dict[str, Dict[str, Any]] = {}
+        for row in self.placeholders(media_type):
+            parts = str(row.get('rel_path') or '').split('/')
+            if len(parts) != 3:
+                continue
+            series = out.setdefault(parts[0], {'count': 0, 'seasons': {}})
+            series['count'] += 1
+            series['seasons'][parts[1]] = series['seasons'].get(parts[1], 0) + 1
+        return out
+
     def known_paths(self, media_type: str) -> set:
         """Every path with a row in one library, removed ones included."""
         with self.db.get_connection() as conn:
@@ -162,8 +205,9 @@ class MediaFileStore:
         search.
 
         `state`: `here` (not removed), `changed` (here, with a history line
-        other than the first fill's), `edited`, `removed`. Anything else is
-        every file. `q` matches the path inside the library.
+        other than the first fill's), `edited`, `removed`, `tba` (here, and
+        still named TBA). Anything else is every file. `q` matches the path
+        inside the library.
         """
         where: List[str] = []
         params: List[Any] = []
@@ -184,6 +228,7 @@ class MediaFileStore:
                        "  WHERE x.media_file_id = f.id AND x.kind != 'indexed'))",
             'edited': "f.state = 'edited'",
             'removed': "f.state = 'removed'",
+            'tba': "(f.state != 'removed' AND f.placeholder = 1)",
         }
         limit = max(1, min(int(limit), 200))
         offset = max(0, int(offset))
@@ -334,6 +379,7 @@ class MediaFileStore:
         removed = new_state == STATE_REMOVED
         if row is None:
             values = {'media_type': media_type, 'rel_path': rel_path,
+                      'placeholder': int(names_placeholder(rel_path)),
                       'size': facts.pop('size', None) or 0, 'mtime': facts.pop('mtime', None) or 0,
                       'state': new_state or STATE_ARRIVED, **facts,
                       'first_seen_at': stamp, 'updated_at': stamp}
@@ -349,6 +395,7 @@ class MediaFileStore:
             values = dict(facts)
             if rel_path != row['rel_path']:
                 values['rel_path'] = rel_path
+                values['placeholder'] = int(names_placeholder(rel_path))
             if new_state and new_state != row['state']:
                 values['state'] = new_state
             if _changed_content(row, facts) or removed:
@@ -399,6 +446,7 @@ class MediaFileStore:
                 for item in rows:
                     facts = {k: v for k, v in item.items() if k in FACT_COLUMNS}
                     values = {'media_type': item['media_type'], 'rel_path': item['rel_path'],
+                              'placeholder': int(names_placeholder(item['rel_path'])),
                               'size': facts.pop('size', 0) or 0,
                               'mtime': facts.pop('mtime', 0) or 0,
                               'state': STATE_ARRIVED, 'arrived_via': 'index', **facts,

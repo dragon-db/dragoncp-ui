@@ -5,7 +5,6 @@ import {
   IconCheck,
   IconRefresh,
   IconTestPipe,
-  IconTrash,
   IconX,
 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
@@ -145,7 +144,9 @@ export function PlanDialog({
                   <PlanGroupCard key={group.season_label || "all"} group={group} />
                 ))}
 
-                <div className="rounded-lg border border-border">
+                <div
+                  className={cn("rounded-lg border border-border", !plan.checks.length && "hidden")}
+                >
                   <p className="border-b border-border px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-muted-foreground uppercase">
                     Safety checks
                   </p>
@@ -174,8 +175,8 @@ export function PlanDialog({
               <div className="rounded-lg border border-amber-500/40 bg-amber-500/8 p-3">
                 <p className="text-[12.5px] text-amber-100">
                   This did not pass its checks. To run it anyway, type{" "}
-                  <span className="font-mono font-semibold">{expected}</span> below. Everything
-                  removed is moved to backup and can be restored.
+                  <span className="font-mono font-semibold">{expected}</span> below. A file that is
+                  replaced is moved to backup first and can be restored.
                 </p>
                 <Input
                   value={confirmText}
@@ -287,14 +288,10 @@ function DryRunCard({
             <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10.5px] text-muted-foreground">
               <Stat label="download" value={report.summary.new} />
               <Stat label="replace" value={report.summary.replaced} />
-              <Stat label="remove" value={report.summary.removed} />
               <Stat label="untouched" value={report.summary.unchanged} />
               <span>{formatBytes(report.summary.incoming_bytes)} in</span>
-              {report.summary.backup_bytes + report.summary.removed_bytes > 0 && (
-                <span>
-                  {formatBytes(report.summary.backup_bytes + report.summary.removed_bytes)} to
-                  backup
-                </span>
+              {report.summary.backup_bytes > 0 && (
+                <span>{formatBytes(report.summary.backup_bytes)} to backup</span>
               )}
             </div>
 
@@ -362,14 +359,8 @@ function Stat({ label, value }: { label: string; value: number }) {
 }
 
 function PlanGroupCard({ group }: { group: ExplorePlanGroup }) {
-  const dangerous = group.remove > 0;
   return (
-    <div
-      className={cn(
-        "rounded-lg border",
-        dangerous ? "border-amber-500/40 bg-amber-500/6" : "border-border"
-      )}
-    >
+    <div className="rounded-lg border border-border">
       <div className="flex items-center gap-3 border-b border-border px-3 py-2">
         <span className="text-[13px] font-semibold text-foreground">
           {group.season_label || "This folder"}
@@ -379,7 +370,6 @@ function PlanGroupCard({ group }: { group: ExplorePlanGroup }) {
           {group.supersede > 0 && (
             <span className="text-brand-foreground">{group.supersede} replace</span>
           )}
-          {group.remove > 0 && <span className="text-rose-300">{group.remove} remove</span>}
         </span>
       </div>
       <ul className="max-h-56 divide-y divide-border/50 overflow-y-auto">
@@ -393,9 +383,6 @@ function PlanGroupCard({ group }: { group: ExplorePlanGroup }) {
             )}
             {action.action === "supersede" && (
               <IconRefresh className="mt-0.5 size-3.5 flex-none text-brand-hover" />
-            )}
-            {action.action === "remove" && (
-              <IconTrash className="mt-0.5 size-3.5 flex-none text-rose-400" />
             )}
             <span className="min-w-0 flex-1">
               <span className="flex items-start gap-2">
@@ -417,11 +404,6 @@ function PlanGroupCard({ group }: { group: ExplorePlanGroup }) {
               {action.action === "supersede" && action.local_rel && (
                 <span className="mt-0.5 block font-mono text-[10px] break-all text-muted-foreground">
                   replaces {action.local_rel} → backup
-                </span>
-              )}
-              {action.action === "remove" && (
-                <span className="block font-mono text-[10px] text-muted-foreground">
-                  {action.reason} → backup
                 </span>
               )}
             </span>

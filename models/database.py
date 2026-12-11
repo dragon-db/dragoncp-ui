@@ -683,12 +683,20 @@ class DatabaseManager:
                 last_transfer_id TEXT,
                 state TEXT NOT NULL DEFAULT 'arrived',
                 last_recipe TEXT,
+                placeholder INTEGER NOT NULL DEFAULT 0,
                 first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 last_checked_at DATETIME,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE (media_type, rel_path)
             )
         ''')
+        # 1 while the file's name still has TBA where its title goes. Read
+        # from the name every time the path is written (models/media_file.py),
+        # so it cannot disagree with it; rows from before are marked here.
+        self._ensure_column(conn, 'media_file', 'placeholder', 'INTEGER NOT NULL DEFAULT 0')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_placeholder '
+                     'ON media_file (media_type) WHERE placeholder = 1')
+        self._mark_placeholders(conn)
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_title '
                      'ON media_file (media_title_id, season, episode)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_slot ON media_file (slot_key)')
@@ -746,6 +754,23 @@ class DatabaseManager:
         ''')
         self._ensure_column(conn, 'media_edit', 'media_file_id', 'INTEGER')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_edit_file ON media_edit (media_file_id)')
+
+    @staticmethod
+    def _mark_placeholders(conn):
+        """Bring `media_file.placeholder` in line with each file's name.
+
+        Only names that could be one are read, so this costs nothing on a
+        start-up where every row is already right.
+        """
+        from models.media_file import names_placeholder
+        rows = conn.execute(
+            "SELECT id, rel_path, placeholder FROM media_file "
+            " WHERE placeholder != 0 OR rel_path LIKE '%TBA%' OR rel_path LIKE '%TBD%'"
+        ).fetchall()
+        for row in rows:
+            flag = 1 if names_placeholder(row[1]) else 0
+            if flag != row[2]:
+                conn.execute('UPDATE media_file SET placeholder = ? WHERE id = ?', (flag, row[0]))
 
     def _create_title_tables(self, conn):
         """Renames from Explore (TASK-028): titles, where they came from, who ran what."""
@@ -867,6 +892,59 @@ class DatabaseManager:
                 PRIMARY KEY (media_type, tmdb_id)
             )
         ''')
+
+    def _create_storage_tables(self, conn):
+        """The storage monitor (2.4.0): every disk reading, and what was last said.
+
+        `storage_reading`: one row per disk per check, failed ones included,
+        kept 90 days. `source` is local, disk_api or ssh. `storage_state`: one
+        JSON row per disk (the band it is in) and one for the monitor (the
+        last reminder sent), so a restart sends nothing twice.
+        """
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS storage_reading (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                disk_key TEXT NOT NULL,
+                used_bytes INTEGER,
+                total_bytes INTEGER,
+                free_bytes INTEGER,
+                source TEXT,
+                ok INTEGER NOT NULL DEFAULT 1,
+                error TEXT,
+                at TEXT NOT NULL
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_storage_reading_disk '
+                     'ON storage_reading(disk_key, at DESC)')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS storage_state (
+                key TEXT PRIMARY KEY,
+                data TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+        # Remote space (2.4.0): one row per delete run an admin started.
+        # `items` is the JSON list of seasons and films in it, each with how
+        # far it got. A run left `running` by a restart is marked
+        # `interrupted` at start-up and never resumed.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS remote_cleanup_job (
+                job_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                rehearsal INTEGER NOT NULL DEFAULT 0,
+                actor_name TEXT,
+                actor_account_id INTEGER,
+                created_at TEXT NOT NULL,
+                finished_at TEXT,
+                freed_bytes INTEGER NOT NULL DEFAULT 0,
+                items TEXT NOT NULL,
+                message TEXT,
+                remote_percent REAL
+            )
+        ''')
+        # How full the remote server was right after the run, for a run opened
+        # again later. Added after the table first went out on test instances.
+        self._ensure_column(conn, 'remote_cleanup_job', 'remote_percent', 'REAL')
 
     def _create_sync_engine_tables(self, conn):
         """The sync engine's memory: every pass through the pipeline, stage by stage.
@@ -1696,6 +1774,7 @@ class DatabaseManager:
             self._create_seerr_tables(conn)
             self._create_media_edit_tables(conn)
             self._create_media_file_tables(conn)
+            self._create_storage_tables(conn)
 
             self._migrate_discord_to_connector(conn)
             self._backfill_media_titles(conn)

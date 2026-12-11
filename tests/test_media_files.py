@@ -137,6 +137,9 @@ class _Base(unittest.TestCase):
 EP1 = 'Example Show (2020)/Season 01/Example Show - S01E01 - Pilot.mkv'
 EP1_NEW = 'Example Show (2020)/Season 01/Example Show - S01E01 - Pilot [1080p].mkv'
 EP2 = 'Example Show (2020)/Season 01/Example Show - S01E02 - Second.mkv'
+TBA = 'Example Show (2020)/Season 01/Example Show - S01E05 - TBA [WEBDL-1080p][GRP].mkv'
+TBA_TITLED = ('Example Show (2020)/Season 01/'
+              'Example Show - S01E05 - The Fifth One [WEBDL-1080p][GRP].mkv')
 EP3 = 'Example Show (2020)/Season 01/Example Show - S01E03 - Third.mkv'
 
 
@@ -169,6 +172,44 @@ class StoreTests(_Base):
         self.assertEqual(self.store.get(file_id)['state'], STATE_ARRIVED)
         self.assertEqual(self.kinds(file_id), [KIND_ARRIVED, KIND_EDITED, KIND_UNDONE])
         self.assertEqual(self.store.events(file_id)[1]['edit_job_id'], 'job1')
+
+    def test_a_file_still_named_tba_is_marked_until_it_is_renamed(self):
+        folder = 'Example Show (2020)/Season 01'
+        tba = f"{folder}/Example Show - S01E05 - TBA [WEBDL-1080p][GRP].mkv"
+        titled = f"{folder}/Example Show - S01E05 - The Fifth One [WEBDL-1080p][GRP].mkv"
+        path = self.put('tvshows', tba)
+        file_id = self.service.arrived(path, actor=ADMIN)
+        self.service.arrived(self.put('tvshows', EP1), actor=ADMIN)
+        self.assertEqual(self.store.get(file_id)['placeholder'], 1)
+        self.assertEqual([(r['rel_path'], r['season']) for r in self.store.placeholders('tvshows')],
+                         [(tba, 1)])
+        self.assertEqual(self.store.placeholders('anime'), [])
+
+        new_path = os.path.join(self.roots['tvshows'], *titled.split('/'))
+        os.rename(path, new_path)
+        self.service.renamed(path, new_path, actor=ADMIN)
+        self.assertEqual(self.store.get(file_id)['placeholder'], 0)
+        self.assertEqual(self.store.placeholders(), [])
+
+    def test_a_removed_file_named_tba_is_not_listed(self):
+        tba = 'Example Show (2020)/Season 01/Example Show - S01E05 - TBA [WEBDL-1080p][GRP].mkv'
+        path = self.put('tvshows', tba)
+        self.service.arrived(path, actor=ADMIN)
+        os.remove(path)
+        self.service.removed(path, actor=ADMIN)
+        self.assertEqual(self.store.placeholders(), [])
+
+    def test_rows_from_before_are_marked_at_start_up(self):
+        tba = 'Example Show (2020)/Season 01/Example Show - S01E05 - TBA [WEBDL-1080p][GRP].mkv'
+        file_id = self.service.arrived(self.put('tvshows', tba), actor=ADMIN)
+        other = self.service.arrived(self.put('tvshows', EP1), actor=ADMIN)
+        with self.db.get_connection() as conn:
+            conn.execute('UPDATE media_file SET placeholder = 0 WHERE id = ?', (file_id,))
+            conn.execute('UPDATE media_file SET placeholder = 1 WHERE id = ?', (other,))
+            conn.commit()
+        DatabaseManager(self.db.db_path)
+        self.assertEqual(self.store.get(file_id)['placeholder'], 1)
+        self.assertEqual(self.store.get(other)['placeholder'], 0)
 
     def test_a_rename_keeps_the_row(self):
         path = self.put('tvshows', EP1)
@@ -655,6 +696,52 @@ class CheckFixTests(_Base):
         os.rename(os.path.join(self.roots['anime'], 'Example Anime'),
                   os.path.join(self.roots['anime'], 'EXAMPLE ANIME (2020)'))
         return old_title, ids
+
+    # -- still named TBA ----------------------------------------------------------
+
+    def test_index_files_marks_the_episodes_still_named_tba(self):
+        self.put('tvshows', TBA)
+        self.put('tvshows', EP1)
+        self.assertIsNone(self.service.named_tba('tvshows'))     # not filled: not known yet
+        self.index()
+        self.assertEqual(self.service.named_tba('tvshows'),
+                         {'Example Show (2020)': {'count': 1, 'seasons': {'Season 01': 1}}})
+        self.assertIsNone(self.service.named_tba('anime'))       # an empty library is not filled
+        page = self.store.search(state='tba')
+        self.assertEqual((page['total'], page['counts']['tba']), (1, 1))
+        self.assertEqual(page['rows'][0]['rel_path'], TBA)
+
+    def test_a_nested_tba_file_is_not_counted_for_its_season(self):
+        self.put('tvshows', TBA)
+        self.put('tvshows', TBA.replace('Season 01/', 'Season 01/extra/'))
+        self.index()
+        self.assertEqual(len(self.store.placeholders('tvshows')), 2)
+        self.assertEqual(self.service.named_tba('tvshows')['Example Show (2020)']['count'], 1)
+
+    def test_a_file_titled_outside_dragoncp_stays_marked_until_the_check_records_it(self):
+        path = self.put('tvshows', TBA)
+        self.index()
+        file_id = self.store.get_by_path('tvshows', TBA)['id']
+        os.rename(path, os.path.join(self.roots['tvshows'], *TBA_TITLED.split('/')))
+
+        # The known limit: the records only know what DragonCP did.
+        self.assertEqual(self.service.named_tba('tvshows')['Example Show (2020)']['count'], 1)
+        self.assertEqual(self.check()['tvshows']['moved'], 1)     # a check changes nothing
+        self.assertEqual(self.store.get(file_id)['placeholder'], 1)
+
+        self.fix('tvshows', 'moved', 1)
+        row = self.store.get(file_id)
+        self.assertEqual((row['rel_path'], row['placeholder']), (TBA_TITLED, 0))
+        self.assertEqual(self.service.named_tba('tvshows'), {})
+
+    def test_a_tba_file_put_here_outside_dragoncp_is_marked_when_the_check_records_it(self):
+        self.put('tvshows', EP1)
+        self.index()
+        self.put('tvshows', TBA)
+        self.assertEqual(self.service.named_tba('tvshows'), {})
+        self.fix('tvshows', 'new', 1)
+        self.assertEqual(self.service.named_tba('tvshows')['Example Show (2020)']['seasons'],
+                         {'Season 01': 1})
 
     def test_moved_files_keep_their_rows_and_history_at_the_new_path(self):
         old_title, ids = self.move_folder()

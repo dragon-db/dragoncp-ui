@@ -146,6 +146,10 @@ class EventType:
     #: When this pings until the operator says otherwise. Things that need a
     #: person ping on a warning or a failure; reports of something done never.
     default_ping: str = PING_ATTENTION
+    #: The ping rule cannot be changed: this always pings. For the messages
+    #: the operator made compulsory (a disk at 90% or more, 2026-12-06). With
+    #: nobody chosen on the route or the webhook, everyone saved is pinged.
+    ping_locked: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -153,7 +157,8 @@ class EventType:
             'label': self.label,
             'description': self.description,
             'default_severity': self.default_severity,
-            'default_ping': self.default_ping,
+            'default_ping': PING_ALWAYS if self.ping_locked else self.default_ping,
+            'ping_locked': self.ping_locked,
         }
 
 
@@ -242,6 +247,55 @@ CATALOGUE: Tuple[EventType, ...] = (
         'A copy failed on the fast transfer server and ran again over SSH. Sent '
         'once while the alert stays open.',
         WARNING,
+    ),
+    EventType(
+        'storage.warning', 'Disk at the warning line',
+        'A disk on the media server or the remote server reached the warning '
+        'line (90% unless changed). Sent when it crosses the line, and again at '
+        'each reminder time while it stays there. Always pings.',
+        WARNING,
+        ping_locked=True,
+    ),
+    EventType(
+        'storage.critical', 'Disk at the critical line',
+        'A disk reached the critical line (95% unless changed). Sent when it '
+        'crosses the line, and again at each reminder time. Always pings.',
+        FAILURE,
+        ping_locked=True,
+    ),
+    EventType(
+        'storage.unreadable', 'Disk cannot be read',
+        'A disk gave no reading for 30 minutes: for the remote server, its disk '
+        'API and SSH both failed. Always pings.',
+        FAILURE,
+        ping_locked=True,
+    ),
+    EventType(
+        'storage.traffic', 'Remote traffic nearly used up',
+        'The remote server\'s monthly traffic reached its warning line (90% '
+        'unless changed). Sent once per period. Always pings.',
+        WARNING,
+        ping_locked=True,
+    ),
+    EventType(
+        'storage.source_down', 'Disk API down',
+        'The remote server\'s disk API has not answered for 30 minutes. The '
+        'disk figure is still read, over SSH.',
+        WARNING,
+        default_ping=PING_NEVER,
+    ),
+    EventType(
+        'storage.recovered', 'Disk back below the warning line',
+        'A disk dropped back under the warning line, or can be read again.',
+        SUCCESS,
+        default_ping=PING_NEVER,
+    ),
+    EventType(
+        'storage.cleanup', 'Remote cleanup finished',
+        'An admin deleted seasons or films from the remote server on the '
+        'Remote space page. Says what was deleted and how much was freed.',
+        SUCCESS,
+        default_ping=PING_NEVER,
     ),
 )
 

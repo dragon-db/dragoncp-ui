@@ -355,29 +355,3 @@ export interface SSHConfigResponse {
   key_path: string;
   has_password: boolean;
 }
-
-export interface DiskUsage {
-  path: string;
-  filesystem?: string;
-  total_size?: string;
-  used_size?: string;
-  available_size?: string;
-  usage_percent?: number;
-  mount_point?: string;
-  available: boolean;
-  error?: string;
-}
-
-export interface RemoteStorageInfo {
-  free_storage_bytes: number;
-  free_storage_gb: number;
-  total_storage_value: number;
-  total_storage_unit: string;
-  used_storage_value: number;
-  used_storage_unit: string;
-  usage_percent: number;
-  total_display: string;
-  used_display: string;
-  free_display: string;
-  available: boolean;
-}

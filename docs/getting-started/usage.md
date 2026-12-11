@@ -25,18 +25,18 @@ right. On a phone you see one pane at a time and the actions open as a sheet.
 
 ### 4. Transfer Options
 
-Nothing that can overwrite or remove a local file runs without a review step.
+Nothing that can overwrite a local file runs without a review step.
 Whichever action you choose, you get a plan first: what would be downloaded,
 what would be replaced, what would be moved to backup, and a set of safety
 checks. A plan that fails its checks needs you to type the season or series
 name before it will run.
 
 #### Sync
-- **Sync the whole series** — one plan, grouped by season, removals listed first
-- **Sync seasons** — tick several seasons; still one plan and one transfer
+- **Sync the whole series** — one plan, grouped by season
+- **Sync seasons** — tick several seasons; still one plan
 - **Sync this season** — download what is missing, replace what changed
-- **Download & replace only** — the same, but leaves local files the remote no
-  longer has
+- A sync never removes anything. An episode that is here and no longer on the
+  remote server is tagged **Kept here** and left alone
 
 #### Pick individual files
 - Tick episodes and choose **Download** (adds only what is missing, never

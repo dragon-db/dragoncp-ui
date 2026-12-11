@@ -7,6 +7,7 @@ the local side is a real directory on disk, and the transfer pipeline is faked
 at the coordinator boundary — so everything in between is the real code.
 """
 
+import json
 import os
 import shlex
 import sys
@@ -230,24 +231,81 @@ class ExploreServiceTests(unittest.TestCase):
             'tvshows', 'sync_season', self.SERIES, season_label='Season 01')
 
         self.assertEqual(plan['counts']['fetch'], 3)
-        self.assertEqual(plan['counts']['remove'], 0)
+        self.assertNotIn('remove', plan['counts'])
         self.assertTrue(plan['safe'])
         self.assertIn('plan_id', plan)
         self.assertIn('downloads 3', plan['verdict'])
 
-    def test_shrinking_remote_fails_its_checks(self):
+    def test_a_cleaned_up_remote_leaves_the_local_copies_alone(self):
+        # The remote holds 2 of the 10 episodes kept here. Nothing to do, and
+        # nothing to approve: the media server keeps what the remote dropped.
         remote = [(ep(self.SERIES, 'Season 01', f'S01E{i:02d}'), 10 * MB, 100) for i in range(1, 3)]
-        for i in range(1, 11):
-            self.write_local(ep(self.SERIES, 'Season 01', f'S01E{i:02d}'))
+        kept = [self.write_local(ep(self.SERIES, 'Season 01', f'S01E{i:02d}'))
+                for i in range(1, 11)]
 
-        plan = self.service(remote).plan(
-            'tvshows', 'sync_season', self.SERIES, season_label='Season 01')
+        service = self.service(remote)
+        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
 
-        self.assertEqual(plan['counts']['remove'], 8)
-        self.assertFalse(plan['safe'])
-        self.assertTrue(plan['requires_override'])
-        failed = {c['id'] for c in plan['checks'] if not c['passed']}
-        self.assertIn('removals_vs_arrivals', failed)
+        self.assertTrue(plan['is_empty'])
+        self.assertTrue(plan['safe'])
+        self.assertFalse(plan['requires_override'])
+        self.assertFalse(plan['is_destructive'])
+        self.assertEqual(plan['kept_here'], 8)
+        self.assertEqual(plan['groups'], [])
+        self.assertIn('8 files kept only here are left as they are', plan['verdict'])
+
+        with self.assertRaises(ExploreError) as caught:
+            service.execute(plan['plan_id'])
+        self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(self.coordinator.calls, [])
+        self.assertTrue(all(os.path.isfile(path) for path in kept))
+
+    def test_a_sync_fetches_the_new_episode_and_keeps_the_ones_only_here(self):
+        remote = [(ep(self.SERIES, 'Season 01', f'S01E{i:02d}'), 10 * MB, 100) for i in (4, 5)]
+        kept = [self.write_local(ep(self.SERIES, 'Season 01', f'S01E{i:02d}'))
+                for i in range(1, 5)]
+
+        service = self.service(remote)
+        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
+        self.assertEqual(plan['counts'], {
+            'fetch': 1, 'supersede': 0,
+            'incoming_bytes': 10 * MB, 'backup_bytes': 0})
+        self.assertEqual(plan['kept_here'], 3)
+
+        service.execute(plan['plan_id'])
+
+        with open(self.coordinator.calls[0]['extra_fields']['explore_files_from']) as handle:
+            listed = [line for line in handle.read().split('\n') if line]
+        self.assertEqual(listed, [os.path.basename(ep(self.SERIES, 'Season 01', 'S01E05'))])
+        self.assertTrue(all(os.path.isfile(path) for path in kept))
+        backed_up = [name for _root, _dirs, files in os.walk(self.backup_root)
+                     for name in files if name.endswith('.mkv')]
+        self.assertEqual(backed_up, [])
+
+    def test_a_plan_saved_before_this_rule_cannot_remove_a_file(self):
+        # A plan lives 15 minutes, so one stored by the previous version, with
+        # a removal in it, can still be approved just after an update.
+        remote = [(ep(self.SERIES, 'Season 01', 'S01E02'), 10 * MB, 100)]
+        only_here = self.write_local(ep(self.SERIES, 'Season 01', 'S01E01'))
+
+        service = self.service(remote)
+        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
+        with self.db.get_connection() as conn:
+            row = conn.execute('SELECT payload FROM explore_plan WHERE plan_id = ?',
+                               (plan['plan_id'],)).fetchone()
+            payload = json.loads(row['payload'])
+            payload['exec']['units'][0]['backups'].append({
+                'action': 'remove', 'rel': '',
+                'local_rel': os.path.basename(only_here), 'local_size': 10 * MB,
+                'code': 'S01E01', 'season_label': 'Season 01'})
+            conn.execute('UPDATE explore_plan SET payload = ? WHERE plan_id = ?',
+                         (json.dumps(payload), plan['plan_id']))
+            conn.commit()
+
+        service.execute(plan['plan_id'])
+
+        self.assertEqual(len(self.coordinator.calls), 1)
+        self.assertTrue(os.path.isfile(only_here))
 
     # ---- execution --------------------------------------------------------
 
@@ -306,7 +364,6 @@ class ExploreServiceTests(unittest.TestCase):
         plan = service.plan('tvshows', 'download', self.SERIES,
                             season_label='Season 01', codes=['S01E02'])
         self.assertEqual(plan['counts']['fetch'], 1)
-        self.assertEqual(plan['counts']['remove'], 0)
         self.assertEqual(plan['counts']['supersede'], 0)
 
         service.execute(plan['plan_id'])
@@ -323,9 +380,8 @@ class ExploreServiceTests(unittest.TestCase):
         plan = service.plan('tvshows', 'replace', self.SERIES,
                             season_label='Season 01', codes=['S01E23'])
 
-        # A season sync here would list 22 removals; replace lists none.
-        self.assertEqual(plan['counts']['remove'], 0)
         self.assertEqual(plan['counts']['supersede'], 1)
+        self.assertEqual(plan['counts']['backup_bytes'], 5 * MB)
         self.assertTrue(plan['safe'])
 
         service.execute(plan['plan_id'])
@@ -392,24 +448,28 @@ class ExploreServiceTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, 409)
 
     def test_an_unsafe_plan_needs_an_override_and_the_typed_name(self):
+        # No room for what would arrive: the plan is stopped for a person.
         remote = [(ep(self.SERIES, 'Season 01', 'S01E01'), 10 * MB, 100)]
-        for i in range(1, 11):
-            self.write_local(ep(self.SERIES, 'Season 01', f'S01E{i:02d}'))
-
         service = self.service(remote)
-        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
-        self.assertFalse(plan['safe'])
+
+        def plan():
+            with unittest.mock.patch('services.explore.planner._free_bytes', return_value=0):
+                return service.plan('tvshows', 'sync_season', self.SERIES,
+                                    season_label='Season 01')
+
+        first = plan()
+        self.assertFalse(first['safe'])
+        self.assertTrue(first['requires_override'])
+        self.assertEqual([c['id'] for c in first['checks'] if not c['passed']], ['free_space'])
 
         with self.assertRaises(ExploreError) as caught:
-            service.execute(plan['plan_id'])
+            service.execute(first['plan_id'])
         self.assertEqual(caught.exception.status, 422)
 
-        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
         with self.assertRaises(ExploreError):
-            service.execute(plan['plan_id'], override=True, confirm_text='wrong')
+            service.execute(plan()['plan_id'], override=True, confirm_text='wrong')
 
-        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
-        result = service.execute(plan['plan_id'], override=True, confirm_text='Season 01')
+        result = service.execute(plan()['plan_id'], override=True, confirm_text='Season 01')
         self.assertIsNotNone(result)
 
     def test_a_failed_start_rolls_the_backup_moves_back(self):
@@ -796,7 +856,7 @@ class DryRunTests(unittest.TestCase):
         self.assertIsNotNone(self.service.store.peek_plan(plan_id),
                              'and the plan is still there to approve')
 
-    def test_a_removals_only_plan_never_reaches_rsync(self):
+    def test_an_empty_plan_never_reaches_rsync(self):
         local = os.path.join(self.local_root, ep(self.SERIES, 'Season 03', 'S03E01'))
         os.makedirs(os.path.dirname(local), exist_ok=True)
         with open(local, 'wb') as handle:
@@ -809,7 +869,8 @@ class DryRunTests(unittest.TestCase):
         self.assertEqual(self.rsync.calls, [])
         self.assertFalse(report['ran'])
         self.assertIn('rsync was not run', ' '.join(report['warnings']))
-        self.assertEqual(len(report['removals']), 1)
+        self.assertNotIn('removals', report)
+        self.assertTrue(os.path.isfile(local), 'the season kept only here is untouched')
 
 if __name__ == '__main__':
     unittest.main()

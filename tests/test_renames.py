@@ -432,6 +432,46 @@ class RenamesServiceTests(unittest.TestCase):
 
     # -- Undo ----------------------------------------------------------------
 
+    # -- the file records ----------------------------------------------------
+
+    def with_file_records(self):
+        """The file records, filled from this disk and told of every rename."""
+        import services.media_files as registry
+        from actor import SYSTEM_ACTOR
+        from services.media_files.service import MediaFilesService
+        files = MediaFilesService(self.db, self.config, test_mode=lambda: False)
+        registry.configure(files)
+        self.addCleanup(registry.configure, None)
+        started, _ = files.start_index(SYSTEM_ACTOR)
+        self.assertTrue(started)
+        files._thread.join(10)
+        return files
+
+    def test_a_rename_clears_the_tba_mark_and_undo_sets_it_again(self):
+        files = self.with_file_records()
+        self.assertEqual(self.service.named('tvshows'),
+                         {SERIES: {'count': 4, 'seasons': {SEASON: 4}}})
+
+        result = self.service.apply('tvshows', SERIES)
+        self.assertEqual(result['success_count'], 3)
+        self.assertEqual(self.service.named('tvshows'),
+                         {SERIES: {'count': 1, 'seasons': {SEASON: 1}}})
+        renamed = files.store.get_by_path('tvshows', f"{SERIES}/{SEASON}/{name(2, 'Second Thing')}")
+        self.assertEqual(renamed['placeholder'], 0)
+
+        self.service.undo(result['notification_id'])
+        self.assertEqual(self.service.named('tvshows')[SERIES]['count'], 4)
+
+    def test_the_title_check_finds_its_series_from_the_file_records(self):
+        self.with_file_records()
+        with patch('services.renames.service.LocalInventory') as walk:
+            self.assertEqual(self.service.folders_to_check('tvshows'), [SERIES])
+            walk.assert_not_called()
+
+    def test_the_title_check_reads_the_disk_while_the_records_cannot_answer(self):
+        self.assertIsNone(self.service.named('tvshows'))
+        self.assertEqual(self.service.folders_to_check('tvshows'), [SERIES])
+
     def test_undo_puts_every_name_back(self):
         result = self.service.apply('tvshows', SERIES)
         undone = self.service.undo(result['notification_id'])

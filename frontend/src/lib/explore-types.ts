@@ -21,7 +21,7 @@ export interface ExploreCounts {
   nested_files?: number;
   remote_total: number;
   incoming_bytes: number;
-  removable_bytes: number;
+  local_only_bytes: number;
 }
 
 export interface ExploreSeriesSummary {
@@ -122,7 +122,7 @@ export interface ExploreTree {
 }
 
 export interface ExplorePlanAction {
-  action: "fetch" | "supersede" | "remove";
+  action: "fetch" | "supersede";
   rel: string;
   size: number;
   code: string;
@@ -138,7 +138,6 @@ export interface ExplorePlanGroup {
   season: number | null;
   fetch: number;
   supersede: number;
-  remove: number;
   incoming_bytes: number;
   backup_bytes: number;
   actions: ExplorePlanAction[];
@@ -159,18 +158,18 @@ export interface ExplorePlan {
   season_label: string | null;
   source_root: string;
   dest_root: string;
-  include_removals: boolean;
   safe: boolean;
   is_destructive: boolean;
   is_empty: boolean;
   /** Local files in the plan's scope sitting in a nested folder; a plan never moves them. */
   nested_files?: number;
+  /** Local files in the plan's scope that the remote does not hold; a plan leaves them alone. */
+  kept_here?: number;
   requires_override: boolean;
   verdict: string;
   counts: {
     fetch: number;
     supersede: number;
-    remove: number;
     incoming_bytes: number;
     backup_bytes: number;
   };
@@ -192,7 +191,7 @@ export interface ExploreDryRunFile {
 
 export interface ExploreDryRunReport {
   ok: boolean;
-  /** False when the plan only removes files — there was nothing to ask rsync. */
+  /** False when the plan transfers nothing — there was nothing to ask rsync. */
   ran: boolean;
   exit_code: number;
   error: string | null;
@@ -205,16 +204,13 @@ export interface ExploreDryRunReport {
     directories: number;
     deleted: number;
     backed_up: number;
-    removed: number;
     incoming_bytes: number;
     backup_bytes: number;
-    removed_bytes: number;
     media_new: number;
     media_replaced: number;
   };
   files: ExploreDryRunFile[];
   backups: Array<{ rel?: string; local_rel: string; local_size: number; code?: string | null }>;
-  removals: Array<{ rel?: string; local_rel: string; local_size: number; code?: string | null }>;
   warnings: string[];
   raw_tail: string;
 }

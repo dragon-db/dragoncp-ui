@@ -4,9 +4,9 @@ Execution — carry out an approved plan.
 
 Order matters and is deliberate:
 
-  1. move every superseded/removed local file into this transfer's backup
-     directory (so an upgrade whose filename changed cannot leave two copies,
-     and a removal is always recoverable),
+  1. move every local file an arriving file replaces into this transfer's
+     backup directory (so an upgrade whose filename changed cannot leave two
+     copies). Nothing else is moved: a file the remote does not hold stays,
   2. write the file list rsync will be held to,
   3. hand the run to the normal transfer pipeline, so it queues, streams
      progress, logs, and can be paused or cancelled like any other transfer.
@@ -26,14 +26,11 @@ id and nothing else.
 import os
 import shutil
 import uuid
-from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
-from actor import current_actor
 from env_flags import test_mode_enabled
 from security import PathTraversalError, assert_path_within_bounds, validate_relative_path
 from services.backups.layout import BackupPathNotConfigured
-from services.media_files import recorder as media_files_recorder
 
 
 class ExploreExecutor:
@@ -122,6 +119,13 @@ class ExploreExecutor:
         season_name = unit.get('season_name')
         season_label = unit.get('season_label') or ''
 
+        # A unit with nothing to fetch does nothing at all. The only local
+        # file a plan may move is one an arriving file replaces, so without an
+        # arrival there is nothing to move either.
+        rels = unit.get('transfers', [])
+        if not rels:
+            return False, 'nothing to download', None
+
         try:
             assert_path_within_bounds(dest_root, allowed_local)
         except PathTraversalError:
@@ -133,7 +137,7 @@ class ExploreExecutor:
         except BackupPathNotConfigured as error:
             return False, str(error), None
 
-        # --- 1. move what this season supersedes or removes ------------------
+        # --- 1. move what this season's arrivals replace ----------------------
         # TEST_MODE puts rsync into --dry-run, so nothing arrives. Moving the
         # local files anyway would strand them: the old copy gone, the new one
         # never fetched. Test mode has to skip the moves as well, or it is not
@@ -143,6 +147,9 @@ class ExploreExecutor:
         records: List[Dict] = []
         try:
             for item in unit.get('backups', []):
+                if item.get('action') != 'supersede' or item.get('rel') not in rels:
+                    # Not the copy of something arriving: it stays where it is.
+                    continue
                 rel = item['local_rel']
                 if not validate_relative_path(rel):
                     raise PathTraversalError(f"Unsafe local path in plan: {rel!r}")
@@ -175,7 +182,6 @@ class ExploreExecutor:
         self._clear_emptied_folders(moved, dest_root)
 
         # --- 2. the list rsync is held to -----------------------------------
-        rels = unit.get('transfers', [])
         work_dir = self._work_dir(transfer_id)
         files_from = os.path.join(work_dir, 'files.txt')
         try:
@@ -198,33 +204,6 @@ class ExploreExecutor:
                 'code': unit.get('codes', {}).get(rel),
                 'season_label': unit.get('season_labels', {}).get(rel),
             })
-
-        # Nothing to transfer: this season was removals only, already done.
-        #
-        # This still has to be written down. A pure removal is the run you are
-        # most likely to want to undo, and without a row here it appeared in no
-        # history and produced no backup record — the files sat in the backup
-        # directory with nothing pointing at them.
-        if not rels:
-            self.store.record_files(transfer_id, records)
-            self._record_removal_only_run(
-                transfer_id, media_type, series, season_name,
-                source_root, dest_root, len(moved),
-            )
-            engine = getattr(self.coordinator, 'sync_engine', None)
-            if engine is not None:
-                try:
-                    engine.record_finished_run(
-                        self._sync_request(record, unit, transfer_id, mode, files_from,
-                                           len(rels), len(moved)),
-                        transfer_id,
-                        f"Nothing to download: {len(moved)} file(s) moved to the backup "
-                        f"area.")
-                except Exception as error:  # noqa: BLE001 - the files are already safe
-                    print(f"⚠️  Could not record the Explore run in the pipeline: {error}")
-            return True, 'removals only', {
-                'season_label': season_label, 'transfer_id': transfer_id, 'state': 'done',
-            }
 
         # --- 3. hand it to the normal pipeline ------------------------------
         # Through the sync engine when there is one, so an approved plan shows
@@ -297,69 +276,13 @@ class ExploreExecutor:
             safety_summary=f"{checked}: {fetch}, {moved}.",
         )
 
-    def _record_removal_only_run(self, transfer_id: str, media_type: str, series: str,
-                                 season_name: Optional[str], source_root: str,
-                                 dest_root: str, moved_count: int) -> None:
-        """
-        Write down a run that moved files aside and downloaded nothing.
-
-        rsync never started, so nothing in the normal pipeline would record it.
-        A completed transfer row is what every other part of the app reads:
-        Explore's own history comes from `transfers`, and the backup index is
-        built by walking the backup directory for a transfer id. Creating the
-        row here gets both, and follows the same pattern restore already uses
-        for its synthetic run.
-        """
-        coordinator = self.coordinator
-        transfer_model = getattr(coordinator, 'transfer_model', None)
-        backups = getattr(coordinator, 'backups', None)
-        if transfer_model is None:
-            return
-
-        now = datetime.now().isoformat()
-        try:
-            transfer_model.create({
-                'transfer_id': transfer_id,
-                'media_type': media_type,
-                'folder_name': series,
-                'season_name': season_name,
-                'source_path': source_root,
-                'dest_path': dest_root,
-                'operation_type': 'explore_prune',
-                'status': 'completed',
-                'rsync_process_id': None,
-            })
-            transfer_model.update(transfer_id, {
-                'status': 'completed',
-                'progress': f"{moved_count} file(s) moved to backup. Nothing to download.",
-                'start_time': now,
-                'end_time': now,
-            })
-        except Exception as error:  # noqa: BLE001 - the files are already safe
-            print(f"⚠️  Could not record the removal-only run {transfer_id}: {error}")
-            return
-
-        # File what was moved into the backup tree, so a pure removal is listed
-        # and restorable like anything else a transfer displaces.
-        if backups is not None:
-            try:
-                backups.sort_after_transfer(transfer_id, reason='explore_prune')
-            except Exception as error:  # noqa: BLE001
-                print(f"⚠️  Could not index the backup for {transfer_id}: {error}")
-
-        # The master media table: the removed files, each linked to its copy
-        # in Backups. No rsync ran, so the sync's own hook never sees this run.
-        files = media_files_recorder()
-        if files is not None:
-            files.transfer_finished(transfer_model.get(transfer_id), actor=current_actor())
-
     @staticmethod
     def _clear_emptied_folders(moved: List[Tuple[str, str]], dest_root: str) -> None:
         """
         Remove folders a move to backup left empty, below the season folder.
 
         A file stranded in a nested folder (`Season 01/ep.mkv/ep.mkv`) that a
-        sync supersedes or removes leaves its wrapper behind, and an empty
+        sync supersedes leaves its wrapper behind, and an empty
         folder named like an episode is not a clean library. Only empty
         folders go (`rmdir` refuses anything else), and never the season
         folder itself or anything above it. A rollback recreates them: it

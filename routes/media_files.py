@@ -89,7 +89,7 @@ def api_stop():
 
 #: Filters the file list accepts; anything else lists every file.
 _LIBRARIES = ('movies', 'tvshows', 'anime')
-_FILE_STATES = ('here', 'changed', 'edited', 'removed')
+_FILE_STATES = ('here', 'changed', 'edited', 'removed', 'tba')
 
 
 @media_files_bp.route('/media-files/list')

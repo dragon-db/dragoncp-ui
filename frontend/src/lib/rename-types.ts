@@ -189,20 +189,65 @@ export interface TitleJobs {
   >;
 }
 
+/** Episodes of one series still named TBA, by the file records. */
+export interface NamedTba {
+  count: number;
+  /** Per season folder on the media server. */
+  seasons: Record<string, number>;
+}
+
+/** What `/explore/titles/<library>` answers. */
+export interface TitleLibrary {
+  /** The last title check per series folder. */
+  status: Record<string, TitleStatus>;
+  /**
+   * Episodes still named TBA per series folder, by the file records. Null
+   * while Index files has not filled this library, when the counts come from
+   * the last walk instead.
+   */
+  named: Record<string, NamedTba> | null;
+}
+
+/**
+ * One series' count from the file records: null when they hold none for it,
+ * undefined when they cannot answer for this library.
+ */
+export function namedFor(
+  named: Record<string, NamedTba> | null | undefined,
+  folder: string
+): NamedTba | null | undefined {
+  if (named == null) return undefined;
+  return named[folder] ?? null;
+}
+
 /**
  * How many files a tag should count, for a series or one of its seasons.
  *
- * Two sources: the last walk of the library (free, but only as fresh as that
- * walk) and the last title check (updated by every rename and Undo). Whichever
- * is newer answers, so a tag goes the moment a rename finishes and comes back
- * when a sync brings in another TBA episode.
+ * The count comes from the file records (`named`), which every rename, Undo
+ * and sync updates as it changes a file, so no folder is read to draw a tag.
+ * How many of them have a title ready comes from the last title check. A file
+ * renamed outside DragonCP keeps its old count until Media index's Check
+ * files records the move.
+ *
+ * While the records cannot answer (`named` undefined: the library has not
+ * been indexed), the older two sources stand in: the last walk of the library
+ * and the last title check, whichever is newer.
  */
 export function titleCounts(
   fromWalk: number | undefined,
   status: TitleStatus | undefined,
   walkedAt: string | null | undefined,
-  season?: string
+  season?: string,
+  named?: NamedTba | null
 ): { count: number; ready: number } {
+  if (named !== undefined) {
+    const count = season ? (named?.seasons[season] ?? 0) : (named?.count ?? 0);
+    if (!status) return { count, ready: 0 };
+    // A check that saw TBA files the records now say are all renamed is the
+    // older of the two: nothing it found ready is still waiting.
+    if ((named?.count ?? 0) === 0 && status.placeholders > 0) return { count, ready: 0 };
+    return { count, ready: season ? (status.seasons[season]?.ready ?? 0) : status.ready };
+  }
   const walk = fromWalk ?? 0;
   if (!status) return { count: walk, ready: 0 };
   const checked = status.checked_at ? Date.parse(status.checked_at) : NaN;

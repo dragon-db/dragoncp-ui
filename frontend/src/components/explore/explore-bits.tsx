@@ -86,7 +86,9 @@ const LABEL_META: Record<ExploreLabel, { label: string; tone: string }> = {
   NESTED: { label: "Nested", tone: NESTED_LABEL_TONE },
   MISSING: { label: "Download", tone: "text-amber-400 bg-amber-500/14" },
   UPGRADED: { label: "Upgrade", tone: "text-sky-300 bg-sky-500/15" },
-  LOCAL_ONLY: { label: "Local only", tone: "text-rose-300 bg-rose-500/14" },
+  // Not a problem and not a to-do: the media server keeps what the remote
+  // has dropped. Quiet, like "In sync".
+  LOCAL_ONLY: { label: "Kept here", tone: "text-muted-foreground bg-muted/60" },
 };
 
 /**
@@ -204,7 +206,7 @@ export function CountChips({ counts, className }: { counts: ExploreCounts; class
     { n: counts.missing, label: "missing", tone: "text-amber-400" },
     { n: counts.upgraded, label: "upgraded", tone: "text-sky-300" },
     { n: counts.nested_files ?? 0, label: "nested", tone: "text-amber-300" },
-    { n: counts.local_only, label: "extra", tone: "text-rose-300" },
+    { n: counts.local_only, label: "kept here", tone: "text-muted-foreground" },
     { n: counts.in_sync, label: "in sync", tone: "text-muted-foreground" },
   ].filter((chip) => chip.n > 0);
 
