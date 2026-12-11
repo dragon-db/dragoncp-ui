@@ -3485,9 +3485,17 @@ Auth: required.
 
 Body: `{"items": ["sonarr:123:2", "radarr:456"]}` (at most 60).
 
-Response fields: `items[]` (as above, plus `label`, `stop`, `gone`, `does`),
-`totals` (`count`, `bytes`, `frees_bytes`, `seeding_bytes`, `seeding_known`),
-`seeding_unread`, `needs_title`, `rehearsal`.
+Response fields: `items[]` (as above, plus `label`, `stop`, `gone`, `does`,
+`seen`), `totals` (`count`, `bytes`, `frees_bytes`, `seeding_bytes`,
+`seeding_known`), `seeding_unread`, `needs_title`, `rehearsal`.
+
+`seen` is a short text that stands for what this review showed for the item:
+its warnings and its exact files. The delete call sends it back, so a delete
+can only start for what was reviewed. It is empty for an item the review left
+alone.
+
+Errors: `400` when the body is not a JSON object, `items` is not a list of
+keys, nothing is picked, there are more than 60, or a key is malformed.
 
 An item's `state` can also be `titles` here: Sonarr has real titles for
 episodes still named TBA. Its `titles` is null unless a name on either server
@@ -3506,7 +3514,8 @@ Body: `{"item": "sonarr:123:2"}`.
 
 Response fields: `renamed`, `failed`, `rehearsal`, `message`.
 
-Errors: `400` for a film or an unknown key; `409` when a delete run is in
+Errors: `400` for a film, an unknown key, or a body that is not a JSON object
+with a text `item`; `409` when a delete run is in
 progress, the season is busy, a transfer is writing into the series, or
 nothing has a title waiting any more.
 
@@ -3516,13 +3525,24 @@ mode the run is a rehearsal and changes nothing.
 
 Auth: required, and the signed-in admin's password again in the body.
 
-Body: `{"items": [...], "typed": {"<key>": "<title>"}, "password": "..."}`.
-`typed` carries the title for every item that is not clear to delete.
+Body: `{"items": [...], "seen": {"<key>": "<seen>"}, "typed": {"<key>":
+"<title>"}, "password": "..."}`. `seen` carries, for every item, the `seen`
+text its review returned. `typed` carries the title for every item that is not
+clear to delete.
 
-Errors, each with a `code`:
-- `400 PASSWORD_NEEDED`
+The items are read again before the run starts. The call is refused when an
+item has no `seen`, when its files are not the ones the review listed, or when
+it has a warning the review did not show. A typed title therefore only
+confirms the warnings that were on screen.
+
+Errors, each with a `code` where one is listed:
+- `400` when the body is not a JSON object or `items` is not a list of keys
+- `400 PASSWORD_NEEDED` when the password is missing, empty or not text
 - `403 INVALID_CREDENTIALS` (403, not 401, so the browser keeps the session)
-- `429 TOO_MANY_ATTEMPTS` (the login lock-out)
+- `429 TOO_MANY_ATTEMPTS` (the login lock-out; a correct password clears the
+  count, as on the login page)
+- `409 REVIEW_CHANGED` when an item is not as it was reviewed. Nothing is
+  deleted; review again
 - `400 TITLE_NEEDED` when a title was not typed
 - `409` when a run is already going, or nothing given can be deleted now
 

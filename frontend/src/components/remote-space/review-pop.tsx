@@ -164,12 +164,23 @@ function Review({
     if (!ready) return;
     setRefused(null);
     start.mutate(
-      { items: can.map((item) => item.key), typed, password },
+      {
+        items: can.map((item) => item.key),
+        typed,
+        seen: Object.fromEntries(can.map((item) => [item.key, item.seen])),
+        password,
+      },
       {
         onSuccess: onStarted,
         onError: (error) => {
           const code = (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
           const wrong = code === "INVALID_CREDENTIALS" || code === "TOO_MANY_ATTEMPTS";
+          if (code === "REVIEW_CHANGED") {
+            // Something changed after this review was read. Show it as it is
+            // now, and ask for the titles again: they confirmed the old one.
+            setTyped({});
+            review.mutate(keys);
+          }
           setRefused({
             text: errorText(error, "The server did not answer. Nothing was deleted."),
             password: wrong,

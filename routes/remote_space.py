@@ -47,6 +47,25 @@ def _address() -> str:
     return forwarded.split(',')[0].strip() if forwarded else (request.remote_addr or '')
 
 
+def _body():
+    """The request's JSON object, or None when it is anything else."""
+    payload = request.get_json(silent=True)
+    return payload if isinstance(payload, dict) else None
+
+
+def _items(payload):
+    """The ticked keys as a list of text, or None when that is not what was sent."""
+    items = payload.get('items')
+    if items is None:
+        return []
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        return None
+    return items
+
+
+_BAD_BODY = 'That request could not be read. Reload the page and try again.'
+
+
 def _answer(call):
     try:
         return jsonify({'success': True, **call()})
@@ -85,8 +104,11 @@ def api_remote_space_review():
     problem = _guard()
     if problem:
         return problem
-    payload = request.get_json(silent=True) or {}
-    return _answer(lambda: _service.review(payload.get('items') or []))
+    payload = _body()
+    items = _items(payload) if payload is not None else None
+    if items is None:
+        return _refuse(_BAD_BODY, 400)
+    return _answer(lambda: _service.review(items))
 
 
 @remote_space_bp.route('/remote-space/rename', methods=['POST'])
@@ -96,8 +118,10 @@ def api_remote_space_rename():
     problem = _guard()
     if problem:
         return problem
-    payload = request.get_json(silent=True) or {}
-    return _answer(lambda: _service.rename_titles(str(payload.get('item') or '')))
+    payload = _body()
+    if payload is None or not isinstance(payload.get('item') or '', str):
+        return _refuse(_BAD_BODY, 400)
+    return _answer(lambda: _service.rename_titles(payload.get('item') or ''))
 
 
 @remote_space_bp.route('/remote-space/delete', methods=['POST'])
@@ -107,10 +131,13 @@ def api_remote_space_delete():
     problem = _guard()
     if problem:
         return problem
-    payload = request.get_json(silent=True) or {}
+    payload = _body()
+    items = _items(payload) if payload is not None else None
+    if items is None:
+        return _refuse(_BAD_BODY, 400)
     password = payload.get('password') or ''
     username = (g.current_account or {}).get('username') or ''
-    if not password:
+    if not isinstance(password, str) or not password:
         return _refuse('Enter your password to confirm.', 400, 'PASSWORD_NEEDED')
 
     address = _address()
@@ -127,9 +154,12 @@ def api_remote_space_delete():
         # signs the admin out, which would lose what they had ticked.
         return _refuse('That password is not right. Nothing was deleted.', 403,
                        'INVALID_CREDENTIALS')
+    # As a sign-in does: a right password clears the count, so a typo last
+    # week and another today do not add up to a lockout.
+    login_guard.record_success(username, address)
 
     def start():
-        job = _service.start(payload.get('items') or [], payload.get('typed') or {})
+        job = _service.start(items, payload.get('typed'), payload.get('seen'))
         return {'job': job}
     return _answer(start)
 

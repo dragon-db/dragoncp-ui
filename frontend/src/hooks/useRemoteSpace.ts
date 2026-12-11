@@ -67,6 +67,8 @@ export function useSpaceDelete() {
     mutationFn: async (body: {
       items: string[];
       typed: Record<string, string>;
+      /** Each item's `seen` from the review the admin is looking at. */
+      seen: Record<string, string>;
       password: string;
     }) => (await api.post<{ job: SpaceJob }>("/remote-space/delete", body)).data.job,
   });

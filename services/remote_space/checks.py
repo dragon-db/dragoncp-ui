@@ -199,6 +199,36 @@ def season_exact(season: Optional[Dict[str, Any]], files: int) -> Tuple[bool, st
     return True, 'On the media server.'
 
 
+def files_matched(files: List[Dict[str, Any]], episodes: List[Dict[str, Any]],
+                  season: Optional[Dict[str, Any]]) -> Tuple[bool, str]:
+    """Is every remote file of the season one the comparison found here.
+
+    `season_exact` counts episodes, and the comparison walks episodes too. So a
+    file no episode names is compared by nobody, and an episode naming a file
+    the list does not hold was compared with nothing: both happen when an
+    import lands between Sonarr's two answers. Every file that would be
+    deleted has to belong to an episode that is in sync, or this says no.
+    """
+    number = (season or {}).get('season_number')
+    states = {row.get('episode_number'): row.get('state')
+              for row in (season or {}).get('episodes') or []}
+    owners: Dict[Any, List[Any]] = {}
+    for episode in episodes or []:
+        if isinstance(episode, dict) and episode.get('seasonNumber') == number \
+                and episode.get('episodeFileId'):
+            owners.setdefault(episode['episodeFileId'], []).append(episode.get('episodeNumber'))
+    listed = {record.get('id') for record in files or []}
+    loose = sum(1 for record in files or []
+                if not owners.get(record.get('id'))
+                or any(states.get(n) != cmp.IN_SYNC for n in owners[record.get('id')]))
+    unlisted = sum(1 for file_id in owners if file_id not in listed)
+    if not (loose or unlisted):
+        return True, 'On the media server.'
+    count = loose or unlisted
+    return False, (f"{_plural(count, 'file')} on the remote server could not be matched to an "
+                   f"episode on the media server. Sonarr may be importing: check it again.")
+
+
 def film_exact(result: Dict[str, Any]) -> Tuple[bool, str]:
     state = ((result or {}).get('movie') or {}).get('state')
     if state == cmp.IN_SYNC:

@@ -31,6 +31,7 @@ Rules that do not bend:
   * A run cut short by a restart is closed and left for a person.
 """
 
+import hashlib
 import logging
 import threading
 import time
@@ -93,6 +94,42 @@ def parse_key(key: str) -> Tuple[str, str, Optional[int]]:
 
 def _public(plan: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in plan.items() if not k.startswith('_')}
+
+
+def _no_id(service: str, count: int) -> str:
+    return (f"{service} lists {count} file{'s' if count != 1 else ''} of it without an id, "
+            f"so {'they' if count != 1 else 'it'} cannot be deleted through {service}. "
+            f"Nothing is deleted or unmonitored.")
+
+
+def _kinds(plan: Dict[str, Any]) -> frozenset:
+    return frozenset(w.get('kind') for w in plan.get('warnings') or [])
+
+
+def _seen(plan: Dict[str, Any]) -> str:
+    """What a review showed of one item: its warnings, and exactly which files.
+
+    Sent back with the delete, so a title typed for one warning cannot confirm
+    another, and files that appeared afterwards are not deleted unseen. Not a
+    secret: it ties the request to what was on the screen.
+    """
+    ids = sorted(str(i) for i in plan.get('_file_ids') or [])
+    digest = hashlib.sha256('\n'.join(ids).encode('utf-8')).hexdigest()[:16]
+    return f"{','.join(sorted(_kinds(plan)))}|{len(ids)}|{digest}"
+
+
+def _changed_since(seen: Any, plan: Dict[str, Any]) -> str:
+    """Why this item is not what the admin reviewed, or '' when it still is."""
+    parts = seen.split('|') if isinstance(seen, str) else []
+    if len(parts) != 3:
+        return 'It has not been reviewed.'
+    if parts[1:] != _seen(plan).split('|')[1:]:
+        return 'The files on the remote server are not the ones the review listed.'
+    shown = {kind for kind in parts[0].split(',') if kind}
+    for warning in plan.get('warnings') or []:
+        if warning.get('kind') not in shown:
+            return f"{warning.get('text') or 'It has a new warning.'}"
+    return ''
 
 
 def _same_title(typed: Any, title: str) -> bool:
@@ -179,7 +216,11 @@ class RemoteSpace:
                 code, out, err = manager.run_command(command, timeout=45)
             except Exception as error:  # noqa: BLE001
                 return None, f"Could not read the remote server ({error})"
-            if code != 0 and not out:
+            if code != 0:
+                # The command itself always ends 0 (a missing file is not an
+                # error), so anything else is the session: a timeout, a dropped
+                # link. What arrived before it is a partial list, and a file
+                # missing from a partial list is not a file that is gone.
                 return None, f"Could not read the remote server ({err or f'exit {code}'})"
             found.update(links.parse_stat(out))
         return found, ''
@@ -458,7 +499,7 @@ class RemoteSpace:
                 'label': f"{label} · {checks.season_label(season)}", 'season_number': season,
                 'files': 0, 'bytes': 0, 'seeding_bytes': None, 'frees_bytes': 0,
                 'state': checks.BUSY, 'why': stop, 'warnings': [], 'stop': stop, 'gone': False,
-                'titles': None,
+                'titles': None, 'seen': '',
                 'does': '', '_paths': [], '_file_ids': [], '_local': [], '_rename': []}
 
     def _inspect(self, key: str, now: datetime, live: List[Dict[str, Any]],
@@ -527,8 +568,12 @@ class RemoteSpace:
         out['local'] = local
 
         if source == SOURCE_SONARR:
-            ok_episodes, episodes = adapter.episodes(service_id)
+            # Files first. An import landing between the two answers then
+            # shows as an episode naming a file the list does not hold, which
+            # `checks.files_matched` refuses. Read the other way round, the
+            # new file would be in the list to delete and compared by nobody.
             ok_files, files = adapter.episode_files(service_id)
+            ok_episodes, episodes = adapter.episodes(service_id)
             if not (ok_episodes and ok_files):
                 out['error'] = f"{name} did not answer."
                 return out
@@ -578,6 +623,9 @@ class RemoteSpace:
             season_result = next((s for s in got['compared'].get('seasons') or []
                                   if s['season_number'] == season), None)
             here = checks.season_exact(season_result, len(files))
+            if here[0]:
+                matched = checks.files_matched(files, got['episodes'], season_result)
+                here = here if matched[0] else matched
             seasons_meta = []
             for meta in row.get('seasons') or []:
                 stats = meta.get('statistics') or {}
@@ -601,6 +649,8 @@ class RemoteSpace:
             file_ids = [f.get('id') for f in files if f.get('id') is not None]
             size = sum(int(f.get('size') or 0) for f in files)
             count = len(files)
+            if len(file_ids) != count:
+                return self._stopped(key, title, season, _no_id(name, count - len(file_ids)))
             if folder and season_result:
                 for episode in season_result.get('episodes') or []:
                     ours = episode.get('local_file') or {}
@@ -615,6 +665,8 @@ class RemoteSpace:
             titles = None
             movie_file = row.get('movieFile') if isinstance(row.get('movieFile'), dict) else {}
             has_file = bool(row.get('hasFile')) and bool(movie_file)
+            if has_file and movie_file.get('id') in (None, ''):
+                return self._stopped(key, title, season, _no_id(name, 1))
             here = checks.film_exact(got['compared'])
             ended = (True, '')
             holding = None if shared['busy'] is None else shared['busy'].get(
@@ -643,7 +695,7 @@ class RemoteSpace:
             busy=motion, here=here, ended=ended,
             titles=(not (titles and titles['hold']), (titles or {}).get('text') or ''))
         label = f"{title} · {checks.season_label(season)}"
-        return {
+        return self._with_seen({
             'key': key, 'title': title, 'what': checks.season_label(season), 'label': label,
             'season_number': season, 'source': source, 'service': name,
             'files': count, 'bytes': size, 'seeding_bytes': None, 'frees_bytes': size,
@@ -655,7 +707,12 @@ class RemoteSpace:
             '_rename': (titles or {}).get('_rename') or [],
             '_paths': paths, '_file_ids': file_ids, '_local': local_files,
             '_service_id': got['service_id'], '_adapter': adapter,
-        }
+        })
+
+    @staticmethod
+    def _with_seen(plan: Dict[str, Any]) -> Dict[str, Any]:
+        plan['seen'] = _seen(plan)
+        return plan
 
     def _titles(self, got: Dict[str, Any], folder: Optional[Dict[str, Any]],
                 season: Optional[int], files: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -865,9 +922,16 @@ class RemoteSpace:
     def latest_job(self) -> Optional[Dict[str, Any]]:
         return self.store.latest_job()
 
-    def start(self, keys: List[str], typed: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Begin a delete run for what an admin reviewed. Returns the run."""
+    def start(self, keys: List[str], typed: Optional[Dict[str, Any]] = None,
+              seen: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Begin a delete run for what an admin reviewed. Returns the run.
+
+        `seen` is each item's `seen` value from the review. An item that has
+        gained a warning or changed its files since is refused, so the title an
+        admin typed confirms what they read and nothing else.
+        """
         typed = typed if isinstance(typed, dict) else {}
+        seen = seen if isinstance(seen, dict) else {}
         with self._lock:
             if self.store.running_job() is not None:
                 raise Refused('A remote cleanup is already running. Wait for it to finish.',
@@ -877,6 +941,12 @@ class RemoteSpace:
             if not can:
                 raise Refused('Nothing here can be deleted right now. '
                               + (plans[0]['stop'] or plans[0]['why']), 409)
+            for plan in can:
+                changed = _changed_since(seen.get(plan['key']), plan)
+                if changed:
+                    raise Refused(f"“{plan['label']}” is not as it was reviewed: {changed} "
+                                  f"Review it again. Nothing was deleted.", 409,
+                                  code='REVIEW_CHANGED')
             confirmed = []
             for plan in can:
                 if plan['state'] == checks.CLEAR:
@@ -899,9 +969,13 @@ class RemoteSpace:
                 'items': [dict(_public(plan), status='waiting', step=None, message='',
                                confirmed=plan['key'] in confirmed) for plan in plans],
             }
+            # What each item may still be when its turn comes: the warnings
+            # accepted here and no file beyond these.
+            held = {plan['key']: {'typed': plan['key'] in confirmed, 'kinds': _kinds(plan),
+                                  'ids': frozenset(plan['_file_ids'])} for plan in can}
             self.store.create_job(job)
             self._thread = threading.Thread(
-                target=self._run, args=(job, actor, set(confirmed)),
+                target=self._run, args=(job, actor, held),
                 name='remote-cleanup', daemon=True)
             self._thread.start()
         return job
@@ -913,12 +987,12 @@ class RemoteSpace:
             log.exception('Could not save the remote cleanup run')
         self._emit('remote_space_job', job)
 
-    def _run(self, job: Dict[str, Any], actor, confirmed: set) -> None:
+    def _run(self, job: Dict[str, Any], actor, held: Dict[str, Dict[str, Any]]) -> None:
         try:
             with acting_as(actor):
                 for item in job['items']:
                     try:
-                        self._run_item(job, item, confirmed)
+                        self._run_item(job, item, held.get(item['key']))
                     except Exception as error:  # noqa: BLE001 - one item never stops the run
                         log.exception('Remote cleanup failed on %s', item.get('key'))
                         item.update(status='failed', step=None, message=(
@@ -943,7 +1017,8 @@ class RemoteSpace:
                        target_type='remote_space', target_id=item['key'],
                        target_label=item['label'], detail={'reason': message})
 
-    def _run_item(self, job: Dict[str, Any], item: Dict[str, Any], confirmed: set) -> None:
+    def _run_item(self, job: Dict[str, Any], item: Dict[str, Any],
+                  held: Optional[Dict[str, Any]]) -> None:
         item.update(status='running', step=0, message='')
         self._save(job)
 
@@ -956,9 +1031,22 @@ class RemoteSpace:
             return self._skip(item, 'It is already gone from the remote server.')
         if plan['stop']:
             return self._skip(item, f"{plan['stop']} Nothing was deleted or unmonitored.")
-        if plan['state'] != checks.CLEAR and item['key'] not in confirmed:
-            return self._skip(item, f"It is no longer clear to delete: {plan['why']} "
+        if held is None:
+            return self._skip(item, 'It could not be deleted when this run started. Review it '
+                                    'again. Nothing was deleted or unmonitored.')
+        extra = len(set(plan['_file_ids']) - held['ids'])
+        if extra:
+            return self._skip(item, f"{extra} file{'s' if extra != 1 else ''} appeared on the "
+                                    f"remote server after it was reviewed. Review it again. "
                                     f"Nothing was deleted or unmonitored.")
+        fresh = next((w for w in plan['warnings'] if w['kind'] not in held['kinds']), None)
+        if fresh or (plan['state'] != checks.CLEAR and not held['typed']):
+            return self._skip(item, f"It is no longer clear to delete: "
+                                    f"{fresh['text'] if fresh else plan['why']} "
+                                    f"Nothing was deleted or unmonitored.")
+        if not plan['_file_ids']:
+            return self._skip(item, 'It has no file that can be deleted. Nothing was deleted '
+                                    'or unmonitored.')
 
         adapter, service, season = plan['_adapter'], plan['service'], plan['season_number']
         size_words = format_size(plan['frees_bytes'])
@@ -966,7 +1054,7 @@ class RemoteSpace:
                       if plan['seeding_bytes'] else '')
         detail = {'files': plan['files'], 'bytes': plan['bytes'],
                   'frees_bytes': plan['frees_bytes'], 'seeding_bytes': plan['seeding_bytes'],
-                  'state': plan['state'], 'confirmed_by_title': item['key'] in confirmed}
+                  'state': plan['state'], 'confirmed_by_title': held['typed']}
 
         if job['rehearsal']:
             item.update(status='rehearsed', step=None, message=(
@@ -1012,7 +1100,17 @@ class RemoteSpace:
 
         item['step'] = 3
         self._save(job)
-        left, checked = self._confirm_gone(plan)
+        left, checked, answered = self._confirm_gone(plan)
+        if not left and not (checked or answered):
+            item.update(status='failed', step=None, message=(
+                f"{service} accepted the delete, but neither {service} nor the remote server "
+                f"could be read afterwards, so it is not confirmed. It is unmonitored in "
+                f"{service}. Check it by hand."))
+            record_failure('storage.remote_delete',
+                           f"Could not confirm deleting {item['label']} from the remote server",
+                           target_type='remote_space', target_id=item['key'],
+                           target_label=item['label'], detail=dict(detail, unconfirmed=True))
+            return None
         if left:
             item.update(status='failed', step=None, message=(
                 f"{service} accepted the delete, but {left} file{'s' if left != 1 else ''} "
@@ -1030,7 +1128,9 @@ class RemoteSpace:
             (f"Freed {size_words}.{held_words}" if not unread
              else 'Deleted. How much it freed could not be read.')
             + ('' if checked else f" Confirmed by {service} only: the remote server could "
-                                  f"not be read.")))
+                                  f"not be read.")
+            + ('' if answered else f" Confirmed on the remote server only: {service} did not "
+                                   f"answer.")))
         self._history(plan, item['label'])
         record('storage.remote_delete',
                f"Deleted {item['label']} from the remote server",
@@ -1038,27 +1138,34 @@ class RemoteSpace:
                detail=dict(detail, freed_bytes=freed))
         return None
 
-    def _confirm_gone(self, plan: Dict[str, Any]) -> Tuple[int, bool]:
-        """(files still there, whether the remote disk itself was read)."""
+    def _confirm_gone(self, plan: Dict[str, Any]) -> Tuple[int, bool, bool]:
+        """(files still there, the remote disk was read, the service answered).
+
+        Nothing left only counts when at least one side said so. With both
+        unreadable there is nothing to go on, so it keeps asking and, if that
+        never changes, the caller reports the delete as unconfirmed.
+        """
         adapter, season = plan['_adapter'], plan['season_number']
-        left, checked = 0, False
+        left, checked, answered = 0, False, False
         for attempt in range(CONFIRM_TRIES):
             if season is None:
                 ok, row = adapter.item(plan['_service_id'])
-                listed = 1 if (ok and row and row.get('hasFile')) else 0
+                answered = bool(ok and row)
+                listed = 1 if (answered and row.get('hasFile')) else 0
             else:
                 ok, files = adapter.episode_files(plan['_service_id'])
+                answered = bool(ok)
                 ids = set(plan['_file_ids'])
-                listed = sum(1 for f in files if f.get('id') in ids) if ok else 0
+                listed = sum(1 for f in files if f.get('id') in ids) if answered else 0
             found, _ = self._stat(plan['_paths'])
-            checked = found is not None
+            checked = found is not None and bool(plan['_paths'])
             on_disk = len(found) if found else 0
             left = max(listed, on_disk)
-            if not left:
+            if not left and (checked or answered):
                 break
             if attempt + 1 < CONFIRM_TRIES:
                 self._sleep(CONFIRM_WAIT_SECONDS)
-        return left, checked
+        return left, checked, answered
 
     def _history(self, plan: Dict[str, Any], label: str) -> None:
         """One line on each matching file here: its remote copy is gone."""

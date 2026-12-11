@@ -39,6 +39,11 @@ before the remote server stops. And a way to free space on the remote server.
 - "Still airing" and "Not on the media server" are warnings: typing the title
   overrides them. Something syncing, downloading or importing cannot be
   deleted, and neither can anything while the service's recycle bin is on.
+- **A delete is for what was reviewed.** If a season gains a file or a
+  warning between the review and the delete, the delete is refused and the
+  review runs again; the same is checked right before each item's turn. A
+  delete that neither Sonarr/Radarr nor the remote server can confirm is
+  reported as failed, never as deleted.
 - The page shows how much each delete frees now and how much stays until its
   torrent is removed.
 - Each delete is in Activity, in the file's history on Media index, and on

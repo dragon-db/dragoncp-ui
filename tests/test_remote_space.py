@@ -107,6 +107,30 @@ class CheckTests(unittest.TestCase):
                          {'state': checks.CLEAR, 'why': 'On the media server. Series ended.',
                           'warnings': []})
 
+    def test_every_remote_file_must_belong_to_an_episode_that_is_here(self):
+        season = {'season_number': 1, 'episodes': [
+            {'episode_number': 1, 'state': cmp.IN_SYNC},
+            {'episode_number': 2, 'state': cmp.IN_SYNC}]}
+        episodes = [{'seasonNumber': 1, 'episodeNumber': 1, 'episodeFileId': 11},
+                    {'seasonNumber': 1, 'episodeNumber': 2, 'episodeFileId': 12},
+                    {'seasonNumber': 2, 'episodeNumber': 1, 'episodeFileId': 21}]
+        files = [{'id': 11}, {'id': 12}]
+        self.assertEqual(checks.files_matched(files, episodes, season),
+                         (True, 'On the media server.'))
+        # One file standing for two episodes is still one matched file.
+        double = episodes[:1] + [dict(episodes[1], episodeFileId=11)]
+        self.assertTrue(checks.files_matched([{'id': 11}], double, season)[0])
+        # A file no episode names: it arrived after the episodes were read.
+        ok, words = checks.files_matched(files + [{'id': 13}], episodes, season)
+        self.assertFalse(ok)
+        self.assertIn('1 file on the remote server could not be matched', words)
+        # An episode naming a file the list does not hold: compared with nothing.
+        self.assertFalse(checks.files_matched([{'id': 11}], episodes, season)[0])
+        # A file whose episode is not in sync is not accounted for either.
+        behind = dict(season, episodes=[season['episodes'][0],
+                                        {'episode_number': 2, 'state': cmp.MISSING_HERE}])
+        self.assertFalse(checks.files_matched(files, episodes, behind)[0])
+
     def test_a_sync_reading_inside_the_title_folder_counts(self):
         self.assertTrue(checks.same_folder('/r/tv/Example Show/Season 02', '/r/tv/Example Show'))
         self.assertTrue(checks.same_folder('/r/tv/Example Show', '/r/tv/Example Show/'))
@@ -292,6 +316,47 @@ class FakeSonarr:
         return ''
 
 
+class FakeRadarr:
+    """Radarr holding one film that was never synced, its file record lacking an id."""
+
+    display_name = 'Radarr'
+    external_id_field = 'tmdbId'
+
+    def __init__(self):
+        self.calls = []
+        self.files = []     # what FakeSession reads from the remote disk
+        self.movie_file = {'size': 5 * GIB, 'relativePath': 'film.mkv',
+                           'path': '/r/films/Example Film (2024)/film.mkv'}
+
+    def item(self, service_id):
+        row = {'id': 7, 'tmdbId': 55, 'title': 'Example Film', 'year': 2024,
+               'path': '/r/films/Example Film (2024)', 'hasFile': bool(self.movie_file)}
+        if self.movie_file:
+            row['movieFile'] = dict(self.movie_file)
+        return True, row
+
+    def recycle_bin(self):
+        return ''
+
+    def queue_all(self):
+        return True, []
+
+    def classify_row(self, row):
+        return {'holds': True}
+
+    def unmonitor_movie(self, movie_id):
+        self.calls.append(('unmonitor', movie_id))
+        return True, 'Unmonitored'
+
+    def delete_movie_file(self, file_id):
+        self.calls.append(('delete', file_id))
+        self.movie_file = None
+        return True, 'ok'
+
+    def web_url(self, row):
+        return ''
+
+
 class FakeLocal:
     """The media server: season 1 complete, season 2 complete, same sizes."""
 
@@ -377,10 +442,22 @@ class RunTests(unittest.TestCase):
             clock=lambda: NOW, notify=self.announced.append, test_mode=rehearse,
             sleep=lambda seconds: None)
 
-    def run_and_wait(self, service, keys, typed=None):
-        job = service.start(keys, typed)
+    @staticmethod
+    def seen(service, keys):
+        """What the review showed, which the page sends back with the delete."""
+        return {item['key']: item['seen'] for item in service.review(keys)['items']}
+
+    def run_and_wait(self, service, keys, typed=None, seen=None):
+        job = service.start(keys, typed, self.seen(service, keys) if seen is None else seen)
         service._thread.join(10)
         return self.store.get_job(job['job_id'])
+
+    def start_held(self, service, keys, typed=None):
+        """Start a run but hold its thread, so the world can change before its turn."""
+        seen = self.seen(service, keys)
+        with mock.patch('services.remote_space.service.threading.Thread') as thread:
+            job = service.start(keys, typed, seen)
+        return job, thread.call_args.kwargs['args']
 
     def test_the_review_reads_each_season_file_by_file(self):
         review = self.service(linked=['/r/tv/Example Show/Season 01/a.mkv']).review(
@@ -412,11 +489,12 @@ class RunTests(unittest.TestCase):
 
     def test_an_item_that_is_not_clear_needs_its_title_typed(self):
         service = self.service()
+        seen = self.seen(service, ['sonarr:900:2'])
         with self.assertRaises(Refused) as refused:
-            service.start(['sonarr:900:2'])
+            service.start(['sonarr:900:2'], None, seen)
         self.assertEqual(refused.exception.code, 'TITLE_NEEDED')
         with self.assertRaises(Refused):
-            service.start(['sonarr:900:2'], {'sonarr:900:2': 'Another Show'})
+            service.start(['sonarr:900:2'], {'sonarr:900:2': 'Another Show'}, seen)
         self.assertEqual(self.sonarr.calls, [])
         job = self.run_and_wait(service, ['sonarr:900:2'], {'sonarr:900:2': ' example show '})
         self.assertEqual(job['items'][0]['status'], 'deleted')
@@ -482,6 +560,209 @@ class RunTests(unittest.TestCase):
         self.assertTrue(review['items'][0]['gone'])
         self.assertEqual(review['totals']['count'], 0)
 
+    # -- a delete is tied to what was reviewed -------------------------------
+
+    def season_two_not_here(self, service):
+        """Season 2's only episode has no copy on the media server any more."""
+        local = FakeLocal()
+        files = local.files_of(None)
+        files['files'] = [f for f in files['files'] if f['folder_season'] != 2]
+        local.files_of = lambda folder: files
+        service.index.local = local
+
+    def one_more_file(self, service, season=1, file_id=13):
+        """Sonarr imports one more episode file, and a sync has brought it here too:
+        still clear to delete, but not what the admin reviewed."""
+        local = FakeLocal()
+        files = local.files_of(None)
+        files['files'].append({
+            'name': 'new.mkv', 'relative_path': f"Season {season:02d}/new.mkv",
+            'folder': f"Season {season:02d}", 'folder_season': season, 'size': GIB,
+            'keys': [(season, 9)], 'coded': True})
+        local.files_of = lambda folder: files
+        service.index.local = local
+        self.sonarr.files.append({
+            'id': file_id, 'seasonNumber': season, 'size': GIB,
+            'relativePath': f"Season {season:02d}/new.mkv",
+            'path': f"/r/tv/Example Show/Season {season:02d}/new.mkv"})
+        before = self.sonarr.episodes(5)[1]
+        extra = {'seasonNumber': season, 'episodeNumber': 9, 'hasFile': True,
+                 'episodeFileId': file_id, 'airDateUtc': '2025-02-01T00:00:00Z'}
+        self.sonarr.episodes = lambda series_id: (True, before + [extra])
+
+    def test_a_delete_that_was_not_reviewed_is_refused(self):
+        service = self.service()
+        for seen in (None, {}, {'sonarr:900:1': 'made up'}, {'sonarr:900:1': 7}):
+            with self.assertRaises(Refused) as refused:
+                service.start(['sonarr:900:1'], None, seen)
+            self.assertEqual((refused.exception.code, refused.exception.status),
+                             ('REVIEW_CHANGED', 409))
+        self.assertEqual(self.sonarr.calls, [])
+        self.assertIsNone(self.store.running_job())
+
+    def test_a_title_typed_for_one_warning_does_not_confirm_a_new_one(self):
+        service = self.service()
+        seen = self.seen(service, ['sonarr:900:2'])       # reviewed as "still airing"
+        self.season_two_not_here(service)                 # now also the only copy
+        with self.assertRaises(Refused) as refused:
+            service.start(['sonarr:900:2'], {'sonarr:900:2': 'Example Show'}, seen)
+        self.assertEqual(refused.exception.code, 'REVIEW_CHANGED')
+        self.assertIn('Never synced to the media server', refused.exception.message)
+        self.assertEqual(self.sonarr.calls, [])
+        # Reviewed again, with the new warning on the screen, the title confirms it.
+        job = self.run_and_wait(service, ['sonarr:900:2'], {'sonarr:900:2': 'Example Show'})
+        self.assertEqual(job['items'][0]['status'], 'deleted')
+
+    def test_files_that_changed_after_the_review_are_refused(self):
+        service = self.service()
+        seen = self.seen(service, ['sonarr:900:1'])
+        self.one_more_file(service)
+        with self.assertRaises(Refused) as refused:
+            service.start(['sonarr:900:1'], None, seen)
+        self.assertEqual(refused.exception.code, 'REVIEW_CHANGED')
+        self.assertIn('not the ones the review listed', refused.exception.message)
+        self.assertEqual(self.sonarr.calls, [])
+
+    def test_a_warning_that_appears_while_the_run_waits_skips_the_item(self):
+        service = self.service()
+        job, args = self.start_held(service, ['sonarr:900:2'], {'sonarr:900:2': 'Example Show'})
+        self.season_two_not_here(service)
+        service._run(*args)
+        item = self.store.get_job(job['job_id'])['items'][0]
+        self.assertEqual(item['status'], 'skipped')
+        self.assertIn('no longer clear to delete: Never synced', item['message'])
+        self.assertEqual(self.sonarr.calls, [])
+
+    def test_a_file_that_appears_while_the_run_waits_skips_the_item(self):
+        service = self.service()
+        job, args = self.start_held(service, ['sonarr:900:1'])
+        self.one_more_file(service)
+        service._run(*args)
+        item = self.store.get_job(job['job_id'])['items'][0]
+        self.assertEqual(item['status'], 'skipped')
+        self.assertIn('1 file appeared on the remote server after it was reviewed',
+                      item['message'])
+        self.assertEqual(self.sonarr.calls, [])
+
+    def test_an_item_stopped_at_the_start_is_not_deleted_later_in_the_run(self):
+        service = self.service()
+        self.sonarr.queue = [{'seriesId': 5, 'seasonNumber': 1}]
+        job, args = self.start_held(service, ['sonarr:900:1', 'sonarr:900:2'],
+                                    {'sonarr:900:2': 'Example Show'})
+        self.sonarr.queue = []                            # the import finishes meanwhile
+        service._run(*args)
+        items = self.store.get_job(job['job_id'])['items']
+        self.assertEqual([i['status'] for i in items], ['skipped', 'deleted'])
+        self.assertIn('could not be deleted when this run started', items[0]['message'])
+        self.assertEqual(self.sonarr.calls, [('unmonitor', 5, 2), ('delete', (21,))])
+
+    # -- every file to delete was compared -----------------------------------
+
+    def test_the_files_are_read_before_the_episodes(self):
+        order = []
+        files, episodes = self.sonarr.episode_files, self.sonarr.episodes
+        self.sonarr.episode_files = lambda sid: (order.append('files'), files(sid))[1]
+        self.sonarr.episodes = lambda sid: (order.append('episodes'), episodes(sid))[1]
+        self.service().review(['sonarr:900:1'])
+        self.assertEqual(order, ['files', 'episodes'])
+
+    def test_a_file_no_episode_names_is_never_clear_to_delete(self):
+        # An upgrade landed: the file list holds the new file, while the
+        # episode still names the old one. Nothing here was compared with it.
+        self.sonarr.files[1] = {'id': 13, 'seasonNumber': 1, 'size': 9 * GIB,
+                                'relativePath': 'Season 01/b.2160p.mkv',
+                                'path': '/r/tv/Example Show/Season 01/b.2160p.mkv'}
+        service = self.service()
+        item = service.review(['sonarr:900:1'])['items'][0]
+        self.assertEqual(item['state'], checks.NOT_LOCAL)
+        self.assertIn('could not be matched to an episode on the media server', item['why'])
+        with self.assertRaises(Refused) as refused:
+            service.start(['sonarr:900:1'], None, {'sonarr:900:1': item['seen']})
+        self.assertEqual(refused.exception.code, 'TITLE_NEEDED')
+        self.assertEqual(self.sonarr.calls, [])
+
+    # -- confirming it is gone ------------------------------------------------
+
+    def unreadable_after_delete(self, service, sonarr=True, disk=True):
+        """After the delete, Sonarr and/or the remote disk stop answering."""
+        deleted = lambda: any(call[0] == 'delete' for call in self.sonarr.calls)  # noqa: E731
+        files, run = self.sonarr.episode_files, service.session.run_command
+        if sonarr:
+            self.sonarr.episode_files = lambda sid: (False, []) if deleted() else files(sid)
+        if disk:
+            service.session.run_command = lambda command, **kw: (
+                (124, '', 'Timed out') if deleted() else run(command, **kw))
+
+    def test_a_delete_nobody_could_confirm_is_not_reported_as_deleted(self):
+        service = self.service()
+        self.unreadable_after_delete(service)
+        job = self.run_and_wait(service, ['sonarr:900:1'])
+        item = job['items'][0]
+        self.assertEqual(item['status'], 'failed')
+        self.assertIn('it is not confirmed', item['message'])
+        self.assertIn('Check it by hand', item['message'])
+        self.assertEqual(job['freed_bytes'], 0)
+        self.assertEqual(self.history.lines, [])
+        self.assertEqual(self.announced, [])
+
+    def test_one_side_confirming_is_enough_and_says_which(self):
+        service = self.service()
+        self.unreadable_after_delete(service, disk=False)
+        item = self.run_and_wait(service, ['sonarr:900:1'])['items'][0]
+        self.assertEqual(item['status'], 'deleted')
+        self.assertIn('Confirmed on the remote server only: Sonarr did not answer',
+                      item['message'])
+        self.assertNotIn('Confirmed by Sonarr only', item['message'])
+
+        self.setUp()
+        service = self.service()
+        self.unreadable_after_delete(service, sonarr=False)
+        item = self.run_and_wait(service, ['sonarr:900:1'])['items'][0]
+        self.assertEqual(item['status'], 'deleted')
+        self.assertIn('Confirmed by Sonarr only', item['message'])
+
+    def test_a_remote_read_cut_short_is_not_a_read(self):
+        # The command always ends 0, so exit 124 is the session timing out
+        # with only the first file's line received.
+        service = self.service()
+        first = self.sonarr.files[0]
+        service.session.run_command = lambda command, **kw: (
+            124, f"1\t{first['size']}\t{first['path']}\0", 'Timed out')
+        found, why = service._stat([f['path'] for f in self.sonarr.files])
+        self.assertIsNone(found)
+        self.assertIn('Could not read the remote server', why)
+        review = service.review(['sonarr:900:1'])
+        self.assertFalse(review['totals']['seeding_known'])
+        self.assertIsNone(review['items'][0]['seeding_bytes'])
+
+    # -- a file the service gives no id for ------------------------------------
+
+    def test_a_season_file_without_an_id_stops_the_item(self):
+        del self.sonarr.files[0]['id']
+        service = self.service()
+        item = service.review(['sonarr:900:1'])['items'][0]
+        self.assertIn('Sonarr lists 1 file of it without an id', item['stop'])
+        self.assertFalse(item['gone'])
+        with self.assertRaises(Refused):
+            service.start(['sonarr:900:1'], None, {'sonarr:900:1': item['seen']})
+        self.assertEqual(self.sonarr.calls, [])
+
+    def test_a_film_file_without_an_id_stops_the_item(self):
+        radarr = FakeRadarr()
+        service = self.service()
+        service.index.adapter = radarr
+        service.index._adapter = lambda source: radarr if source == 'radarr' else None
+        item = service.review(['radarr:55'])['items'][0]
+        self.assertIn('Radarr lists 1 file of it without an id', item['stop'])
+        with self.assertRaises(Refused):
+            service.start(['radarr:55'], None, {'radarr:55': item['seen']})
+        self.assertEqual(radarr.calls, [])
+        # With its id, the same film is an ordinary delete.
+        radarr.movie_file['id'] = 77
+        job = self.run_and_wait(service, ['radarr:55'], {'radarr:55': 'Example Film'})
+        self.assertEqual(job['items'][0]['status'], 'deleted')
+        self.assertEqual(radarr.calls, [('unmonitor', 5), ('delete', 77)])
+
     def test_a_run_cut_short_by_a_restart_is_closed_and_not_resumed(self):
         self.store.create_job({'job_id': 'j1', 'status': RUNNING, 'rehearsal': False,
                                'items': [{'key': 'sonarr:900:1', 'status': 'running', 'step': 2},
@@ -540,6 +821,7 @@ def ready(source='sonarr'):
 
 class TitleTests(unittest.TestCase):
     setUp = RunTests.setUp
+    seen = staticmethod(RunTests.seen)
     run_and_wait = RunTests.run_and_wait
 
     def service(self, renames=None, local=None, rehearse=False):
@@ -597,7 +879,7 @@ class TitleTests(unittest.TestCase):
     def test_the_delete_still_needs_the_title_typed(self):
         service = self.service(FakeRenames([ready()]), TbaLocal())
         with self.assertRaises(Refused) as refused:
-            service.start(['sonarr:900:1'])
+            service.start(['sonarr:900:1'], None, self.seen(service, ['sonarr:900:1']))
         self.assertEqual(refused.exception.code, 'TITLE_NEEDED')
         job = self.run_and_wait(service, ['sonarr:900:1'], {'sonarr:900:1': 'example show'})
         self.assertEqual(job['items'][0]['status'], 'deleted')
@@ -635,6 +917,89 @@ class TitleTests(unittest.TestCase):
             service.rename_titles('sonarr:900:1')
         self.assertIn('Nothing was renamed', refused.exception.message)
         self.assertEqual(self.renames.applied, [])
+
+
+# ------------------------------------------------------------ the endpoints
+
+class RouteTests(unittest.TestCase):
+    IDENTITY = {'account_id': 1, 'username': 'tester', 'role': 'admin', 'token_version': 1,
+                'must_change_password': False, 'source': 'db'}
+
+    def setUp(self):
+        import auth
+        import login_guard
+        import routes.remote_space as routes
+        from flask import Flask
+        self.guard = login_guard
+        # Other suites leave their own limits behind; these tests state theirs.
+        before = login_guard.current_config()
+        self.addCleanup(lambda: login_guard.configure(**before))
+        login_guard.configure(max_attempts=5, window_seconds=900, lockout_seconds=900,
+                              enabled=True)
+        login_guard.reset()
+        self.addCleanup(login_guard.reset)
+        self.service = mock.Mock()
+        self.service.start.return_value = {'job_id': 'j1'}
+        self.service.review.return_value = {'items': []}
+        self.service.rename_titles.return_value = {'renamed': 0}
+        routes.init_remote_space_routes(self.service)
+        self.addCleanup(routes.init_remote_space_routes, None)
+        app = Flask(__name__)
+        app.register_blueprint(routes.remote_space_bp, url_prefix='/api')
+        self.client = app.test_client()
+        self.password = 'the right one'
+        for target, value in (
+                ('auth.get_token_from_request', lambda: 'token'),
+                ('auth.validate_token', lambda *a, **k: {'sub': 'tester', 'type': 'access'}),
+                ('auth.resolve_identity', lambda payload: (self.IDENTITY, auth.REASON_OK)),
+                ('routes.remote_space.authenticate',
+                 lambda name, password: self.IDENTITY if password == self.password else None),
+                ('routes.remote_space.record_refusal', lambda *a, **k: None)):
+            patcher = mock.patch(target, side_effect=value)
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+    def delete(self, **body):
+        return self.client.post('/api/remote-space/delete', json=body)
+
+    def test_a_right_password_clears_the_count_of_wrong_ones(self):
+        for _ in range(3):
+            self.assertEqual(self.delete(items=['sonarr:900:1'], password='typo').status_code,
+                             403)
+        self.assertEqual(self.guard.failure_count('tester', '127.0.0.1'), 3)
+        self.assertEqual(self.delete(items=['sonarr:900:1'], password=self.password,
+                                     seen={'sonarr:900:1': 'x'}).status_code, 200)
+        self.assertEqual(self.guard.failure_count('tester', '127.0.0.1'), 0)
+        # Three more typos on another day are three, not six: no lockout.
+        for _ in range(3):
+            self.delete(items=['sonarr:900:1'], password='typo')
+        self.assertIsNone(self.guard.retry_after('tester', '127.0.0.1'))
+
+    def test_what_was_reviewed_reaches_the_service(self):
+        self.delete(items=['sonarr:900:1'], typed={'sonarr:900:1': 'Example Show'},
+                    seen={'sonarr:900:1': 'airing|1|abc'}, password=self.password)
+        self.service.start.assert_called_once_with(
+            ['sonarr:900:1'], {'sonarr:900:1': 'Example Show'}, {'sonarr:900:1': 'airing|1|abc'})
+
+    def test_a_body_that_is_not_what_the_page_sends_is_a_400(self):
+        for path in ('review', 'rename', 'delete'):
+            for body in ([1, 2], 'text', 7):
+                answer = self.client.post(f"/api/remote-space/{path}", json=body)
+                self.assertEqual(answer.status_code, 400, (path, body))
+        for items in ('sonarr:900:1', 5, [5], [['sonarr:900:1']], {'a': 1}):
+            self.assertEqual(self.client.post('/api/remote-space/review',
+                                              json={'items': items}).status_code, 400, items)
+            self.assertEqual(self.delete(items=items, password=self.password).status_code,
+                             400, items)
+        self.assertEqual(self.client.post('/api/remote-space/rename',
+                                          json={'item': ['x']}).status_code, 400)
+        for password in (123, ['a'], {'a': 1}, True):
+            answer = self.delete(items=['sonarr:900:1'], password=password)
+            self.assertEqual((answer.status_code, answer.get_json()['code']),
+                             (400, 'PASSWORD_NEEDED'), password)
+        self.service.start.assert_not_called()
+        self.service.review.assert_not_called()
+        self.service.rename_titles.assert_not_called()
 
 
 if __name__ == '__main__':

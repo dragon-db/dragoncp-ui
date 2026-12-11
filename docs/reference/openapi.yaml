@@ -4111,9 +4111,12 @@ paths:
                     type: string
       responses:
         '200':
-          description: What a run would do to each item, and the totals
+          description: >-
+            What a run would do to each item, and the totals. Each item
+            carries `seen`, a short text standing for the warnings and files
+            this review showed; the delete call sends it back.
         '400':
-          description: Nothing picked, too many, or a malformed key
+          description: Not a JSON object, nothing picked, too many, or a malformed key
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -4140,7 +4143,7 @@ paths:
         '200':
           description: How many were renamed, and whether it was a rehearsal
         '400':
-          description: A film, or a malformed key
+          description: A film, a malformed key, or a body that is not a JSON object
         '401':
           $ref: '#/components/responses/Unauthorized'
         '409':
@@ -4166,6 +4169,14 @@ paths:
                   type: array
                   items:
                     type: string
+                seen:
+                  type: object
+                  description: >-
+                    Item key to the `seen` text its review returned. An item
+                    without one, or whose files or warnings differ from it
+                    now, is refused with REVIEW_CHANGED.
+                  additionalProperties:
+                    type: string
                 typed:
                   type: object
                   description: Item key to typed title, for each item not clear to delete
@@ -4186,13 +4197,15 @@ paths:
                   job:
                     $ref: '#/components/schemas/RemoteCleanupJob'
         '400':
-          description: PASSWORD_NEEDED or TITLE_NEEDED
+          description: PASSWORD_NEEDED, TITLE_NEEDED, or a body that is not a JSON object
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           description: INVALID_CREDENTIALS. The password was wrong; nothing was deleted
         '409':
-          description: A run is already going, or nothing given can be deleted now
+          description: >-
+            REVIEW_CHANGED when an item is not as it was reviewed (review it
+            again), a run is already going, or nothing given can be deleted now
         '429':
           description: TOO_MANY_ATTEMPTS
 

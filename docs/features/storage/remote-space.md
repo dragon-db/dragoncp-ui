@@ -83,13 +83,35 @@ every ticked title again from Sonarr or Radarr and compares it with the media
 server file by file. The figures in the pop-up are that answer, not the list's.
 
 - A run takes at most 60 seasons and films.
+- A season is "on the media server" only when every file Sonarr lists for it
+  belongs to an episode whose copy is here. The files are read before the
+  episodes, so a file Sonarr imports in between is seen as unmatched rather
+  than missed. A file no episode names gives "could not be matched to an
+  episode on the media server" and the season is not clear.
+- A file Sonarr or Radarr lists without an id cannot be deleted by id, so the
+  item is left alone and says so.
+- A read of the remote server that ends early does not count as a read.
 - An item that turned busy, or is already gone, is shown as **Left alone** and
   is not part of the run.
 - Each item that is not clear needs its title typed (case does not matter).
 - A season with an episode still named `TBA` gets a title check, described
   below.
 - The signed-in admin's password is asked again. A wrong one is counted by the
-  same lock-out as the login page and does not end the session.
+  same lock-out as the login page and does not end the session; a correct one
+  clears the count.
+
+### A delete is for what was reviewed
+
+Pressing delete reads every item once more before anything starts. The run is
+refused, with nothing deleted, when an item:
+
+- was never reviewed,
+- has files on the remote server that the review did not list, or
+- has a warning the review did not show.
+
+The pop-up then runs the review again and clears the typed titles, so a title
+is always typed against the warnings on screen. A title typed for "Still
+airing" does not confirm "Not on the media server" if that turns up later.
 
 ## Titles before a delete
 
@@ -126,9 +148,12 @@ banner on the page reopens the progress.
 
 For each item, in order:
 
-1. **Checking both disks again.** The same checks as the review. If it turned
-   busy, is gone, or is no longer clear and its title was not typed, it is
-   skipped and the rest carry on.
+1. **Checking both disks again.** The same checks as the review. The item is
+   skipped, and the rest carry on, if it turned busy, is gone, has a file that
+   was not there when the run started, has a warning it did not have then, or
+   could not be deleted when the run started. A run with many items reaches
+   the last one well after the review, so this check, made right before each
+   delete, is the one the delete rests on.
 2. **Unmonitoring.** A season: that season is switched off in Sonarr and the
    series itself stays monitored. A film: unmonitored in Radarr. This comes
    first so nothing is downloaded again.
@@ -139,6 +164,16 @@ For each item, in order:
 An item ends as deleted, skipped or failed, each with a sentence saying what
 happened. If the unmonitor fails, nothing is deleted. If the delete fails, the
 item stays unmonitored and its files stay; the message says so.
+
+"Deleted" needs proof from at least one side:
+
+| The service answers | The remote disk can be read | Result |
+| --- | --- | --- |
+| Yes, files gone | Yes, files gone | Deleted |
+| Yes, files gone | No | Deleted, "Confirmed by Sonarr only: the remote server could not be read." |
+| No | Yes, files gone | Deleted, "Confirmed on the remote server only: Sonarr did not answer." |
+| No | No | **Failed**: the delete was accepted but is not confirmed. Check it by hand |
+| Either still shows a file | | Failed, with how many are left |
 
 A restart during a run closes it as "cut short". Nothing is resumed.
 

@@ -99,6 +99,8 @@ export interface ReviewItem {
   stop: string;
   gone: boolean;
   does: string;
+  /** What this review showed of it (warnings and files); sent back with the delete. */
+  seen: string;
 }
 
 export interface SpaceReview {
