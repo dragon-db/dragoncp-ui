@@ -55,6 +55,8 @@ export interface StorageOverview {
   alerts_enabled: boolean;
   warning_percent: number;
   critical_percent: number;
+  /** The saved traffic line. Also on `traffic`, which is null until the disk API answers. */
+  traffic_warning_percent: number;
   /** "09:00", "18:00": in the media server's time zone. */
   reminder_times: string[];
   time_zone: string;

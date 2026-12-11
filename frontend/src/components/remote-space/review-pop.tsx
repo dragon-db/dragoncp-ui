@@ -50,6 +50,21 @@ function percentAfter(disk: StorageDisk | undefined, frees: number): number | nu
 
 /* ------------------------------------------------------------------ review */
 
+/** Deleted items whose size was never read: the remote server did not answer. */
+function unmeasured(job: SpaceJob) {
+  return job.items.filter((item) => item.status === "deleted" && item.freed_known === false).length;
+}
+
+/** What a finished run freed, without claiming a figure it does not have. */
+function freedWords(job: SpaceJob) {
+  const unknown = unmeasured(job);
+  if (!unknown) return `Freed ${formatSize(job.freed_bytes)}`;
+  const deleted = job.items.filter((item) => item.status === "deleted").length;
+  return unknown === deleted
+    ? `Deleted ${deleted}`
+    : `Freed at least ${formatSize(job.freed_bytes)}`;
+}
+
 function reviewLine(item: ReviewItem): { text: string; stopped: boolean } {
   if (item.gone) return { text: "Already gone from the remote server.", stopped: true };
   if (item.stop) return { text: item.stop, stopped: true };
@@ -135,7 +150,13 @@ function Review({
   const gated = can.filter((item) => item.state !== "clear");
   const gatesOk = gated.every((item) => sameTitle(typed[item.key], item.title));
   const after = percentAfter(disk, data.totals.frees_bytes);
-  const ready = can.length > 0 && gatesOk && password.length > 0 && !start.isPending;
+  const ready =
+    can.length > 0 &&
+    gatesOk &&
+    password.length > 0 &&
+    !start.isPending &&
+    !rename.isPending &&
+    !review.isPending;
   const left = data.items.length - can.length;
 
   /** Rename what Sonarr has titles for, then check everything again. */
@@ -521,10 +542,16 @@ function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
   let title = "Nothing was deleted";
   if (job.status === "interrupted") title = "The run was cut short";
   else if (job.rehearsal) title = rehearsed ? "Rehearsal finished" : "Nothing would be deleted";
-  else if (deleted) title = `Freed ${formatSize(job.freed_bytes)}`;
+  else if (deleted) title = freedWords(job);
 
   const notes: string[] = [];
   if (job.status === "interrupted" || job.rehearsal) notes.push(job.message);
+  const unknown = job.rehearsal ? 0 : unmeasured(job);
+  if (unknown) {
+    notes.push(
+      `How much ${unknown === deleted ? "that" : `${unknown} of them`} freed could not be read: the remote server did not answer.`
+    );
+  }
   if (!job.rehearsal && job.remote_percent != null) {
     notes.push(`The remote server is now ${job.remote_percent.toFixed(1)}% full.`);
   }
@@ -556,7 +583,7 @@ function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
             </div>
             <div className="line">
               <b>Discord</b>
-              <span>REMOTE CLEANUP · freed {formatSize(job.freed_bytes)}</span>
+              <span>REMOTE CLEANUP · {freedWords(job).toLowerCase()}</span>
             </div>
             <div className="line">
               <b>Sonarr and Radarr</b>

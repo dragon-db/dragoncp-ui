@@ -186,6 +186,11 @@ A restart during a run closes it as "cut short". Nothing is resumed.
   state does not change.
 - **Discord**: `REMOTE CLEANUP - FREED <size>` (`storage.cleanup`), routed on
   the Discord page like every other event. It does not ping unless told to.
+- When the remote server could not be read during a delete, what that item
+  freed is not known. The run then says `FREED AT LEAST <size>`, or
+  `DELETED <count>` when no size was read at all, never "freed 0".
+- The run keeps how full the remote server was right afterwards, so the
+  finished run shows it when opened again later.
 - The disks are read again, so the dashboard and any open storage alert are
   current.
 

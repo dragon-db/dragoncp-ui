@@ -1670,7 +1670,8 @@ CREATE TABLE remote_cleanup_job (
     finished_at TEXT,
     freed_bytes INTEGER NOT NULL DEFAULT 0,
     items TEXT NOT NULL,
-    message TEXT
+    message TEXT,
+    remote_percent REAL
 )
 ```
 
@@ -1679,12 +1680,16 @@ CREATE TABLE remote_cleanup_job (
   nothing is resumed)
 - `rehearsal` - 1 for a test-mode run, which changes nothing
 - `actor_name`, `actor_account_id` - the admin who entered their password
-- `freed_bytes` - what the deleted items freed; 0 for a rehearsal
+- `freed_bytes` - what the deleted items freed; 0 for a rehearsal. An item
+  deleted while the remote server could not be read adds nothing and carries
+  `freed_known: false` in `items`
 - `items` - JSON list, one per season or film: its key
   (`sonarr:<tvdb id>:<season>` or `radarr:<tmdb id>`), label, sizes, the
   advice at the time, `status` (`waiting`, `running`, `deleted`, `rehearsed`,
   `skipped`, `failed`), `step` and `message`
 - `message` - the run's one-line result
+- `remote_percent` - how full the remote server was right after the run; null
+  when nothing was deleted or the disk could not be read
 
 ---
 

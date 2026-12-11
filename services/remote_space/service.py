@@ -655,8 +655,11 @@ class RemoteSpace:
                 for episode in season_result.get('episodes') or []:
                     ours = episode.get('local_file') or {}
                     if episode.get('state') == cmp.IN_SYNC and ours.get('relative_path'):
-                        local_files.append((folder.get('media_type') or '',
-                                            f"{folder['folder']}/{ours['relative_path']}"))
+                        ours = (folder.get('media_type') or '',
+                                f"{folder['folder']}/{ours['relative_path']}")
+                        # One file can hold two episodes; it is still one file.
+                        if ours not in local_files:
+                            local_files.append(ours)
             unit = f"{count} episode file{'s' if count != 1 else ''}"
             does = (f"{checks.season_label(season)} unmonitored in Sonarr; the series stays "
                     f"monitored. Then {unit} deleted.")
@@ -1122,9 +1125,12 @@ class RemoteSpace:
                            target_label=item['label'], detail=dict(detail, files_left=left))
             return None
 
+        # With the remote server unread, what a download still holds is not
+        # known, so neither is what this freed. Count nothing and say so.
         freed = plan['frees_bytes'] if not unread else 0
         job['freed_bytes'] += freed
-        item.update(status='deleted', step=None, freed_bytes=freed, message=(
+        item.update(status='deleted', step=None, freed_bytes=freed, freed_known=not unread,
+                    message=(
             (f"Freed {size_words}.{held_words}" if not unread
              else 'Deleted. How much it freed could not be read.')
             + ('' if checked else f" Confirmed by {service} only: the remote server could "
@@ -1135,7 +1141,7 @@ class RemoteSpace:
         record('storage.remote_delete',
                f"Deleted {item['label']} from the remote server",
                target_type='remote_space', target_id=item['key'], target_label=item['label'],
-               detail=dict(detail, freed_bytes=freed))
+               detail=dict(detail, freed_bytes=freed, freed_known=not unread))
         return None
 
     def _confirm_gone(self, plan: Dict[str, Any]) -> Tuple[int, bool, bool]:
@@ -1208,13 +1214,32 @@ class RemoteSpace:
         if job['rehearsal']:
             job['message'] = 'Test mode: nothing was deleted or unmonitored.'
         elif deleted:
-            job['message'] = f"Freed {format_size(job['freed_bytes'])}."
+            job['message'] = self._freed(job, deleted)[0]
         else:
             job['message'] = 'Nothing was deleted.'
         self._save(job)
         self._emit('storage_changed', {})
         if deleted and not job['rehearsal']:
             self._announce(job, deleted, skipped, failed, percent)
+
+    @staticmethod
+    def _freed(job: Dict[str, Any], deleted: List[Dict[str, Any]]) -> Tuple[str, str, str]:
+        """What a run freed as (sentence, message title, headline words).
+
+        An item deleted while the remote server could not be read has no known
+        size, so "Freed 0" would be wrong: the run says what it does know.
+        """
+        size = format_size(job['freed_bytes'])
+        unknown = sum(1 for item in deleted if item.get('freed_known') is False)
+        if not unknown:
+            return f"Freed {size}.", f"Freed {size} on the remote server", f"FREED {size}"
+        if unknown == len(deleted):
+            return (f"Deleted {unknown}. How much that freed could not be read: the remote "
+                    f"server did not answer.",
+                    f"Deleted {unknown} from the remote server", f"DELETED {unknown}")
+        return (f"Freed at least {size}. {unknown} more deleted, how much "
+                f"{'it' if unknown == 1 else 'they'} freed could not be read.",
+                f"Freed at least {size} on the remote server", f"FREED AT LEAST {size}")
 
     def _announce(self, job, deleted, skipped, failed, percent) -> None:
         try:
@@ -1235,13 +1260,14 @@ class RemoteSpace:
                 fields.append(('Not deleted', f"{len(skipped)} skipped, {len(failed)} failed"))
             if percent is not None:
                 fields.append(('Remote server', f"{percent:g}% full now"))
+            _, title, words = self._freed(job, deleted)
             notify(Event(
                 key='storage.cleanup', severity=SUCCESS,
-                title=f"Freed {format_size(job['freed_bytes'])} on the remote server",
+                title=title,
                 summary=(f"{len(deleted)} season{'s' if len(deleted) != 1 else ''} or films "
                          f"deleted from the remote server. The media server's copies are "
                          f"untouched."),
                 fields=tuple(Field(n, v, inline=len(v) <= 40) for n, v in fields if v),
-                author=headline('REMOTE CLEANUP', f"FREED {format_size(job['freed_bytes'])}")))
+                author=headline('REMOTE CLEANUP', words)))
         except Exception:  # noqa: BLE001 - a message must never break a run
             log.exception('Could not announce the remote cleanup')

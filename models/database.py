@@ -938,9 +938,13 @@ class DatabaseManager:
                 finished_at TEXT,
                 freed_bytes INTEGER NOT NULL DEFAULT 0,
                 items TEXT NOT NULL,
-                message TEXT
+                message TEXT,
+                remote_percent REAL
             )
         ''')
+        # How full the remote server was right after the run, for a run opened
+        # again later. Added after the table first went out on test instances.
+        self._ensure_column(conn, 'remote_cleanup_job', 'remote_percent', 'REAL')
 
     def _create_sync_engine_tables(self, conn):
         """The sync engine's memory: every pass through the pipeline, stage by stage.

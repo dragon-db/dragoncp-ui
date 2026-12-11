@@ -66,10 +66,10 @@ class RemoteSpaceStore:
         with self.db.get_connection() as conn:
             conn.execute(
                 "UPDATE remote_cleanup_job SET status = ?, finished_at = ?, freed_bytes = ?, "
-                "items = ?, message = ? WHERE job_id = ?",
+                "items = ?, message = ?, remote_percent = ? WHERE job_id = ?",
                 (job['status'], job.get('finished_at'), int(job.get('freed_bytes') or 0),
                  json.dumps(job.get('items') or [], default=str), job.get('message') or '',
-                 job['job_id']))
+                 job.get('remote_percent'), job['job_id']))
             conn.commit()
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:

@@ -381,6 +381,11 @@ components:
                 nullable: true
               message:
                 type: string
+              freed_bytes:
+                type: integer
+              freed_known:
+                type: boolean
+                description: False when it was deleted with the remote server unread, so its size is unknown
     MediaTool:
       type: object
       properties:
@@ -3889,6 +3894,9 @@ paths:
                     type: integer
                   critical_percent:
                     type: integer
+                  traffic_warning_percent:
+                    type: integer
+                    description: The saved traffic line; also on `traffic`, which is null until the disk API answers
                   reminder_times:
                     type: array
                     items:

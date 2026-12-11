@@ -763,6 +763,63 @@ class RunTests(unittest.TestCase):
         self.assertEqual(job['items'][0]['status'], 'deleted')
         self.assertEqual(radarr.calls, [('unmonitor', 5), ('delete', 77)])
 
+    def test_a_file_holding_two_episodes_gets_one_history_line(self):
+        self.sonarr.files = [
+            {'id': 11, 'seasonNumber': 1, 'size': 6 * GIB, 'relativePath': 'Season 01/a.mkv',
+             'path': '/r/tv/Example Show/Season 01/a.mkv'}]
+        self.sonarr.episodes = lambda sid: (True, [
+            {'seasonNumber': 1, 'episodeNumber': 1, 'hasFile': True, 'episodeFileId': 11,
+             'airDateUtc': '2025-01-01T00:00:00Z'},
+            {'seasonNumber': 1, 'episodeNumber': 2, 'hasFile': True, 'episodeFileId': 11,
+             'airDateUtc': '2025-01-01T00:00:00Z', 'finaleType': 'season'}])
+        double = {'files': [{'name': 'a.mkv', 'relative_path': 'Season 01/a.mkv',
+                             'folder': 'Season 01', 'folder_season': 1, 'size': 6 * GIB,
+                             'keys': [(1, 1), (1, 2)], 'coded': True}],
+                  'loose': [], 'nested_loose': []}
+        with mock.patch.object(FakeLocal, 'files_of', lambda self, folder: double):
+            job = self.run_and_wait(self.service(), ['sonarr:900:1'])
+        self.assertEqual(job['items'][0]['status'], 'deleted', job['items'][0]['message'])
+        self.assertEqual([line[2] for line in self.history.lines],
+                         ['Example Show (2020)/Season 01/a.mkv'])
+
+    def test_how_full_the_remote_server_is_afterwards_is_kept_with_the_run(self):
+        service = self.service()
+        service.monitor = mock.Mock()
+        service.monitor.store.latest.return_value = {'used_bytes': 900 * GIB,
+                                                     'free_bytes': 100 * GIB}
+        job = self.run_and_wait(service, ['sonarr:900:1'])
+        self.assertEqual(job['remote_percent'], 90.0)
+        self.assertEqual(self.store.latest_job()['remote_percent'], 90.0)
+
+    def test_a_delete_whose_size_could_not_be_read_does_not_say_freed_nothing(self):
+        service = self.service()
+        service.session.run_command = lambda command, **kw: (124, '', 'Timed out')
+        job = self.run_and_wait(service, ['sonarr:900:1'])
+        item = job['items'][0]
+        self.assertEqual(item['status'], 'deleted', item['message'])
+        self.assertIs(item['freed_known'], False)
+        self.assertEqual(job['freed_bytes'], 0)
+        self.assertNotIn('Freed 0', job['message'])
+        self.assertIn('could not be read', job['message'])
+        event = self.announced[0]
+        self.assertNotIn('FREED', event.author)
+        self.assertNotIn('Freed 0', event.title)
+        self.assertIn('DELETED 1', event.author)
+
+    def test_a_run_with_one_size_unread_says_at_least(self):
+        service = self.service()
+        run = service.session.run_command
+        service.session.run_command = lambda command, **kw: (
+            (124, '', 'Timed out') if 'Season 02' in command and 'Season 01' not in command
+            else run(command, **kw))
+        keys = ['sonarr:900:1', 'sonarr:900:2']
+        job = self.run_and_wait(service, keys, typed={'sonarr:900:2': 'Example Show'})
+        self.assertEqual([i['status'] for i in job['items']], ['deleted', 'deleted'],
+                         [i['message'] for i in job['items']])
+        self.assertEqual(job['freed_bytes'], 6 * GIB)
+        self.assertIn('Freed at least', job['message'])
+        self.assertIn('FREED AT LEAST', self.announced[0].author)
+
     def test_a_run_cut_short_by_a_restart_is_closed_and_not_resumed(self):
         self.store.create_job({'job_id': 'j1', 'status': RUNNING, 'rehearsal': False,
                                'items': [{'key': 'sonarr:900:1', 'status': 'running', 'step': 2},

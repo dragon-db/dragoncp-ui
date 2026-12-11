@@ -73,9 +73,7 @@ function DiskRow({
   const facts = [
     known ? `${formatSize(disk.used_bytes)} used of ${formatSize(disk.total_bytes)}` : null,
     known ? `${formatSize(disk.free_bytes)} free` : null,
-    change != null && change !== 0
-      ? `${change > 0 ? "+" : ""}${formatSize(change)} in 24 h`
-      : null,
+    change != null && change !== 0 ? `${change > 0 ? "+" : ""}${formatSize(change)} in 24 h` : null,
     fullInText(disk.full_in_days) || null,
   ].filter(Boolean);
   const where = [
@@ -108,11 +106,7 @@ function DiskRow({
           {where.join(" · ")}
         </p>
       )}
-      {disk.error && (
-        <p className="text-xs text-rose-300">
-          The last reading failed: {disk.error}
-        </p>
-      )}
+      {disk.error && <p className="text-xs text-rose-300">The last reading failed: {disk.error}</p>}
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
         <Switch
           checked={!disk.muted}
@@ -333,18 +327,28 @@ export function StorageDialog({
                 {(
                   [
                     ["Warning line (%)", warning, setWarning, overview.warning_percent, 50, 98],
-                    ["Critical line (%)", critical, setCritical, overview.critical_percent, 51, 100],
+                    [
+                      "Critical line (%)",
+                      critical,
+                      setCritical,
+                      overview.critical_percent,
+                      51,
+                      100,
+                    ],
                     [
                       "Traffic warning (%)",
                       traffic,
                       setTraffic,
-                      overview.traffic?.warning_percent ?? 90,
+                      overview.traffic_warning_percent,
                       50,
                       100,
                     ],
                   ] as const
                 ).map(([label, value, setter, saved, min, max]) => (
-                  <label key={label} className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                  <label
+                    key={label}
+                    className="flex flex-col gap-1.5 text-xs text-muted-foreground"
+                  >
                     {label}
                     <Input
                       type="number"

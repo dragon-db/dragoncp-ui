@@ -125,6 +125,8 @@ export interface JobItem extends ReviewItem {
   step: number | null;
   message: string;
   freed_bytes?: number;
+  /** False when it was deleted with the remote server unread, so its size is unknown. */
+  freed_known?: boolean;
 }
 
 export interface SpaceJob {

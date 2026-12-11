@@ -404,7 +404,9 @@ class StorageMonitor:
             if speak and monitor.get('traffic_alerted_for') != period:
                 monitor['traffic_alerted_for'] = period
                 self._announce_traffic(traffic, line)
-        elif monitor.get('traffic_alerted_for'):
+        elif monitor.get('traffic_alerted_for') is not None:
+            # `is not None`: with no reset date from the disk API the period is
+            # '', which is still "an alert is open".
             monitor['traffic_alerted_for'] = None
             self._clear_alert('traffic')
 
@@ -658,6 +660,8 @@ class StorageMonitor:
             'alerts_enabled': self.alerts_enabled(),
             'warning_percent': warning,
             'critical_percent': critical,
+            # Also on `traffic`, but that is absent until the disk API answers.
+            'traffic_warning_percent': self.traffic_threshold(),
             'reminder_times': [f"{h:02d}:{m:02d}" for h, m in self.reminder_times()],
             'time_zone': local.tzname() or '',
             'disks': disks,

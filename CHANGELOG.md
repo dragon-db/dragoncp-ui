@@ -43,7 +43,8 @@ before the remote server stops. And a way to free space on the remote server.
   warning between the review and the delete, the delete is refused and the
   review runs again; the same is checked right before each item's turn. A
   delete that neither Sonarr/Radarr nor the remote server can confirm is
-  reported as failed, never as deleted.
+  reported as failed, never as deleted. A delete made while the remote
+  server cannot be read says its size is unknown instead of "freed 0".
 - The page shows how much each delete frees now and how much stays until its
   torrent is removed.
 - Each delete is in Activity, in the file's history on Media index, and on

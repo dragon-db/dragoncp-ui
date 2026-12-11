@@ -3381,6 +3381,7 @@ Output JSON (sizes in bytes):
   "alerts_enabled": true,
   "warning_percent": 90,
   "critical_percent": 95,
+  "traffic_warning_percent": 90,
   "reminder_times": ["09:00", "18:00"],
   "time_zone": "IST",
   "disks": [
@@ -3551,6 +3552,10 @@ What it does: a run and its items. Each item has `status` (`waiting`,
 `running`, `deleted`, `rehearsed`, `skipped`, `failed`), `step` (0 to 3 while
 running) and `message`. The run has `status` (`running`, `done`,
 `interrupted`), `freed_bytes`, `remote_percent` and `message`.
+
+A deleted item has `freed_bytes` and `freed_known`. `freed_known` is false
+when it was deleted while the remote server could not be read: its size is
+then unknown and it adds nothing to the run's `freed_bytes`.
 
 Auth: required. `404` for an unknown id.
 

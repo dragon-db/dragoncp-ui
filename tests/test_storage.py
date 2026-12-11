@@ -390,6 +390,29 @@ class MonitorTests(unittest.TestCase):
         overview = self.monitor.overview()
         self.assertEqual(overview['traffic']['used_percent'], 2.0)
 
+    def test_traffic_without_a_reset_date_still_clears(self):
+        def no_date(traffic):
+            payload = api_payload(used=1600, traffic=traffic)
+            del payload['service_stats_info']['next_traffic_reset']
+            return payload
+        self.api = no_date(91.2)
+        self.monitor.check()
+        self.step()
+        self.assertEqual(self.keys(), ['storage.traffic'])
+        self.api = no_date(2.0)
+        self.step()
+        self.assertNotIn('storage:traffic', self.open_alerts())
+        # And it can warn again the next time it fills.
+        self.api = no_date(95.0)
+        self.step()
+        self.assertEqual(self.keys(), ['storage.traffic', 'storage.traffic'])
+
+    def test_the_traffic_line_is_known_before_the_disk_api_answers(self):
+        self.settings.values['STORAGE_TRAFFIC_WARNING_PERCENT'] = 80
+        overview = self.monitor.overview()
+        self.assertIsNone(overview['traffic'])
+        self.assertEqual(overview['traffic_warning_percent'], 80)
+
     # ---- the dashboard's view
 
     def test_overview_reads_only_stored_figures(self):
