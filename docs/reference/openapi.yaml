@@ -100,7 +100,9 @@ tags:
   - name: Media Index
     description: Every show and film folder on the media server, with its TMDB id
   - name: Storage
-    description: Disk readings, storage alerts and the remote disk API (2.4.0)
+    description: >-
+      Disk readings, storage alerts and the remote disk API (2.4.0); leftover
+      downloads (2.4.1)
 
 security:
   - bearerAuth: []
@@ -344,6 +346,10 @@ components:
       properties:
         job_id:
           type: string
+        kind:
+          type: string
+          enum: [library, downloads]
+          description: Seasons and films, or leftover downloads (2.4.1)
         status:
           type: string
           enum: [running, done, interrupted]
@@ -4190,6 +4196,17 @@ paths:
                   description: Item key to typed title, for each item not clear to delete
                   additionalProperties:
                     type: string
+                downloads:
+                  type: object
+                  description: >-
+                    Optional (2.4.1). Item key to the keys of the downloads to
+                    remove once that item's delete is confirmed. Only
+                    downloads the run itself finds holding the item, and
+                    would remove, are taken. A private torrent never is.
+                  additionalProperties:
+                    type: array
+                    items:
+                      type: string
                 password:
                   type: string
       responses:
@@ -4253,6 +4270,126 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           description: No such run
+
+  /downloads:
+    get:
+      tags: [Storage]
+      summary: Every download on the remote server, with what DragonCP makes of each
+      description: >-
+        Torrents, usenet jobs and folders no client lists. Asks qBittorrent,
+        SABnzbd, Sonarr and Radarr; nothing goes over SSH. Kept for two
+        minutes. See docs/features/storage/leftover-downloads.md.
+      parameters:
+        - name: refresh
+          in: query
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: >-
+            `items[]` with `state` (leftover, stuck, library, private,
+            unchecked, busy, unread) and `can_pick`; counts and sizes per
+            state; client state and health; when the remote folders were
+            measured
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /downloads/measure:
+    post:
+      tags: [Storage]
+      summary: Measure the remote library and download folders now
+      description: One command over the shared SSH session, in the background.
+      responses:
+        '200':
+          description: '`started` and `message`'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A measurement is already running
+        '429':
+          description: Measured less than ten minutes ago
+
+  /downloads/review:
+    post:
+      tags: [Storage]
+      summary: Read the picked downloads again on the remote server
+      description: Removes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: >-
+            What a run would do to each download, and the totals. Each item
+            carries `seen`; the remove call sends it back.
+        '400':
+          description: Not a JSON object, nothing picked, or too many
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /downloads/remove:
+    post:
+      tags: [Storage]
+      summary: Start a run that removes leftover downloads
+      description: >-
+        Runs in the background: check again, remove, confirm. A torrent is
+        removed through qBittorrent and never when it is private or its
+        tracker type is unknown. Needs the signed-in admin's password again.
+        In test mode the run is a rehearsal. Follow it on
+        /remote-space/jobs/{job_id}.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, password]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: string
+                seen:
+                  type: object
+                  additionalProperties:
+                    type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: The run that started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  job:
+                    $ref: '#/components/schemas/RemoteCleanupJob'
+        '400':
+          description: PASSWORD_NEEDED, or a body that is not a JSON object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: INVALID_CREDENTIALS. The password was wrong; nothing was removed
+        '409':
+          description: >-
+            REVIEW_CHANGED when a download is not as it was reviewed, a
+            cleanup run is already going, or nothing given can be removed now
+        '429':
+          description: TOO_MANY_ATTEMPTS
 
   # ==================== SERVER LOGS ====================
 

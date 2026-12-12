@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   IconAlertTriangle,
@@ -16,6 +17,7 @@ import {
   IconServer,
 } from "@tabler/icons-react";
 import { formatAgo, formatSize, useDisks } from "@/components/dashboard/disk-utils";
+import { LeftoverDownloads } from "@/components/remote-space/leftover-downloads";
 import { ReviewPop, type SpacePop } from "@/components/remote-space/review-pop";
 import {
   LIBRARY_LABEL,
@@ -38,6 +40,10 @@ import { getSocket } from "@/services/socket";
  * Nothing is deleted from this page directly. Ticking rows only builds a
  * selection; the pop-up checks it again file by file, asks for the admin's
  * password, and the server runs the delete through Sonarr and Radarr.
+ *
+ * Two tabs since 2.4.1: the library (seasons and films), and the leftover
+ * downloads in the download clients' folders. They share the pop-up and the
+ * one-run-at-a-time rule.
  */
 
 const PAGE = 50;
@@ -101,6 +107,11 @@ function Thumb({ poster }: { poster: string }) {
 
 export function RemoteSpacePage() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const { tab: tabParam } = useSearch({ from: "/_authenticated/remote-space/" });
+  const tab = tabParam === "downloads" ? "downloads" : "library";
+  // Remounts the downloads tab after a run, which clears what was ticked.
+  const [downloadsRound, setDownloadsRound] = useState(0);
   const space = useRemoteSpace();
   const refresh = useRemoteSpaceRefresh();
   const seeding = useSeedingRead();
@@ -125,6 +136,7 @@ export function RemoteSpacePage() {
     const update = (job: SpaceJob) => {
       if (job?.status && job.status !== "running") {
         queryClient.invalidateQueries({ queryKey: ["remote-space"] });
+        queryClient.invalidateQueries({ queryKey: ["downloads"] });
       }
     };
     socket.on("remote_space_job", update);
@@ -218,7 +230,9 @@ export function RemoteSpacePage() {
     setPop(null);
     if (wasJob) {
       setPicked(new Set());
+      setDownloadsRound((round) => round + 1);
       queryClient.invalidateQueries({ queryKey: ["remote-space"] });
+      queryClient.invalidateQueries({ queryKey: ["downloads"] });
       queryClient.invalidateQueries({ queryKey: ["storage"] });
     }
   };
@@ -248,6 +262,23 @@ export function RemoteSpacePage() {
         </p>
       </header>
 
+      <div className="seg tabs" role="group" aria-label="What to look at">
+        <button
+          type="button"
+          aria-pressed={tab === "library"}
+          onClick={() => navigate({ to: "/remote-space", search: {} })}
+        >
+          Library
+        </button>
+        <button
+          type="button"
+          aria-pressed={tab === "downloads"}
+          onClick={() => navigate({ to: "/remote-space", search: { tab: "downloads" } })}
+        >
+          Leftover downloads
+        </button>
+      </div>
+
       {data?.rehearsal && (
         <div className="note plain" role="status">
           <IconFlask className="ico" aria-hidden />
@@ -255,7 +286,7 @@ export function RemoteSpacePage() {
             <b>Test mode: a run here is a rehearsal</b>
             <span>
               It makes every check and records what it would do. Nothing is deleted from the remote
-              server and nothing is unmonitored.
+              server, nothing is unmonitored, and no download is removed.
             </span>
           </div>
         </div>
@@ -278,363 +309,387 @@ export function RemoteSpacePage() {
         </div>
       )}
 
-      {(data?.stops ?? []).map((stop) => (
-        <div className="note" role="status" key={`${stop.service}:${stop.kind}`}>
-          <IconAlertTriangle className="ico" aria-hidden />
-          <div>
-            <b>{stop.title}</b>
-            <span>{stop.text}</span>
-          </div>
-          <button type="button" className="btn" onClick={askAgain} disabled={refresh.isPending}>
-            Check again
-          </button>
-        </div>
-      ))}
-
-      {down.map((service) => (
-        <div className="note" role="status" key={service.name}>
-          <IconAlertTriangle className="ico" aria-hidden />
-          <div>
-            <b>{service.message}</b>
-            <span>
-              Nothing {service.name} manages is listed, so nothing of it can be deleted from here.
-            </span>
-          </div>
-          <button type="button" className="btn" onClick={askAgain} disabled={refresh.isPending}>
-            Check again
-          </button>
-        </div>
-      ))}
-
-      <section className="sum" aria-label="Summary">
-        <div className={cn("card", tone)}>
-          <span className="lab">
-            <IconServer className="ico" aria-hidden />
-            Remote server disk
-          </span>
-          {percent == null ? (
-            <>
-              <span className="big">No reading yet</span>
-              <p>The storage check reads the remote server every 15 minutes.</p>
-            </>
-          ) : (
-            <>
-              <span className="big">
-                {percent.toFixed(1)}%<small>full</small>
-              </span>
-              <div
-                className="meter"
-                role="img"
-                aria-label={`${percent.toFixed(1)} percent full. Warning at ${warning}, critical at ${critical}.`}
-              >
-                <i
-                  className={cn(percent >= critical ? "" : percent >= warning ? "warn" : "fine")}
-                  style={{ "--f": `${Math.min(100, percent)}%` } as React.CSSProperties}
-                />
-                <s style={{ left: `${warning}%` }} />
-                <s style={{ left: `${critical}%` }} />
+      {tab === "downloads" ? (
+        <LeftoverDownloads
+          key={downloadsRound}
+          popOpen={pop !== null}
+          running={Boolean(data?.running_job)}
+          onReview={(keys) => setPop({ kind: "downloads", keys })}
+        />
+      ) : (
+        <>
+          {(data?.stops ?? []).map((stop) => (
+            <div className="note" role="status" key={`${stop.service}:${stop.kind}`}>
+              <IconAlertTriangle className="ico" aria-hidden />
+              <div>
+                <b>{stop.title}</b>
+                <span>{stop.text}</span>
               </div>
-              <div className="meter-key">
-                <span>
-                  {formatSize(disk?.free_bytes)} free of {formatSize(disk?.total_bytes)}
-                </span>
-                <span>
-                  marks: {warning}% and {critical}%
-                </span>
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="card ok">
-          <span className="lab">
-            <IconCheck className="ico" aria-hidden />
-            Clear to delete
-          </span>
-          <span className="big">
-            {data ? formatSize(data.clear.frees_bytes) : "—"}
-            <small>
-              {data ? `in ${data.clear.count} seasons and films` : "asking Sonarr and Radarr"}
-            </small>
-          </span>
-          <p>Already on the media server, the season is over, nothing is running.</p>
-          <button
-            type="button"
-            className="btn"
-            disabled={!clearItems.some(canPick)}
-            onClick={() => tickMany(clearItems)}
-          >
-            {clearItems.length > max ? `Tick the largest ${max}` : "Tick all of these"}
-          </button>
-        </div>
-
-        <div className="card">
-          <span className="lab">
-            <IconDownload className="ico" aria-hidden />
-            Still seeding
-          </span>
-          {seedingRead ? (
-            <>
-              <span className="big">
-                {formatSize(data?.clear.seeding_bytes ?? 0)}
-                <small>more frees later</small>
-              </span>
-              <p>
-                A torrent still holds these files. Deleting the episode frees nothing until its
-                torrent goes (download clients arrive in 2.4.1). Read{" "}
-                {formatAgo(data?.seeding_age_seconds)}.
-              </p>
-            </>
-          ) : (
-            <>
-              <span className="big">Not read yet</span>
-              <p>
-                Until the remote server is read once, “Frees now” counts every file, even ones a
-                torrent still holds. The review reads the files you pick either way.
-              </p>
-            </>
-          )}
-          <button type="button" className="btn" onClick={readSeeding} disabled={seeding.isPending}>
-            <IconRefresh className={cn("ico", seeding.isPending && "spin")} aria-hidden />
-            {seeding.isPending
-              ? "Reading the remote server…"
-              : seedingRead
-                ? "Read again"
-                : "Read the remote server"}
-          </button>
-        </div>
-      </section>
-
-      <div className="toolbar">
-        <label className="search">
-          <IconSearch className="ico" aria-hidden />
-          <span className="sr">Search</span>
-          <input
-            type="search"
-            placeholder="Search a title"
-            autoComplete="off"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setLimit(PAGE);
-            }}
-          />
-        </label>
-        <div className="seg" role="group" aria-label="Library">
-          {LIBRARIES.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={library === key}
-              onClick={() => {
-                setLibrary(key);
-                setLimit(PAGE);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <span className="grow" />
-        <button
-          type="button"
-          className="btn quiet"
-          onClick={askAgain}
-          disabled={refresh.isPending || space.isLoading}
-        >
-          <IconRefresh className={cn("ico", refresh.isPending && "spin")} aria-hidden />
-          {refresh.isPending ? "Asking Sonarr and Radarr…" : "Refresh the list"}
-        </button>
-      </div>
-
-      <div className="chips" role="group" aria-label="Show">
-        {(["all", "clear", "airing", "notlocal", "busy"] as const).map((key) => (
-          <button
-            key={key}
-            type="button"
-            className={cn("chip", key !== "all" && CHIP_TONE[key])}
-            aria-pressed={filter === key}
-            onClick={() => {
-              setFilter(key);
-              setLimit(PAGE);
-            }}
-          >
-            {key === "all" ? "Everything" : STATE_LABEL[key]}
-            <span className="c">
-              {key === "all"
-                ? inLibrary.length
-                : inLibrary.filter((item) => item.state === key).length}
-            </span>
-          </button>
-        ))}
-      </div>
-
-      <section aria-label="Seasons and films on the remote server">
-        {space.isLoading ? (
-          <div className="list" role="status" aria-label="Asking Sonarr and Radarr">
-            <div className="lhead">
-              <span />
-              <span className="name">Asking Sonarr and Radarr what is on the remote server…</span>
-            </div>
-            {Array.from({ length: 6 }, (_, index) => (
-              <div className="skel" key={index} />
-            ))}
-          </div>
-        ) : space.isError ? (
-          <div className="empty">
-            <b>The list could not be read</b>
-            {errorText(space.error, "The server did not answer.")}
-            <div className="more" style={{ marginTop: "0.75rem" }}>
-              <button type="button" className="btn" onClick={() => space.refetch()}>
-                Try again
+              <button type="button" className="btn" onClick={askAgain} disabled={refresh.isPending}>
+                Check again
               </button>
             </div>
-          </div>
-        ) : rows.length === 0 ? (
-          <div className="empty">
-            <b>Nothing here</b>
-            No season or film on the remote server matches this view.
-          </div>
-        ) : (
-          <>
-            <div className="list">
-              <div className="lhead">
-                <input
-                  type="checkbox"
-                  aria-label="Tick everything shown"
-                  checked={allOn}
-                  disabled={pickable.length === 0}
-                  onChange={(event) =>
-                    event.target.checked ? tickMany(pickable) : untickMany(pickable)
-                  }
-                />
-                <span className="name">Season or film</span>
-                <span>What DragonCP suggests</span>
-                <span className="num">On the remote</span>
-                <span className="num">Frees now</span>
-              </div>
-              {shown.map((item) => {
-                const Icon = STATE_ICON[item.state];
-                const off = !canPick(item);
-                const on = picked.has(item.key) && !off;
-                return (
-                  <label
-                    key={item.key}
-                    className={cn(
-                      "item",
-                      item.state === "busy" && "busy",
-                      on && "on",
-                      off && "off"
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      disabled={off}
-                      aria-label={`${item.title} · ${item.what}`}
-                      onChange={(event) => toggle(item, event.target.checked)}
-                    />
-                    <Thumb poster={item.poster} />
-                    <span className="who">
-                      <b>{item.title}</b>
-                      <span className="meta">
-                        <span>{item.what}</span>
-                        <span>{filesText(item)}</span>
-                        <span>{LIBRARY_LABEL[item.library] ?? item.library}</span>
-                        {item.service_url ? (
-                          <a
-                            href={item.service_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            title={`Open this title in ${item.service}`}
-                          >
-                            {item.service}
-                            <IconExternalLink className="ico" aria-hidden />
-                          </a>
-                        ) : (
-                          <span>{item.service}</span>
-                        )}
-                        {!item.monitored && <span>already unmonitored</span>}
-                        {item.tba > 0 && (
-                          <span
-                            className="tba"
-                            title="The review asks Sonarr whether the real titles are ready"
-                          >
-                            {item.tba} still named TBA
-                          </span>
-                        )}
-                      </span>
-                    </span>
-                    <span className="st">
-                      <span className={cn("state", item.state)}>
-                        <Icon className="ico" aria-hidden />
-                        {STATE_LABEL[item.state]}
-                      </span>
-                      <span className="why">
-                        {stopped.has(item.service) && item.state !== "busy"
-                          ? `${item.why} Deletes are off for ${item.service}.`
-                          : item.why}
-                      </span>
-                    </span>
-                    <span className="num n1">
-                      <span className="lbl">On the remote</span>
-                      <b>{formatSize(item.bytes)}</b>
-                    </span>
-                    <span className="num n2">
-                      <span className="lbl">Frees now</span>
-                      <b>{formatSize(item.frees_bytes)}</b>
-                      {item.seeding_bytes ? (
-                        <span>{formatSize(item.seeding_bytes)} still seeding</span>
-                      ) : null}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-            {rows.length > shown.length && (
-              <div className="more" style={{ marginTop: "0.875rem" }}>
-                <button type="button" className="btn" onClick={() => setLimit(limit + PAGE)}>
-                  Show {Math.min(PAGE, rows.length - shown.length)} more of{" "}
-                  {rows.length - shown.length}
-                </button>
-              </div>
-            )}
-          </>
-        )}
-      </section>
+          ))}
 
-      {createPortal(
-        <div
-          className={cn("rs-pick", pickedItems.length > 0 && pop === null && "up")}
-          role="region"
-          aria-label="Picked"
-        >
-          <div className="tot">
-            <b>
-              {pickedItems.length} picked · frees {formatSize(frees)} now
-            </b>
-            <span>
-              {later ? `${formatSize(later)} more stays until its torrent is removed. ` : ""}
-              {warned
-                ? `${warned} not clear to delete, you will be asked to confirm.`
-                : "All clear to delete."}
-            </span>
-          </div>
-          <div className="acts">
-            <button type="button" className="btn quiet" onClick={() => setPicked(new Set())}>
-              Clear
-            </button>
+          {down.map((service) => (
+            <div className="note" role="status" key={service.name}>
+              <IconAlertTriangle className="ico" aria-hidden />
+              <div>
+                <b>{service.message}</b>
+                <span>
+                  Nothing {service.name} manages is listed, so nothing of it can be deleted from
+                  here.
+                </span>
+              </div>
+              <button type="button" className="btn" onClick={askAgain} disabled={refresh.isPending}>
+                Check again
+              </button>
+            </div>
+          ))}
+
+          <section className="sum" aria-label="Summary">
+            <div className={cn("card", tone)}>
+              <span className="lab">
+                <IconServer className="ico" aria-hidden />
+                Remote server disk
+              </span>
+              {percent == null ? (
+                <>
+                  <span className="big">No reading yet</span>
+                  <p>The storage check reads the remote server every 15 minutes.</p>
+                </>
+              ) : (
+                <>
+                  <span className="big">
+                    {percent.toFixed(1)}%<small>full</small>
+                  </span>
+                  <div
+                    className="meter"
+                    role="img"
+                    aria-label={`${percent.toFixed(1)} percent full. Warning at ${warning}, critical at ${critical}.`}
+                  >
+                    <i
+                      className={cn(
+                        percent >= critical ? "" : percent >= warning ? "warn" : "fine"
+                      )}
+                      style={{ "--f": `${Math.min(100, percent)}%` } as React.CSSProperties}
+                    />
+                    <s style={{ left: `${warning}%` }} />
+                    <s style={{ left: `${critical}%` }} />
+                  </div>
+                  <div className="meter-key">
+                    <span>
+                      {formatSize(disk?.free_bytes)} free of {formatSize(disk?.total_bytes)}
+                    </span>
+                    <span>
+                      marks: {warning}% and {critical}%
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="card ok">
+              <span className="lab">
+                <IconCheck className="ico" aria-hidden />
+                Clear to delete
+              </span>
+              <span className="big">
+                {data ? formatSize(data.clear.frees_bytes) : "—"}
+                <small>
+                  {data ? `in ${data.clear.count} seasons and films` : "asking Sonarr and Radarr"}
+                </small>
+              </span>
+              <p>Already on the media server, the season is over, nothing is running.</p>
+              <button
+                type="button"
+                className="btn"
+                disabled={!clearItems.some(canPick)}
+                onClick={() => tickMany(clearItems)}
+              >
+                {clearItems.length > max ? `Tick the largest ${max}` : "Tick all of these"}
+              </button>
+            </div>
+
+            <div className="card">
+              <span className="lab">
+                <IconDownload className="ico" aria-hidden />
+                Still seeding
+              </span>
+              {seedingRead ? (
+                <>
+                  <span className="big">
+                    {formatSize(data?.clear.seeding_bytes ?? 0)}
+                    <small>more frees later</small>
+                  </span>
+                  <p>
+                    A download still holds these files. The review lists which, and can remove the
+                    public ones in the same run. Read {formatAgo(data?.seeding_age_seconds)}.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <span className="big">Not read yet</span>
+                  <p>
+                    Until the remote server is read once, “Frees now” counts every file, even ones a
+                    torrent still holds. The review reads the files you pick either way.
+                  </p>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn"
+                onClick={readSeeding}
+                disabled={seeding.isPending}
+              >
+                <IconRefresh className={cn("ico", seeding.isPending && "spin")} aria-hidden />
+                {seeding.isPending
+                  ? "Reading the remote server…"
+                  : seedingRead
+                    ? "Read again"
+                    : "Read the remote server"}
+              </button>
+            </div>
+          </section>
+
+          <div className="toolbar">
+            <label className="search">
+              <IconSearch className="ico" aria-hidden />
+              <span className="sr">Search</span>
+              <input
+                type="search"
+                placeholder="Search a title"
+                autoComplete="off"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setLimit(PAGE);
+                }}
+              />
+            </label>
+            <div className="seg" role="group" aria-label="Library">
+              {LIBRARIES.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={library === key}
+                  onClick={() => {
+                    setLibrary(key);
+                    setLimit(PAGE);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="grow" />
             <button
               type="button"
-              className="btn danger"
-              disabled={Boolean(data?.running_job)}
-              onClick={() => setPop({ kind: "review", keys: pickedItems.map((item) => item.key) })}
+              className="btn quiet"
+              onClick={askAgain}
+              disabled={refresh.isPending || space.isLoading}
             >
-              {data?.rehearsal ? "Review and rehearse" : "Review and delete"}
+              <IconRefresh className={cn("ico", refresh.isPending && "spin")} aria-hidden />
+              {refresh.isPending ? "Asking Sonarr and Radarr…" : "Refresh the list"}
             </button>
           </div>
-        </div>,
-        document.body
+
+          <div className="chips" role="group" aria-label="Show">
+            {(["all", "clear", "airing", "notlocal", "busy"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={cn("chip", key !== "all" && CHIP_TONE[key])}
+                aria-pressed={filter === key}
+                onClick={() => {
+                  setFilter(key);
+                  setLimit(PAGE);
+                }}
+              >
+                {key === "all" ? "Everything" : STATE_LABEL[key]}
+                <span className="c">
+                  {key === "all"
+                    ? inLibrary.length
+                    : inLibrary.filter((item) => item.state === key).length}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <section aria-label="Seasons and films on the remote server">
+            {space.isLoading ? (
+              <div className="list" role="status" aria-label="Asking Sonarr and Radarr">
+                <div className="lhead">
+                  <span />
+                  <span className="name">
+                    Asking Sonarr and Radarr what is on the remote server…
+                  </span>
+                </div>
+                {Array.from({ length: 6 }, (_, index) => (
+                  <div className="skel" key={index} />
+                ))}
+              </div>
+            ) : space.isError ? (
+              <div className="empty">
+                <b>The list could not be read</b>
+                {errorText(space.error, "The server did not answer.")}
+                <div className="more" style={{ marginTop: "0.75rem" }}>
+                  <button type="button" className="btn" onClick={() => space.refetch()}>
+                    Try again
+                  </button>
+                </div>
+              </div>
+            ) : rows.length === 0 ? (
+              <div className="empty">
+                <b>Nothing here</b>
+                No season or film on the remote server matches this view.
+              </div>
+            ) : (
+              <>
+                <div className="list">
+                  <div className="lhead">
+                    <input
+                      type="checkbox"
+                      aria-label="Tick everything shown"
+                      checked={allOn}
+                      disabled={pickable.length === 0}
+                      onChange={(event) =>
+                        event.target.checked ? tickMany(pickable) : untickMany(pickable)
+                      }
+                    />
+                    <span className="name">Season or film</span>
+                    <span>What DragonCP suggests</span>
+                    <span className="num">On the remote</span>
+                    <span className="num">Frees now</span>
+                  </div>
+                  {shown.map((item) => {
+                    const Icon = STATE_ICON[item.state];
+                    const off = !canPick(item);
+                    const on = picked.has(item.key) && !off;
+                    return (
+                      <label
+                        key={item.key}
+                        className={cn(
+                          "item",
+                          item.state === "busy" && "busy",
+                          on && "on",
+                          off && "off"
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          disabled={off}
+                          aria-label={`${item.title} · ${item.what}`}
+                          onChange={(event) => toggle(item, event.target.checked)}
+                        />
+                        <Thumb poster={item.poster} />
+                        <span className="who">
+                          <b>{item.title}</b>
+                          <span className="meta">
+                            <span>{item.what}</span>
+                            <span>{filesText(item)}</span>
+                            <span>{LIBRARY_LABEL[item.library] ?? item.library}</span>
+                            {item.service_url ? (
+                              <a
+                                href={item.service_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Open this title in ${item.service}`}
+                              >
+                                {item.service}
+                                <IconExternalLink className="ico" aria-hidden />
+                              </a>
+                            ) : (
+                              <span>{item.service}</span>
+                            )}
+                            {!item.monitored && <span>already unmonitored</span>}
+                            {item.tba > 0 && (
+                              <span
+                                className="tba"
+                                title="The review asks Sonarr whether the real titles are ready"
+                              >
+                                {item.tba} still named TBA
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                        <span className="st">
+                          <span className={cn("state", item.state)}>
+                            <Icon className="ico" aria-hidden />
+                            {STATE_LABEL[item.state]}
+                          </span>
+                          <span className="why">
+                            {stopped.has(item.service) && item.state !== "busy"
+                              ? `${item.why} Deletes are off for ${item.service}.`
+                              : item.why}
+                          </span>
+                        </span>
+                        <span className="num n1">
+                          <span className="lbl">On the remote</span>
+                          <b>{formatSize(item.bytes)}</b>
+                        </span>
+                        <span className="num n2">
+                          <span className="lbl">Frees now</span>
+                          <b>{formatSize(item.frees_bytes)}</b>
+                          {item.seeding_bytes ? (
+                            <span>{formatSize(item.seeding_bytes)} still seeding</span>
+                          ) : null}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {rows.length > shown.length && (
+                  <div className="more" style={{ marginTop: "0.875rem" }}>
+                    <button type="button" className="btn" onClick={() => setLimit(limit + PAGE)}>
+                      Show {Math.min(PAGE, rows.length - shown.length)} more of{" "}
+                      {rows.length - shown.length}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+
+          {createPortal(
+            <div
+              className={cn("rs-pick", pickedItems.length > 0 && pop === null && "up")}
+              role="region"
+              aria-label="Picked"
+            >
+              <div className="tot">
+                <b>
+                  {pickedItems.length} picked · frees {formatSize(frees)} now
+                </b>
+                <span>
+                  {later
+                    ? `${formatSize(later)} more is held by downloads; the review lists them. `
+                    : ""}
+                  {warned
+                    ? `${warned} not clear to delete, you will be asked to confirm.`
+                    : "All clear to delete."}
+                </span>
+              </div>
+              <div className="acts">
+                <button type="button" className="btn quiet" onClick={() => setPicked(new Set())}>
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  className="btn danger"
+                  disabled={Boolean(data?.running_job)}
+                  onClick={() =>
+                    setPop({ kind: "review", keys: pickedItems.map((item) => item.key) })
+                  }
+                >
+                  {data?.rehearsal ? "Review and rehearse" : "Review and delete"}
+                </button>
+              </div>
+            </div>,
+            document.body
+          )}
+        </>
       )}
 
       <ReviewPop pop={pop} disk={disk} onClose={closePop} onStarted={started} />

@@ -10,6 +10,7 @@ import { QueuePanel } from "@/components/integrations/queue-panel";
 import { TitleDialog } from "@/components/integrations/title-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SectionCard } from "@/components/layout/section-card";
+import { DownloadClientPanel } from "@/components/integrations/download-client-panel";
 import { ConnectorForm } from "@/components/integrations/connector-form";
 import { ScannerStatus } from "@/components/integrations/scanner-status";
 import { errorText } from "@/lib/api-error";
@@ -58,6 +59,7 @@ const VIEW_TABS = {
   issues: { label: "Issues", icon: IconMessageReport },
   search: { label: "Search", icon: IconSearch },
   indexers: { label: "Indexers", icon: IconServer2 },
+  downloads: { label: "Downloads", icon: IconDownload },
 } as const;
 type ViewId = keyof typeof VIEW_TABS;
 
@@ -322,6 +324,12 @@ export function IntegrationsPage({ connectorId }: { connectorId: string }) {
                 <ProwlarrSearchPanel onOpenSettings={() => go({ tab: "settings" })} />
               ) : view === "indexers" ? (
                 <ProwlarrIndexersPanel onOpenSettings={() => go({ tab: "settings" })} />
+              ) : view === "downloads" ? (
+                <DownloadClientPanel
+                  connectorId={connector.id}
+                  name={connector.display_name}
+                  onOpenSettings={() => go({ tab: "settings" })}
+                />
               ) : (
                 <SeerrIssuesPanel onOpenSettings={() => go({ tab: "settings" })} />
               )}

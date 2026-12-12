@@ -69,6 +69,8 @@ export function useSpaceDelete() {
       typed: Record<string, string>;
       /** Each item's `seen` from the review the admin is looking at. */
       seen: Record<string, string>;
+      /** Per item, the downloads the review offered and the admin left switched on. */
+      downloads?: Record<string, string[]>;
       password: string;
     }) => (await api.post<{ job: SpaceJob }>("/remote-space/delete", body)).data.job,
   });

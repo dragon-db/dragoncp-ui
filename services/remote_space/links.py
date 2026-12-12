@@ -17,6 +17,7 @@ their own, never a retry):
     again after a delete to confirm they are gone.
 """
 
+import re
 import shlex
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -98,19 +99,39 @@ def stat_commands(paths: Iterable[str], per_command: int = 150) -> List[str]:
     commands = []
     for start in range(0, len(todo), per_command):
         chunk = ' '.join(shlex.quote(p) for p in todo[start:start + per_command])
-        commands.append(f"stat --printf='%h\\t%s\\t%n\\0' -- {chunk} 2>/dev/null; true")
+        commands.append(f"stat --printf='%h\\t%s\\t%d:%i\\t%n\\0' -- {chunk} "
+                        f"2>/dev/null; true")
     return commands
+
+
+_FILE_ID = re.compile(r'^\d+:\d+$')
+
+
+def _stat_records(payload: str) -> Iterable[Tuple[int, int, str, str]]:
+    """(link count, size, file id, path) of each record; the id is '' when absent."""
+    for record in (payload or '').split('\0'):
+        fields = record.split('\t', 3)
+        if len(fields) == 4 and not _FILE_ID.match(fields[2]):
+            fields = [fields[0], fields[1], '', f"{fields[2]}\t{fields[3]}"]
+        elif len(fields) == 3:
+            fields = [fields[0], fields[1], '', fields[2]]
+        if len(fields) != 4:
+            continue
+        try:
+            yield int(fields[0]), int(fields[1]), fields[2], fields[3]
+        except ValueError:
+            continue
 
 
 def parse_stat(payload: str) -> Dict[str, Tuple[int, int]]:
     """{path: (link count, size)} for every path that exists."""
-    out: Dict[str, Tuple[int, int]] = {}
-    for record in (payload or '').split('\0'):
-        fields = record.split('\t', 2)
-        if len(fields) != 3:
-            continue
-        try:
-            out[fields[2]] = (int(fields[0]), int(fields[1]))
-        except ValueError:
-            continue
-    return out
+    return {path: (links, size) for links, size, _, path in _stat_records(payload)}
+
+
+def parse_file_ids(payload: str) -> Dict[str, str]:
+    """{path: 'device:inode'} for every path that exists.
+
+    Two names with the same id are one file: that is how a library file is
+    matched to the download that still holds it.
+    """
+    return {path: file_id for _, _, file_id, path in _stat_records(payload) if file_id}

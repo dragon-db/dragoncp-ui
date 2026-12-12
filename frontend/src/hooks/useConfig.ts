@@ -3,11 +3,7 @@ import axios from "axios";
 import api from "@/lib/api";
 import type { ExploreSession } from "@/lib/explore-types";
 import { isOutdated } from "@/lib/version";
-import type {
-  SettingsResponse,
-  SSHConfig,
-  SSHConfigResponse,
-} from "@/lib/api-types";
+import type { SettingsResponse, SSHConfig, SSHConfigResponse } from "@/lib/api-types";
 export type {
   SettingsResponse,
   SettingDescriptor,

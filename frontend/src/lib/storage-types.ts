@@ -1,5 +1,7 @@
 /** The storage monitor's answer: every disk's last stored reading. */
 
+import type { RemoteBreakdown } from "@/lib/downloads-types";
+
 export type DiskState = "live" | "stale" | "unreadable" | "pending";
 export type DiskBand = "ok" | "warning" | "critical";
 export type DiskSource = "local" | "disk_api" | "ssh";
@@ -62,6 +64,8 @@ export interface StorageOverview {
   time_zone: string;
   disks: StorageDisk[];
   traffic: StorageTraffic | null;
+  /** Where the remote space is, from the last measurement. Null before the first. */
+  remote_breakdown?: RemoteBreakdown | null;
   disk_api: {
     configured: boolean;
     down_since: string | null;

@@ -20,7 +20,7 @@ Two rules hold here and nowhere else needs to know them:
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -68,6 +68,9 @@ class TransportResult:
     #: truncated `body`. None when there was nothing to parse or it was not
     #: JSON — the two cases callers already have to handle identically.
     parsed: Any = None
+    #: Cookies the service set on this answer. qBittorrent signs a client in
+    #: with one; its name differs between versions, so it is handed back whole.
+    cookies: Dict[str, str] = field(default_factory=dict)
 
     @property
     def json(self) -> Any:
@@ -141,6 +144,7 @@ def send(method: str, url: str, *,
          json: Optional[Any] = None,
          data: Optional[Any] = None,
          headers: Optional[Dict[str, str]] = None,
+         cookies: Optional[Dict[str, str]] = None,
          timeout: float = DEFAULT_TIMEOUT,
          retry_on: Tuple[int, ...] = DEFAULT_RETRY_ON,
          max_retries: int = DEFAULT_MAX_RETRIES,
@@ -165,6 +169,7 @@ def send(method: str, url: str, *,
             response = requests.request(
                 method.upper(), url,
                 json=json, data=data, headers=headers, timeout=timeout,
+                cookies=cookies,
             )
         except requests.Timeout:
             last = TransportResult(
@@ -201,6 +206,7 @@ def send(method: str, url: str, *,
                 return TransportResult(
                     ok=True, status_code=status, body=body, parsed=parsed,
                     duration_ms=_elapsed_ms(started), attempts=attempts,
+                    cookies=_cookies_of(response),
                 )
 
             last = TransportResult(
@@ -334,6 +340,14 @@ def fetch_download(url: str, *, headers: Optional[Dict[str, str]] = None,
         except Exception as exc:  # noqa: BLE001 - the whole point is not raising
             return DownloadResult(False, error=f"Request to {safe_url} failed: {type(exc).__name__}")
     return DownloadResult(False, error=f"{redact_url(url)} redirected too many times")
+
+
+def _cookies_of(response: Any) -> Dict[str, str]:
+    """The cookies an answer set, by name. Never raises."""
+    try:
+        return {str(name): str(value) for name, value in response.cookies.items()}
+    except Exception:  # noqa: BLE001 - a stand-in response in a test may have none
+        return {}
 
 
 def _disposition_filename(header: str) -> str:

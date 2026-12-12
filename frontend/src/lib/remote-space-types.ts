@@ -1,5 +1,7 @@
 /** Remote space: what is on the remote server, and the delete run from it. */
 
+import type { HolderRow } from "@/lib/downloads-types";
+
 export type SpaceState = "clear" | "airing" | "notlocal" | "busy";
 /**
  * The review and the run also ask Sonarr whether episodes still named TBA
@@ -101,10 +103,17 @@ export interface ReviewItem {
   does: string;
   /** What this review showed of it (warnings and files); sent back with the delete. */
   seen: string;
+  /** The downloads that still hold its files (2.4.1). Empty when none, or unread. */
+  downloads?: HolderRow[];
 }
 
 export interface SpaceReview {
   items: ReviewItem[];
+  /**
+   * Whether the downloads holding these files could be read, and what
+   * removing the offered ones would free on top (each download once).
+   */
+  downloads?: { known: boolean; why: string; count: number; bytes: number };
   totals: {
     count: number;
     bytes: number;
@@ -121,7 +130,7 @@ export type JobItemStatus = "waiting" | "running" | "deleted" | "rehearsed" | "s
 
 export interface JobItem extends ReviewItem {
   status: JobItemStatus;
-  /** Index into the four steps while running. */
+  /** Index into the steps while running. */
   step: number | null;
   message: string;
   freed_bytes?: number;
@@ -131,6 +140,8 @@ export interface JobItem extends ReviewItem {
 
 export interface SpaceJob {
   job_id: string;
+  /** Seasons and films, or leftover downloads. Absent on runs from 2.4.0. */
+  kind?: "library" | "downloads";
   status: "running" | "done" | "interrupted";
   rehearsal: boolean;
   actor_name: string | null;
@@ -147,4 +158,5 @@ export const RUN_STEPS = [
   "Unmonitoring",
   "Deleting",
   "Confirming it is gone",
+  "Removing its downloads",
 ] as const;

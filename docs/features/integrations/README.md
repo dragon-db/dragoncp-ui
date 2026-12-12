@@ -50,6 +50,7 @@ Primary files: `services/connectors/`, `models/connector.py`, `routes/connectors
 | Jellyfin | `services/connectors/adapters/jellyfin.py` |
 | Seerr | `services/connectors/adapters/seerr.py`, `services/seerr/` |
 | Prowlarr | `services/connectors/adapters/prowlarr.py`, `services/prowlarr/` |
+| qBittorrent and SABnzbd | `services/connectors/adapters/qbittorrent.py`, `sabnzbd.py`, `services/downloads/`; behaviour in [leftover downloads](../storage/leftover-downloads.md) |
 | Asking Sonarr whether a season is ready — the pipeline's Ready check | `services/sync_engine/engine.py`, through `services/media_index.py` (`in_flight_for_season`) |
 | The scheduled auto-scanner | `services/auto_scanner.py` |
 | The scheduler that runs it | `services/scheduler.py` |
@@ -222,6 +223,15 @@ Sonarr's Library, Queue and History. What they show is in
 with **Requests** and **Issues**, whose counts (waiting, open) show on the tabs
 and beside Seerr in the sidebar: [Seerr](../seerr/README.md).
 
+**Integrations → qBittorrent** and **Integrations → SABnzbd** (2.4.1) each
+have **Downloads** and **Connection**. Downloads shows what that client holds
+on the remote server in four figures (everything, leftover or stuck, used by
+the library, and private or busy), anything the client says is wrong with
+itself, and a link to Remote space → Leftover downloads, where removing
+happens. qBittorrent is reached with an address, a user name and a password;
+SABnzbd with an address and its API key. What they are used for is in
+[Leftover downloads](../storage/leftover-downloads.md).
+
 The settings tab is named by the adapter, not by the page. Discord calls its
 tab **Appearance** because nothing on it reaches Discord — a webhook URL
 carries its own credential, so connecting happens on the Webhooks tab. Sonarr,
@@ -299,7 +309,10 @@ announcement that cannot be seen cannot be turned off.
 | `storage.traffic` | The remote server's monthly traffic reached its warning line. Once per period. **Always pings** |
 | `storage.source_down` | The remote server's disk API has not answered for 30 minutes; the figure is read over SSH. Never pings by default |
 | `storage.recovered` | A disk dropped back under the warning line, or can be read again. Never pings by default |
-| `storage.cleanup` | An admin's remote cleanup finished and deleted something (`REMOTE CLEANUP - FREED <size>`). Not sent for a test-mode rehearsal. Never pings by default |
+| `storage.cleanup` | An admin's remote cleanup finished and deleted something: seasons and films, leftover downloads, or both (`REMOTE CLEANUP - FREED <size>`). Not sent for a test-mode rehearsal. Never pings by default |
+| `downloads.client_down` | qBittorrent or SABnzbd, connected, has not answered for 30 minutes (2.4.1). Follows the **Send storage alerts** switch |
+| `downloads.client_problem` | SABnzbd has been paused with jobs waiting for 30 minutes (it pauses itself when the disk is nearly full), or qBittorrent has reported torrents in error, or no connection, for 30 minutes |
+| `downloads.client_recovered` | A download client answers again, or its problem cleared. Never pings by default |
 
 The last five arrived with the sync engine in 2.3.0, and most of what they say
 comes from its alerts — see [notifications](../notifications/README.md).
@@ -392,6 +405,10 @@ Two rules hold there and nowhere else needs to know them:
   might log, store or render. A Discord webhook URL *is* the credential; there
   is no separate token to hide, and the code this replaced printed it beside
   the response body on every failure.
+
+Cookies are opt-in (2.4.1): a caller may pass cookies with a request and
+read the ones an answer set. Only qBittorrent uses that, for its sign-in
+session. Nothing is kept between calls by the transport itself.
 
 One retry, on 429 and 5xx only. `Retry-After` is honoured up to ten seconds —
 Discord can ask for several minutes on a hard rate limit, and blocking the
@@ -698,6 +715,14 @@ and deletes its files through the service. Those go through a separate
 adapter), never retries, and refuses everything in test mode. See
 `../storage/remote-space.md`.
 
+The two download clients (2.4.1) follow the same shape: everything they are
+asked is a read, except one write each. qBittorrent: remove a torrent with its
+data. SABnzbd: remove a job from its queue or history. Both are refused in test
+mode and never sent twice, and both happen only inside a cleanup run an admin
+confirmed with their password. qBittorrent signs in once and keeps the session;
+a sign-in it refuses is not tried again for 6 hours, because it blocks an
+address after a few wrong passwords.
+
 ## Storage and secrets
 
 Connectors are a **list**, not a fixed set of keys, which is why they sit
@@ -777,8 +802,9 @@ History tabs, which only Sonarr and Radarr can fill, unless it lists its own
 - **Radarr is never asked whether a film is still downloading** — decided: a
   Radarr webhook means a finished film. The check exists and is unused.
 - **The scheduler's jobs** are the two auto-scanners, the title check,
-  Jellyfin's play recorder and Seerr's 5-minute check. Nothing else DragonCP does on a clock has been
-  moved onto it.
+  Jellyfin's play recorder, Seerr's 5-minute check, the 15-minute storage
+  check and the 15-minute downloads check (2.4.1). Nothing else DragonCP does
+  on a clock has been moved onto it.
 - **Not verified:** the Ready check has not yet been watched against a real
   Sonarr download, nor a scan read against a live library — the live run in
   TASK-020 is still open.

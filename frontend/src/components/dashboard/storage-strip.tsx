@@ -14,6 +14,7 @@ import {
   fullInText,
   dayText,
 } from "@/components/dashboard/disk-utils";
+import { RemoteBreakdown } from "@/components/dashboard/remote-breakdown";
 import { StorageDialog } from "@/components/dashboard/storage-dialog";
 import type { StorageDisk, StoragePoint, StorageTraffic } from "@/lib/storage-types";
 
@@ -251,6 +252,12 @@ export function StorageStrip() {
       ) : (
         <div className="py-4 text-center text-sm text-muted-foreground">
           No disk information available
+        </div>
+      )}
+
+      {overview?.remote_breakdown && remoteCount > 0 && (
+        <div className="mt-4 border-t border-border pt-3.5">
+          <RemoteBreakdown breakdown={overview.remote_breakdown} />
         </div>
       )}
 

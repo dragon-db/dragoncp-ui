@@ -136,15 +136,27 @@ of them.
 | The check, bands, reminders, messages | `services/storage/service.py` |
 | Readings and state | `models/storage.py` (`storage_reading`, `storage_state`) |
 | API | `routes/storage.py` |
-| Dashboard | `frontend/src/components/dashboard/storage-strip.tsx`, `storage-dialog.tsx` |
+| Dashboard | `frontend/src/components/dashboard/storage-strip.tsx`, `storage-dialog.tsx`, `remote-breakdown.tsx` |
 | Tests | `tests/test_storage.py` |
 
 ## Freeing remote space
 
 Deleting from the remote server has its own page, **Library → Remote space**,
-and its own doc: [`remote-space.md`](remote-space.md).
+and two docs: [`remote-space.md`](remote-space.md) for seasons and films,
+[`leftover-downloads.md`](leftover-downloads.md) for what qBittorrent and
+SABnzbd still hold (2.4.1).
+
+## Where the remote space went (2.4.1)
+
+Under the strip, and in the pop-up, one bar splits the remote server's used
+space: library only copy, library still seeding, leftover downloads, private
+torrents, other downloads, everything else. It is measured every 6 hours while
+a download client is connected, and the panel says how old the figure is. See
+[leftover downloads](leftover-downloads.md#on-the-dashboard-where-the-remote-space-went).
+
+When the remote disk is over its warning line, the alert and each reminder
+also say how much the leftover downloads would free ("Can be freed").
 
 ## Not built yet
 
-- What is using the remote disk (library, downloads, leftovers), measured
-  every few hours.
+- A file manager for the media server (2.4.3).
