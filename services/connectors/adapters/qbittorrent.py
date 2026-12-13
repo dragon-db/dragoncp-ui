@@ -333,13 +333,17 @@ def private_from_trackers(rows: Any) -> Optional[bool]:
     The list always starts with DHT, PeX and LSD. On a private torrent all
     three are off and carry a note; on a public one at least one is in use.
     All three off without a note is a client with them switched off for
-    everything, which says nothing about this torrent.
+    everything, which says nothing about this torrent. So does a row whose
+    status cannot be read: it is never taken as "in use".
     """
     special = [row for row in rows or []
                if isinstance(row, dict) and str(row.get('url') or '').startswith('** [')]
     if not special:
         return None
-    if any(_status(row) != 0 for row in special):
+    states = [_status(row) for row in special]
+    if any(state < 0 for state in states):
+        return None
+    if any(state > 0 for state in states):
         return False
     if all(str(row.get('msg') or '').strip() for row in special):
         return True

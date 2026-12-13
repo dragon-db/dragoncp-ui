@@ -157,6 +157,19 @@ class QBittorrentAdapterTests(unittest.TestCase):
         self.assertIsNone(qbit.private_from_trackers(special(0)))
         self.assertIsNone(qbit.private_from_trackers([{'url': 'https://tracker.example/a'}]))
 
+    def test_a_tracker_row_that_cannot_be_read_never_means_public(self):
+        def special(*states):
+            return [{'url': f"** [{name}] **", 'status': status, 'msg': ''}
+                    for name, status in zip(('DHT', 'PeX', 'LSD'), states)]
+        self.assertIsNone(qbit.private_from_trackers(special(None, None, None)))
+        self.assertIsNone(qbit.private_from_trackers(special('working', 0, 0)))
+        # One row in use does not outweigh one that could not be read.
+        self.assertIsNone(qbit.private_from_trackers(special(2, None, 0)))
+        rows = special(0, 0, 0)
+        for row in rows:
+            del row['status']
+        self.assertIsNone(qbit.private_from_trackers(rows))
+
 
 # ------------------------------------------------------------------- SABnzbd
 
@@ -435,6 +448,23 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(merged, {'library': 4096, 'seeding': 4096, 'downloads': 8192})
 
 
+    def test_two_downloads_that_are_each_others_other_name_are_counted_once(self):
+        files = {ROOT: [one('First.Copy/a.mkv', 900, names=2, file_id='1:55'),
+                        one('Second.Copy/a.mkv', 900, names=2, file_id='1:55')]}
+        rows = [torrent('aa', 'First.Copy'), torrent('bb', 'Second.Copy')]
+        _, built = self.build(rows, files)
+        buckets = {b['key']: b['bytes'] for b in e.breakdown(measured(files), built, True)}
+        self.assertEqual(buckets, {'library': 0, 'seeding': 0, 'leftover': 4096,
+                                   'private': 0, 'downloads': 0})
+        # With a private torrent on one of the names, the file is kept: it is
+        # counted there, and still only once.
+        rows = [torrent('aa', 'First.Copy'), torrent('bb', 'Second.Copy', private=True)]
+        _, built = self.build(rows, files)
+        buckets = {b['key']: b['bytes'] for b in e.breakdown(measured(files), built, True)}
+        self.assertEqual(buckets, {'library': 0, 'seeding': 0, 'leftover': 0,
+                                   'private': 4096, 'downloads': 0})
+
+
 # ------------------------------------------------------- the one direct delete
 
 
@@ -457,8 +487,22 @@ class RemoveGuardTests(unittest.TestCase):
         self.refused('relative/path')
         self.refused('')
         self.refused('/remote/someone/torrents/Old*')           # never a pattern
-        self.refused('/remote/someone/torrents/Old[1]')
+        self.refused('/remote/someone/torrents/Old\nFolder')
         self.refused('/remote/x', roots=['/remote'])            # a folder that shallow is no root
+
+    def test_brackets_and_question_marks_in_a_release_name_are_plain_characters(self):
+        for name in ('[Group] Example Show [1080p]', 'Example Show - Who Is It?'):
+            path = f"/remote/someone/torrents/{name}"
+            self.assertEqual(remove.check_target(path, self.ROOTS, self.LIBRARY), path)
+        with tempfile.TemporaryDirectory() as tmp:
+            # As patterns these names would match their neighbours.
+            old = time.time() - OLD
+            for name in ('[ab] Show?', 'a ShowX', 'b Show1'):
+                os.makedirs(f"{tmp}/dl/{name}")
+                Path(f"{tmp}/dl/{name}/x.mkv").write_bytes(b'x')
+                os.utime(f"{tmp}/dl/{name}/x.mkv", (old, old))
+            self.assertEqual(self.run_delete(f"{tmp}/dl/[ab] Show?"), remove.DONE)
+            self.assertEqual(sorted(os.listdir(f"{tmp}/dl")), ['a ShowX', 'b Show1'])
 
     def test_never_a_library_folder_or_anything_around_one(self):
         roots = ['/remote/someone/media']
@@ -537,6 +581,9 @@ class FakeQbit:
         self.keeps_files = False
         #: {hash: whether its files were asked to go with it}
         self.removed_with_files = {}
+        #: {hash: the names of its files}; a torrent not here cannot be listed
+        self.file_lists = {}
+        self.asked_files = []
 
     def add(self, hash_, name, private=False, **extra):
         row = {'hash': hash_, 'name': name, 'state': 'stalledUP', 'progress': 1.0,
@@ -568,7 +615,10 @@ class FakeQbit:
         return Answer(True, data={'connection_status': 'connected'})
 
     def files(self, torrent_hash):
-        return Answer(False, error='not listed')
+        self.asked_files.append(torrent_hash)
+        if torrent_hash not in self.file_lists:
+            return Answer(False, error='not listed')
+        return Answer(True, data=[{'name': name} for name in self.file_lists[torrent_hash]])
 
     def is_private(self, torrent_hash, row=None):
         self.asked_private.append(torrent_hash)
@@ -794,6 +844,24 @@ class ServiceTests(unittest.TestCase):
         service.check()
         self.assertEqual(self.qbit.asked_private, ['aa'])
 
+    def test_what_was_kept_about_a_torrent_goes_when_qbittorrent_drops_it(self):
+        self.loose('dd', self.torrents)
+        self.qbit.file_lists['dd'] = ['loose.mkv']
+        self.store.set_privacy('dd', False)
+        self.store.set_privacy('zz', False)          # qBittorrent no longer has it
+        service = self.measured()
+        service._file_names['zz'] = ['old.mkv']
+        service.check()
+        self.assertEqual(self.store.privacy(), {'dd': False})
+        self.assertEqual(sorted(service._file_names), ['dd'])
+        # A client that does not answer, or answers with nothing, forgets nothing.
+        self.qbit.down = True
+        service.check()
+        self.qbit.down = False
+        self.qbit.rows = []
+        service.check()
+        self.assertEqual(self.store.privacy(), {'dd': False})
+
     # ---- the review and the run
 
     def test_the_review_reads_each_download_again(self):
@@ -902,6 +970,56 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(states['qbittorrent:dd'], e.PRIVATE)
         self.assertEqual(states['qbittorrent:bb'], e.PRIVATE)
 
+    def loose(self, hash_, folder, **extra):
+        """A torrent with no folder of its own: its files sit loose in `folder`."""
+        self.qbit.add(hash_, 'Loose.Files', save_path=folder, content_path=folder, **extra)
+
+    def test_a_loose_torrent_that_cannot_be_listed_keeps_the_files_it_may_share(self):
+        service = self.measured()
+        entry = service._current()['by_key']['qbittorrent:aa']
+        # Added after the list was read, into the same folder, private, and
+        # qBittorrent will not list its files.
+        self.loose('dd', f"{self.torrents}/Old.Public", private=True)
+        done, _words, kept = service._remove(entry)
+        self.assertTrue(done and kept)
+        self.assertEqual(self.qbit.asked_files, ['dd'])
+        self.assertEqual(self.qbit.removed_with_files, {'aa': False})
+        self.assertTrue(os.path.exists(f"{self.torrents}/Old.Public/x.mkv"))
+
+    def test_a_loose_torrent_is_listed_on_the_spot_before_files_are_deleted(self):
+        service = self.measured()
+        entry = service._current()['by_key']['qbittorrent:aa']
+        self.loose('dd', f"{self.torrents}/Old.Public")
+        self.qbit.file_lists['dd'] = ['x.mkv']
+        done, _words, kept = service._remove(entry)
+        self.assertTrue(done and kept)
+        self.assertEqual(self.qbit.removed_with_files, {'aa': False})
+
+    def test_a_loose_torrent_with_other_files_does_not_keep_these(self):
+        service = self.measured()
+        entry = service._current()['by_key']['qbittorrent:aa']
+        self.loose('dd', self.torrents)
+        self.qbit.file_lists['dd'] = ['somewhere.else.mkv']
+        self.loose('ee', f"{self.complete}")         # nowhere near: never asked
+        done, _words, kept = service._remove(entry)
+        self.assertTrue(done)
+        self.assertFalse(kept)
+        self.assertEqual(self.qbit.asked_files, ['dd'])
+        self.assertEqual(self.qbit.removed_with_files, {'aa': True})
+
+    def test_a_moved_torrent_is_read_where_it_is_now(self):
+        self.loose('dd', self.torrents)
+        self.qbit.file_lists['dd'] = ['x.mkv']
+        service = self.measured()
+        entry = service._current()['by_key']['qbittorrent:aa']
+        asked = len(self.qbit.asked_files)
+        # Moved into this torrent's folder since its files were listed.
+        self.qbit.rows[-1].update(save_path=f"{self.torrents}/Old.Public",
+                                  content_path=f"{self.torrents}/Old.Public")
+        done, _words, kept = service._remove(entry)
+        self.assertTrue(done and kept)
+        self.assertEqual(len(self.qbit.asked_files), asked)     # the names were kept
+
     # ---- torrents and jobs with nothing on the disk
 
     def test_a_torrent_whose_files_are_missing_is_stuck_and_can_be_taken_off(self):
@@ -976,6 +1094,68 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.qbit.removed, [])
         self.assertTrue(os.path.exists(f"{self.torrents}/Old.Public/x.mkv"))
 
+    def test_an_answer_kept_from_before_is_not_used_to_delete_by(self):
+        # An older qBittorrent: no flag on the row, so it was asked once and
+        # the answer was kept. At the removal it gives no clear answer.
+        self.qbit.rows[0].pop('private')
+        self.store.set_privacy('aa', False)
+        service = self.measured()
+        self.assertEqual(self.states(service)['qbittorrent:aa'], e.LEFTOVER)
+        self.qbit.private_now['aa'] = None
+        job = self.run_and_wait(service, ['qbittorrent:aa'])
+        self.assertEqual(job['items'][0]['status'], 'failed')
+        self.assertIn('could not be confirmed as public', job['items'][0]['message'])
+        self.assertEqual(self.qbit.removed, [])
+        self.assertTrue(os.path.exists(f"{self.torrents}/Old.Public/x.mkv"))
+
+    def test_a_torrent_that_changed_today_is_left_alone_in_the_review(self):
+        service = self.measured()
+        self.put(f"{self.torrents}/Old.Public/new.mkv", 50, age=60)
+        item = service.review(['qbittorrent:aa'])['items'][0]
+        self.assertEqual(item['state'], e.BUSY)
+        self.assertIn('changed in the last 24 hours', item['stop'])
+        with self.assertRaises(Refused):
+            service.start(['qbittorrent:aa'], {'qbittorrent:aa': item['seen']})
+        self.assertEqual(self.qbit.removed, [])
+
+    def test_a_folder_named_like_a_release_group_is_deleted_and_only_that_one(self):
+        name = '[Group] Example Show - 01 [1080p]'
+        self.put(f"{self.torrents}/{name}/z.mkv", 600)
+        self.put(f"{self.torrents}/G/z.mkv", 10)
+        service = self.measured()
+        key = e.folder_key(f"{self.torrents}/{name}")
+        self.assertEqual(service.review([key])['items'][0]['stop'], '')
+        job = self.run_and_wait(service, [key])
+        self.assertEqual(job['items'][0]['status'], 'deleted')
+        self.assertEqual(job['freed_bytes'], 600)
+        self.assertFalse(os.path.exists(f"{self.torrents}/{name}"))
+        self.assertTrue(os.path.exists(f"{self.torrents}/G/z.mkv"))
+
+    def test_a_folder_dragoncp_would_refuse_is_said_in_the_review(self):
+        self.put(f"{self.torrents}/Odd*Name/z.mkv", 600)
+        service = self.measured()
+        key = e.folder_key(f"{self.torrents}/Odd*Name")
+        item = service.review([key])['items'][0]
+        self.assertIn('DragonCP will not delete it', item['stop'])
+        with self.assertRaises(Refused):
+            service.start([key], {key: item['seen']})
+        self.assertTrue(os.path.exists(f"{self.torrents}/Odd*Name/z.mkv"))
+
+    def test_a_failed_job_is_not_touched_when_its_folder_would_be_refused(self):
+        self.put(f"{self.complete}/Failed*Job/part.mkv", 300)
+        self.sab.jobs.append({'nzo_id': 'SABnzbd_nzo_9', 'name': 'Failed*Job',
+                              'status': 'Failed', 'bytes': 300,
+                              'storage': f"{self.complete}/Failed*Job",
+                              'completed': time.time() - OLD})
+        service = self.measured()
+        entry = service._current()['by_key']['sabnzbd:SABnzbd_nzo_9']
+        done, words, _kept = service._remove(entry)
+        self.assertFalse(done)
+        self.assertIn('DragonCP will not delete it', words)
+        # SABnzbd was never asked: nothing is half removed.
+        self.assertEqual(self.sab.forgotten, [])
+        self.assertTrue(os.path.exists(f"{self.complete}/Failed*Job/part.mkv"))
+
     def test_a_removal_that_left_its_files_is_not_called_done(self):
         service = self.measured()
         self.qbit.keeps_files = True
@@ -1033,6 +1213,24 @@ class ServiceTests(unittest.TestCase):
         service.holders([plan], ids)
         self.assertEqual(plan['downloads'][0]['action'], 'keep')
         self.assertIn('not in this cleanup', plan['downloads'][0]['why'])
+
+    def test_a_season_the_cleanup_stops_on_still_uses_its_download(self):
+        other = f"{self.library}/Example Show/Season 02"
+        os.makedirs(other)
+        os.link(f"{self.torrents}/Linked.Pack/sample.mkv", f"{other}/c.mkv")
+        service = self.measured()
+        plan, ids = self.plan()
+        ids[f"{other}/c.mkv"] = (f"{os.stat(f'{other}/c.mkv').st_dev}:"
+                                 f"{os.stat(f'{other}/c.mkv').st_ino}")
+        second = {'key': 'sonarr:900:2', '_paths': [f"{other}/c.mkv"], 'stop': '', 'gone': False}
+        service.holders([plan, second], ids)
+        self.assertEqual(plan['downloads'][0]['action'], 'remove')
+        # The second season is in the review but will not be deleted.
+        for left in ({'stop': 'Still airing.'}, {'gone': True}):
+            stopped = dict(second, **left)
+            service.holders([plan, stopped], ids)
+            self.assertEqual(plan['downloads'][0]['action'], 'keep')
+            self.assertIn('not in this cleanup', plan['downloads'][0]['why'])
 
     def test_a_holder_goes_only_after_its_library_files_are_gone(self):
         service = self.measured()

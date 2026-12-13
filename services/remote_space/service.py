@@ -97,6 +97,18 @@ def parse_key(key: str) -> Tuple[str, str, Optional[int]]:
     raise Refused(f"'{key}' is not a season or film DragonCP knows.", 400)
 
 
+def _still_seeding(item: Dict[str, Any]) -> int:
+    """What of a deleted season a download still holds, after its downloads went.
+
+    A download removed with its files no longer holds its part, on every
+    season it was on, whichever of them the freed space was written to.
+    """
+    seeding = int(item.get('seeding_bytes') or 0)
+    released = sum(int(row.get('held_bytes') or 0) for row in item.get('downloads') or []
+                   if row.get('status') == 'removed' and row.get('files_gone'))
+    return max(0, seeding - released)
+
+
 def _public(plan: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in plan.items() if not k.startswith('_')}
 
@@ -1263,6 +1275,9 @@ class RemoteSpace:
     @staticmethod
     def _holder_result(job, item, row, result, counted: bool) -> None:
         row.update(status=result['status'], why=result.get('words') or '')
+        if result['status'] == 'removed':
+            # False when the torrent went and its files stayed for another one.
+            row['files_gone'] = int(result.get('freed') or 0) > 0
         if result['status'] == 'removed' and counted:
             freed = int(result.get('freed') or 0)
             row['freed_bytes'] = freed
@@ -1436,15 +1451,19 @@ class RemoteSpace:
             names = [i['label'] for i in deleted]
             shown = '\n'.join(names[:12]) + (f"\n… and {len(names) - 12} more"
                                              if len(names) > 12 else '')
-            seeding = sum(max(0, (i.get('seeding_bytes') or 0) - (i.get('downloads_freed') or 0))
-                          for i in deleted)
+            seeding = sum(_still_seeding(i) for i in deleted)
             fields = [('Deleted', shown), ('By', job.get('actor_name') or '')]
-            gone = {row['key']: row for i in deleted for row in i.get('downloads') or []
-                    if row.get('status') == 'removed'}
+            # One download can be on several seasons' rows. What it freed is
+            # written on one of them only, so take the figure, not the last row.
+            gone: Dict[str, int] = {}
+            for i in deleted:
+                for row in i.get('downloads') or []:
+                    if row.get('status') == 'removed':
+                        gone[row['key']] = max(gone.get(row['key'], 0),
+                                               int(row.get('freed_bytes') or 0))
             if gone:
                 fields.append(('Downloads removed', (
-                    f"{len(gone)}, freeing "
-                    f"{format_size(sum(r.get('freed_bytes') or 0 for r in gone.values()))}")))
+                    f"{len(gone)}, freeing {format_size(sum(gone.values()))}")))
             if seeding:
                 fields.append(('Still seeding', f"{format_size(seeding)} frees when its "
                                                 f"torrents are removed"))

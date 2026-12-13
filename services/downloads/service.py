@@ -74,6 +74,9 @@ CONFIRM_WAIT_SECONDS = 2.0
 PRIVACY_PER_PASS = 150
 #: Torrents without a folder of their own whose files are listed in one build.
 FILE_LISTS_PER_BUILD = 100
+#: File lists one removal may ask for on the spot, for torrents the list has
+#: not read yet. Past it, an unread torrent counts as sharing: files are kept.
+FILE_LISTS_PER_REMOVAL = 40
 
 _ROOT_KEYS = (('movies', 'MOVIE_PATH'), ('tvshows', 'TVSHOW_PATH'), ('anime', 'ANIME_PATH'))
 
@@ -171,7 +174,10 @@ class Downloads:
         self._measure_tried: Optional[datetime] = None
         self._measure_error = ''
         self._built: Optional[Tuple[float, Dict[str, Any]]] = None
-        self._file_lists: Dict[str, List[str]] = {}
+        #: torrent hash -> its files' names inside the torrent, as qBittorrent
+        #: lists them. Joined to where the torrent is saved each time they are
+        #: used, so a torrent that moved is read where it is now.
+        self._file_names: Dict[str, List[str]] = {}
         self._thread: Optional[threading.Thread] = None
 
     @property
@@ -281,20 +287,53 @@ class Downloads:
         for torrent in read.downloads:
             if torrent['content_path'] not in shared:
                 continue
-            known = self._file_lists.get(torrent['id'])
-            if known is None and asked < FILE_LISTS_PER_BUILD:
+            ask = torrent['id'] not in self._file_names and asked < FILE_LISTS_PER_BUILD
+            if ask:
                 adapter = adapter or self._adapter(c.QBITTORRENT)
                 asked += 1
-                answer = adapter.files(torrent['id']) if adapter is not None else None
-                if answer is not None and answer.ok and torrent['save_path']:
-                    known = [m.clean(f"{torrent['save_path']}/{row.get('name')}")
-                             for row in answer.data
-                             if isinstance(row, dict) and row.get('name')]
-                    known = [path for path in known if path]
-                    self._file_lists[torrent['id']] = known
+            known = self._files_of(adapter if ask else None, torrent['id'],
+                                   torrent['save_path'])
             if known is not None:
                 out[torrent['id']] = known
         return out
+
+    def _files_of(self, adapter, torrent_id: str, save_path: Any) -> Optional[List[str]]:
+        """The full paths of one torrent's files. None when they are not known.
+
+        Asked of qBittorrent once per torrent, and only when an `adapter` is
+        given; after that the names are kept and joined to `save_path`.
+        """
+        folder = m.clean(save_path)
+        if not folder:
+            return None
+        names = self._file_names.get(torrent_id)
+        if names is None:
+            if adapter is None:
+                return None
+            try:
+                answer = adapter.files(torrent_id)
+            except Exception:  # noqa: BLE001 - unread is an answer here
+                return None
+            if answer is None or not answer.ok:
+                return None
+            names = [str(row.get('name')) for row in answer.data
+                     if isinstance(row, dict) and row.get('name')]
+            self._file_names[torrent_id] = names
+        paths = [m.clean(f"{folder}/{name}") for name in names]
+        return [path for path in paths if path]
+
+    def _forget_gone(self, read: Optional[c.ClientRead]) -> None:
+        """Drop what is kept about torrents qBittorrent no longer has.
+
+        Only on a live answer that lists torrents: an empty list from a client
+        that is starting up must not throw away what was asked one by one.
+        """
+        if read is None or not read.live or not read.downloads:
+            return
+        listed = {str(torrent['id']).lower() for torrent in read.downloads}
+        self.store.forget_privacy(listed)
+        for torrent_id in [known for known in self._file_names if known not in listed]:
+            del self._file_names[torrent_id]
 
     def _top_up_privacy(self, read: Optional[c.ClientRead], limit: int) -> int:
         """Ask qBittorrent for the tracker type of torrents not asked before."""
@@ -447,6 +486,7 @@ class Downloads:
             result = self.measure(reads)
             parts.append(result['message'])
         try:
+            self._forget_gone(reads.get(c.QBITTORRENT))
             self._top_up_privacy(reads.get(c.QBITTORRENT), PRIVACY_PER_PASS)
             built = self._build(reads=reads)
             self._built = (time.monotonic(), built)
@@ -777,6 +817,11 @@ class Downloads:
         }
         if plan['stop']:
             return self._with_seen(plan)
+        refused = self._unsafe(entry)
+        if refused:
+            # Said in the review, not found out halfway through a run.
+            plan['stop'] = refused
+            return self._with_seen(plan)
         if fresh is None:
             plan['stop'] = (f"The remote server could not be read ({unread}), so this was "
                             f"not checked.")
@@ -813,7 +858,7 @@ class Downloads:
             plan['gone'] = True
         elif in_library:
             plan.update(state=e.LIBRARY, stop='The library uses it now. Nothing is removed.')
-        elif newest and now - newest < e.RECENT_SECONDS and entry['kind'] != e.TORRENT:
+        elif newest and now - newest < e.RECENT_SECONDS:
             plan.update(state=e.BUSY,
                         stop='Something in it changed in the last 24 hours. It is left alone.')
         elif held:
@@ -1089,6 +1134,25 @@ class Downloads:
                             return f"{read.name} lists a download there: {download['name']}."
         return ''
 
+    def _unsafe(self, entry: Dict[str, Any]) -> str:
+        """Why DragonCP would refuse to delete this entry's paths itself, or ''.
+
+        A torrent is removed by qBittorrent, so it is never asked about here.
+        """
+        if entry['kind'] == e.TORRENT:
+            return ''
+        taken = self.measurement()
+        if taken is None:
+            return 'The remote server has not been measured.'
+        roots = [root['path'] for root in taken.download_roots()]
+        library = list(self._library_roots().values())
+        for path in entry['_paths']:
+            try:
+                remove.check_target(path, roots, library)
+            except remove.Unsafe as unsafe:
+                return f"DragonCP will not delete it. {unsafe}"
+        return ''
+
     def _delete_path(self, path: str, entry: Dict[str, Any]) -> Tuple[bool, str]:
         """Delete one checked path over the shared SSH session. (done, words)."""
         taken = self.measurement()
@@ -1117,12 +1181,18 @@ class Downloads:
             return False, 'The remote server could not delete all of it.'
         return False, f"The remote server did not answer as expected ({err or f'exit {code}'})."
 
-    def _others_seeding(self, entry: Dict[str, Any], rows: List[Dict[str, Any]]) -> int:
-        """How many other torrents qBittorrent has, right now, on this one's files."""
+    def _others_seeding(self, entry: Dict[str, Any], rows: List[Dict[str, Any]],
+                        adapter=None) -> int:
+        """How many other torrents qBittorrent has, right now, on this one's files.
+
+        A torrent whose files sit loose in a folder near these, and whose file
+        list cannot be read, counts as one of them: the files are kept.
+        """
         mine = [path for path in entry['_paths'] if path]
         sharers = {key.split(':', 1)[1] for key in entry['_sharers']
                    if key.startswith(f"{c.QBITTORRENT}:")}
         found = set()
+        asked = 0
         for row in rows:
             other_id = str(row.get('hash') or '').strip().lower()
             if not other_id or other_id == entry['_id']:
@@ -1135,7 +1205,16 @@ class Downloads:
                 continue
             if content == m.clean(row.get('save_path')):
                 # Loose files in a folder it shares: only its file list says.
-                theirs = self._file_lists.get(other_id) or []
+                if not any(m.inside(path, content) or m.inside(content, path)
+                           for path in mine):
+                    continue
+                ask = other_id not in self._file_names and asked < FILE_LISTS_PER_REMOVAL
+                if ask:
+                    asked += 1
+                theirs = self._files_of(adapter if ask else None, other_id, content)
+                if theirs is None:
+                    found.add(other_id)
+                    continue
             else:
                 theirs = [content]
             if any(m.inside(a, b) or m.inside(b, a) for a in mine for b in theirs):
@@ -1164,16 +1243,20 @@ class Downloads:
                 # Already gone from the client; its files are confirmed next.
                 return True, '', False
             # Asked again here, whatever the list said a moment ago.
+            # Only qBittorrent's answer of this moment counts: what was kept from
+            # an earlier ask is not used to delete by.
             private = adapter.is_private(entry['_id'], raw)
-            if private is None:
-                private = self.store.privacy().get(entry['_id'])
             if private is not False:
                 return (False, 'Its tracker is private, or could not be confirmed as '
                                'public.', False)
-            keep = self._others_seeding(entry, rows) > 0
+            keep = self._others_seeding(entry, rows, adapter) > 0
             done, words = adapter.remove([entry['_id']], delete_files=not keep)
             return done, ('' if done else words), keep and done
 
+        refused = self._unsafe(entry)
+        if refused:
+            # Before SABnzbd is asked for anything: nothing is half removed.
+            return False, refused, False
         reads = self._current(within=RUN_READ_SECONDS)['reads']
         busy = self._in_use(entry, reads)
         if busy:
@@ -1285,8 +1368,11 @@ class Downloads:
             for file_id in entry['_multi']:
                 index.setdefault(file_id, []).append(entry)
         library = taken.library_files()
-        picked = {file_ids[path] for plan in plans for path in plan.get('_paths') or []
-                  if path in file_ids}
+        # Only what this cleanup will really delete: a season it stops on keeps
+        # its files, so a download that holds them is still in use.
+        picked = {file_ids[path] for plan in plans
+                  if not plan.get('stop') and not plan.get('gone')
+                  for path in plan.get('_paths') or [] if path in file_ids}
 
         for plan in plans:
             mine = {file_ids[path] for path in plan.get('_paths') or [] if path in file_ids}

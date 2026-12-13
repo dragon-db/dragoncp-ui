@@ -978,6 +978,31 @@ class HolderTests(unittest.TestCase):
         # Counted once: 2 + 3 GiB of library files, 7 GiB from the one torrent.
         self.assertEqual(job['freed_bytes'], 12 * GIB)
 
+    def test_a_shared_download_is_announced_with_what_it_freed(self):
+        # Removed with the first season; the second finds it already done.
+        self.downloads.offers['sonarr:900:2'] = [holder('qbittorrent:aa')]
+        self.downloads.results['qbittorrent:aa'] = [
+            {'status': 'removed', 'freed': 7 * GIB, 'name': 'x', 'words': ''}]
+        job = self.run_and_wait(self.service(), ['sonarr:900:1', 'sonarr:900:2'],
+                                typed={'sonarr:900:2': 'Example Show'})
+        self.assertEqual([item['status'] for item in job['items']], ['deleted', 'deleted'])
+        self.assertEqual(len(self.downloads.asked), 1)
+        fields = {field.name: field.value for field in self.announced[0].fields}
+        self.assertEqual(fields['Downloads removed'], '1, freeing 7.0 GiB')
+        # It held both seasons and is gone with its files: nothing seeds on.
+        self.assertNotIn('Still seeding', fields)
+
+    def test_a_torrent_taken_off_with_its_files_kept_is_still_seeding(self):
+        self.downloads.results['qbittorrent:aa'] = [
+            {'status': 'removed', 'freed': 0, 'name': 'x',
+             'words': 'Taken off qBittorrent. Its files stay: another torrent still '
+                      'seeds them.'}]
+        job = self.run_and_wait(self.service(), ['sonarr:900:1'])
+        self.assertEqual(job['items'][0]['downloads'][0]['status'], 'removed')
+        fields = {field.name: field.value for field in self.announced[0].fields}
+        self.assertTrue(fields['Downloads removed'].startswith('1, freeing 0 '))
+        self.assertIn('4.0 GiB', fields['Still seeding'])
+
     def test_a_download_something_else_still_uses_is_kept_and_said_so(self):
         self.downloads.results['qbittorrent:aa'] = [
             {'status': 'pending', 'freed': 0, 'name': 'x', 'words': 'Still used.'}]

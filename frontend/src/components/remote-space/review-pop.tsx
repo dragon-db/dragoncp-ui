@@ -60,6 +60,22 @@ function offered(items: ReviewItem[]): HolderRow[] {
   return [...found.values()];
 }
 
+/**
+ * What stops seeding when the offered downloads go with their seasons. A
+ * download can hold files of several seasons, so each season's own part is
+ * counted, and never more than that season has seeding.
+ */
+function released(items: ReviewItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    const held = (item.downloads ?? [])
+      .filter((row) => row.action === "remove")
+      .reduce((sum, row) => sum + row.held_bytes, 0);
+    total += Math.min(item.seeding_bytes ?? 0, held);
+  }
+  return total;
+}
+
 /* ------------------------------------------------------------------ review */
 
 /** Deleted items whose size was never read: the remote server did not answer. */
@@ -167,7 +183,7 @@ function Review({
   const held = can.some((item) => (item.downloads ?? []).length > 0);
   const also = withDownloads && holders.length > 0;
   const extra = also ? holders.reduce((sum, row) => sum + row.bytes, 0) : 0;
-  const unheld = also ? holders.reduce((sum, row) => sum + row.held_bytes, 0) : 0;
+  const unheld = also ? released(can) : 0;
   const freesNow = data.totals.frees_bytes + extra;
   const stillSeeding = Math.max(0, data.totals.seeding_bytes - unheld);
   const after = percentAfter(disk, freesNow);
@@ -230,7 +246,9 @@ function Review({
           if (code === "REVIEW_CHANGED") {
             // Something changed after this review was read. Show it as it is
             // now, and ask for the titles again: they confirmed the old one.
+            // The downloads may be other ones now, so that switch goes off too.
             setTyped({});
+            setWithDownloads(false);
             review.mutate(keys);
           }
           setRefused({

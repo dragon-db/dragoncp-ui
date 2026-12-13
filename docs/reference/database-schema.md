@@ -1736,7 +1736,9 @@ CREATE TABLE download_privacy (
 - `hash` - the torrent's hash, lower case
 - `private` - 1 private, 0 public
 - Rows for torrents the client no longer has are dropped by the downloads
-  check
+  check, each time qBittorrent answers with its list
+- The stored answer is for the list only. A removal asks qBittorrent again
+  and does not fall back to this table
 
 ---
 

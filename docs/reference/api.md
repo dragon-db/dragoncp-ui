@@ -3577,7 +3577,10 @@ Leftover downloads removal), `status` (`running`, `done`, `interrupted`),
 
 In a Library run that removes downloads, each item's `downloads[]` rows gain
 `status` (`waiting`, `pending`, `removed`, `kept`, `failed`, `rehearsed`) and
-`freed_bytes`. A `downloads` run has three steps (0 to 2).
+`freed_bytes`. A download on several seasons has `freed_bytes` on one of its
+rows only. A `removed` row also has `files_gone`: false when the torrent was
+taken off qBittorrent and its files were kept for another torrent. A
+`downloads` run has three steps (0 to 2).
 
 A deleted item has `freed_bytes` and `freed_known`. `freed_known` is false
 when it was deleted while the remote server could not be read: its size is

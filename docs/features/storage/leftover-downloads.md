@@ -136,7 +136,7 @@ the list said.
 
 ### Old public leftovers
 
-The second summary card offers **Pick the ones over 90 days old**. It ticks
+The first summary card offers **Pick the ones over 90 days old**. It ticks
 every row that can be ticked and is 90 or more days old. It only ticks: the
 review and the password still follow. Private torrents are never among them.
 
@@ -149,6 +149,10 @@ command.
 - A run takes at most 100 downloads.
 - A download whose files are gone, that the library uses now, or that changed
   in the last 24 hours is shown as **Left alone** and is not part of the run.
+  This holds for torrents as much as for folders.
+- A folder DragonCP would refuse to delete itself (see the guards below) is
+  shown as **Left alone** with the reason, so a run never finds it out
+  halfway.
 - "Part of it has another name somewhere on the remote server and stays until
   that goes too" is a warning: the download is removed, that part is not
   freed.
@@ -173,9 +177,9 @@ For each download:
 
 | Kind | How it is removed |
 | --- | --- |
-| Torrent | qBittorrent removes the torrent and its data. Asked first, again, whether it is private, and whether another torrent seeds the same files; if one does, the torrent goes and the files stay |
+| Torrent | qBittorrent removes the torrent and its data. Asked first, again, whether it is private: only qBittorrent's answer of that moment counts, and without a clear "public" nothing is removed. Asked too whether another torrent seeds the same files; if one does, or one that sits loose in the same folder cannot be listed, the torrent goes and the files stay |
 | Torrent with no files | Taken off qBittorrent. Nothing is deleted |
-| Failed usenet job | SABnzbd removes the job and its files. Anything of the job's own that is left is deleted as below |
+| Failed usenet job | The folder is checked against the guards below first; then SABnzbd removes the job and its files. Anything of the job's own that is left is deleted as below |
 | Finished usenet job | SABnzbd has no call that deletes a finished job's files. The folder is deleted on the remote server, then the job is taken off SABnzbd's history |
 | Folder no client lists | Deleted on the remote server |
 
@@ -185,7 +189,8 @@ This is the one place DragonCP deletes on the remote server without a service
 doing it. It is one `rm` of one exact path, and every guard below must hold:
 
 - the path is one the last measurement listed, whole: never built from parts,
-  never a pattern;
+  never a pattern. It is passed quoted, so `[` and `?` in a release name are
+  plain characters; a name with `*` or a line break is refused;
 - it is strictly inside a measured download folder, and is never a library
   folder, inside one, or above one;
 - no connected client lists a download there or is working in it, asked just

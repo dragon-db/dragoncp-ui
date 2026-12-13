@@ -88,7 +88,7 @@ def _new_entry(key: str, kind: str, client: str, name: str, path: str) -> Dict[s
         'ratio': None, 'seeding_seconds': None, 'tracker': '',
         'added_at': None, 'completed_at': None, 'age_days': None,
         '_id': '', '_paths': [], '_single': 0, '_multi': {}, '_newest': 0.0,
-        '_disk_extra': 0, '_download': None, '_root': '', '_owners_live': True,
+        '_disk_extra': 0, '_disk_ids': {}, '_download': None, '_root': '', '_owners_live': True,
         '_unlisted': False, '_blind': False, '_protected': False,
         '_sharers': set(), '_dup_single': 0, '_dup_ids': set(), '_frees_all': 0,
         '_drop': False, 'shared_with': 0,
@@ -292,8 +292,9 @@ def _settle(entry: Dict[str, Any], library: Dict[str, Tuple]) -> None:
                 entry['_disk_extra'] += disk
         else:
             other += size
-            if counted:
-                entry['_disk_extra'] += disk
+            # Its other names may be inside another download: the space is
+            # placed once, by `breakdown`, whoever else has a name for it.
+            entry['_disk_ids'][file_id] = disk
     entry.update(frees_bytes=frees, linked_bytes=linked, other_bytes=other,
                  _frees_all=alone, shared_with=len(entry['_sharers']))
     ranked = sorted(used.items(), key=lambda pair: -pair[1])
@@ -458,15 +459,23 @@ def breakdown(measure: Measure, entries: List[Dict[str, Any]],
             elif file_id not in seen:
                 seen.add(file_id)
                 seeding += disk
-    removable = kept = other = 0
+    # 0 leftover, 1 other, 2 private. A file two downloads both have a name
+    # for is counted once, under whichever of them keeps it longest.
+    sums = [0, 0, 0]
+    shared: Dict[str, Tuple[int, int]] = {}
     for entry in entries:
-        extra = entry['_disk_extra']
-        if entry['can_pick']:
-            removable += extra
-        elif entry['state'] in (PRIVATE, UNCHECKED):
-            kept += extra
-        else:
-            other += extra
+        level = (0 if entry['can_pick']
+                 else 2 if entry['state'] in (PRIVATE, UNCHECKED) else 1)
+        sums[level] += entry['_disk_extra']
+        for file_id, disk in entry['_disk_ids'].items():
+            if file_id in seen:
+                continue        # a library file: counted above
+            held = shared.get(file_id)
+            if held is None or level > held[0]:
+                shared[file_id] = (level, disk)
+    for level, disk in shared.values():
+        sums[level] += disk
+    removable, other, kept = sums
     buckets = [
         {'key': 'library', 'label': 'Library, the only copy', 'bytes': only,
          'hint': 'Seasons and films no download holds. Deleting one frees it at once.'},

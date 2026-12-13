@@ -43,7 +43,9 @@ def check_target(path: str, download_roots: Iterable[str],
     """`path` when it may be deleted. Raises `Unsafe` otherwise."""
     if not path or clean(path) != path:
         raise Unsafe('It is not a plain full path.')
-    if any(mark in path for mark in ('*', '?', '[', '\0', '\n')):
+    # `[` and `?` are ordinary in release names, and the command below quotes
+    # the path whole, so neither is ever read as a pattern.
+    if any(mark in path for mark in ('*', '\0', '\n', '\r')):
         raise Unsafe('Its name has a character DragonCP does not delete by.')
     for library in library_roots:
         library = clean(library)
