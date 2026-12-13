@@ -85,7 +85,8 @@ frontend/
 │   │   ├── backups/        # version list, history, housekeeping, restore and
 │   │   │                   #   delete dialogs
 │   │   ├── dashboard/      # system-ticker, storage-strip, transfers-panel,
-│   │   │                   #   webhook-rail, disk-utils, storage-dialog
+│   │   │                   #   webhook-rail, disk-utils, storage-dialog,
+│   │   │                   #   remote-breakdown
 │   │   ├── dry-run/        # dry-run-report (view, summary, dialog)
 │   │   ├── explore/        # library-tree, contents-table, explore-bits, plan
 │   │   │                   #   and repair dialogs
@@ -386,9 +387,19 @@ seasons and films on the remote server, a selection bar that rises when
 something is ticked, and one pop-up. What the page does and why is in
 `../features/storage/remote-space.md`.
 
+Since 2.4.1 the page has two tabs, **Library** and **Leftover downloads**. The
+tab is in the address (`/remote-space?tab=downloads`, validated by the
+route's `validateSearch`), so the dashboard and the Integrations pages link
+straight to it. Leftover downloads is
+`../features/storage/leftover-downloads.md`.
+
 | File | What it is |
 | --- | --- |
-| `components/remote-space/review-pop.tsx` | The one pop-up (Base UI Dialog; a bottom sheet under 760 px): the review, then the live run, then the result. It keeps the password and typed titles in its own state and drops them when it closes. A season in the `titles` state lists each old and new name with **Rename N first** (`useSpaceRename`), which runs the review again when it has renamed |
+| `components/remote-space/review-pop.tsx` | The one pop-up (Base UI Dialog; a bottom sheet under 760 px): the review, then the live run, then the result. Since 2.4.1 the Library review lists, under each item, the downloads that hold it and whether each would be removed or kept, with the **Also remove the downloads that hold it** switch (off each time the pop-up opens); the run view then shows a fifth step. It keeps the password and typed titles in its own state and drops them when it closes. A season in the `titles` state lists each old and new name with **Rename N first** (`useSpaceRename`), which runs the review again when it has renamed |
+| `components/remote-space/leftover-downloads.tsx` | The Leftover downloads tab: notes (no client, not measured, a client's problem, folders left out), three summary cards (what can be freed, the one-tap pick of leftovers over 90 days old, the measurement with **Measure now**), a client switch, state chips, the list and its own selection bar. A private torrent's row is greyed and has no tick box |
+| `components/remote-space/downloads-review.tsx` | The review for downloads, rendered inside `review-pop.tsx` when the pop-up is opened with `{kind: "downloads"}`: each download read again, what is left alone and why, the password, then the same live run view |
+| `hooks/useDownloads.ts` | The list (`["downloads"]`, refetched on the `downloads_changed` socket event), refresh, measure, review and remove |
+| `lib/downloads-types.ts` | The shapes for the list, the review, a holder row and the dashboard's breakdown |
 | `components/remote-space/vocab.ts` | State labels, list order, and `smallPoster`, which swaps Sonarr's and Radarr's full-size poster address for the image host's small one (the row falls back to the full one, then to a plain tile) |
 | `components/remote-space/remote-space.css` | Scoped to `.rs`, `.rs-pick` and `.rs-pop`, tokens `--rs-*`, same sizes as Media index |
 | `hooks/useRemoteSpace.ts` | The list (`["remote-space"]`), the seeding read, review, rename, delete, and `useSpaceJob`, which follows a run on the `remote_space_job` socket event with a 3-second poll behind it |
@@ -693,7 +704,10 @@ Behaviour: [integrations](../features/integrations/README.md).
 webhook count, refresh stamp), `StorageStrip`, `TransfersPanel` and
 `WebhookRail`. `StorageStrip` and its pop-up (`storage-dialog.tsx`) read
 `GET /api/storage` through `hooks/useStorage.ts`, which refetches every minute
-and on the socket event `storage_changed`. `disk-utils.ts` holds the size and
+and on the socket event `storage_changed`. `remote-breakdown.tsx` (2.4.1)
+draws "Where the remote space went" under the strip and, with each part
+explained, in the pop-up: one thin segmented bar and a list with a swatch,
+size and share per part, from `remote_breakdown` in the same answer. `disk-utils.ts` holds the size and
 age formatting and the bar's severity, which follows the two alert lines the
 server sends (90% and 95% unless changed). See
 `../features/storage/README.md`.

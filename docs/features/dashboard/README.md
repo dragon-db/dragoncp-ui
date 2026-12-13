@@ -101,6 +101,16 @@ the disks every 15 minutes. A disk that cannot be read keeps its cell: amber
 with its last known figure, then red after 24 hours. The bar turns amber and
 red at the same two lines the Discord alerts use.
 
+Under the cells, since 2.4.1, **Where the remote space went**: one thin bar
+and a list splitting the remote server's used space into library (only copy),
+library still seeding, leftover downloads, private torrents, other downloads
+and everything else, with how old the measurement is and a link to Remote
+space → Leftover downloads. It shows once the remote folders have been
+measured, which needs qBittorrent or SABnzbd connected. The same panel, with
+each part explained, is in the Storage pop-up. It comes with `GET
+/api/storage` (`remote_breakdown`), so it costs no extra request. What each
+part means: [Leftover downloads](../storage/leftover-downloads.md#on-the-dashboard-where-the-remote-space-went).
+
 Everything else - how the remote server is read, the alerts, the reminder
 times, the settings - is in [Storage monitor](../storage/README.md).
 

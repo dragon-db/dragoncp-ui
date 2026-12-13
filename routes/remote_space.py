@@ -66,6 +66,35 @@ def _items(payload):
 _BAD_BODY = 'That request could not be read. Reload the page and try again.'
 
 
+def confirm_password(payload, action: str, summary: str, nothing: str):
+    """Check the signed-in admin's password again. A refusal to return, or None.
+
+    Shared by every delete on the remote server: a wrong password counts
+    towards the sign-in lockout and is written to the activity log.
+    """
+    password = payload.get('password') or ''
+    username = (g.current_account or {}).get('username') or ''
+    if not isinstance(password, str) or not password:
+        return _refuse('Enter your password to confirm.', 400, 'PASSWORD_NEEDED')
+
+    address = _address()
+    wait = login_guard.retry_after(username, address)
+    if wait is not None:
+        return _refuse(f"Too many wrong passwords. Try again in {wait} seconds.", 429,
+                       'TOO_MANY_ATTEMPTS')
+    if authenticate(username, password) is None:
+        login_guard.record_failure(username, address)
+        record_refusal(action, summary, target_type='remote_space')
+        # 403, not 401: the browser treats a 401 as an expired session and
+        # signs the admin out, which would lose what they had ticked.
+        return _refuse(f"That password is not right. {nothing}", 403,
+                       'INVALID_CREDENTIALS')
+    # As a sign-in does: a right password clears the count, so a typo last
+    # week and another today do not add up to a lockout.
+    login_guard.record_success(username, address)
+    return None
+
+
 def _answer(call):
     try:
         return jsonify({'success': True, **call()})
@@ -135,31 +164,15 @@ def api_remote_space_delete():
     items = _items(payload) if payload is not None else None
     if items is None:
         return _refuse(_BAD_BODY, 400)
-    password = payload.get('password') or ''
-    username = (g.current_account or {}).get('username') or ''
-    if not isinstance(password, str) or not password:
-        return _refuse('Enter your password to confirm.', 400, 'PASSWORD_NEEDED')
-
-    address = _address()
-    wait = login_guard.retry_after(username, address)
-    if wait is not None:
-        return _refuse(f"Too many wrong passwords. Try again in {wait} seconds.", 429,
-                       'TOO_MANY_ATTEMPTS')
-    if authenticate(username, password) is None:
-        login_guard.record_failure(username, address)
-        record_refusal('storage.remote_delete',
-                       'Refused a remote cleanup: the password was wrong',
-                       target_type='remote_space')
-        # 403, not 401: the browser treats a 401 as an expired session and
-        # signs the admin out, which would lose what they had ticked.
-        return _refuse('That password is not right. Nothing was deleted.', 403,
-                       'INVALID_CREDENTIALS')
-    # As a sign-in does: a right password clears the count, so a typo last
-    # week and another today do not add up to a lockout.
-    login_guard.record_success(username, address)
+    refused = confirm_password(payload, 'storage.remote_delete',
+                               'Refused a remote cleanup: the password was wrong',
+                               'Nothing was deleted.')
+    if refused:
+        return refused
 
     def start():
-        job = _service.start(items, payload.get('typed'), payload.get('seen'))
+        job = _service.start(items, payload.get('typed'), payload.get('seen'),
+                             payload.get('downloads'))
         return {'job': job}
     return _answer(start)
 

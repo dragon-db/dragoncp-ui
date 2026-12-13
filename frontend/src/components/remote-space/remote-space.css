@@ -1258,3 +1258,100 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---- 2.4.1: the two tabs, and the leftover downloads list ---- */
+.rs .seg.tabs {
+  align-self: flex-start;
+}
+.rs .seg.tabs button {
+  height: 2.5rem;
+  padding: 0 1.125rem;
+  font-size: var(--rs-t-body);
+}
+.rs a.btn {
+  text-decoration: none;
+}
+.rs .thumb.kind {
+  aspect-ratio: 1;
+}
+.rs .thumb.kind .ico {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+/* A download that cannot be picked: listed, readable, and plainly not on offer. */
+.rs .item.kept .who,
+.rs .item.kept .num,
+.rs .item.kept .thumb {
+  opacity: 0.6;
+}
+.rs .who .meta .ico {
+  width: 0.9375rem;
+  height: 0.9375rem;
+  vertical-align: -0.125em;
+}
+
+/* The downloads holding a season, under its line in the review. */
+.rs-pop .what .held {
+  grid-column: 1 / -1;
+  margin: 0.25rem 0 0;
+  padding: 0.5rem 0.75rem;
+  list-style: none;
+  border: 0;
+  border-radius: var(--rs-r-sm);
+  background: var(--rs-well);
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.rs-pop .what .held li {
+  display: block;
+  padding: 0;
+  border: 0;
+  font-size: var(--rs-t-sm);
+}
+.rs-pop .what .held .n {
+  display: block;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.rs-pop .what .held .w {
+  color: var(--rs-ink-2);
+}
+.rs-pop .what .held li.keep .n {
+  color: var(--rs-ink-2);
+}
+.rs-pop .also {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: start;
+  padding: 0.875rem 1rem;
+  border-radius: var(--rs-r-sm);
+  box-shadow: inset 0 0 0 1px var(--rs-line-2);
+  cursor: pointer;
+}
+.rs-pop .also.on {
+  background: var(--rs-bad-wash);
+  box-shadow: inset 0 0 0 1px var(--rs-bad-line);
+}
+.rs-pop .also input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0.1875rem 0 0;
+  accent-color: var(--rs-brand);
+  cursor: pointer;
+}
+.rs-pop .also b {
+  display: block;
+  font-weight: 700;
+}
+.rs-pop .also span span {
+  color: var(--rs-ink-2);
+  font-size: var(--rs-t-sm);
+  text-wrap: pretty;
+}
+.rs .item.dl .who .meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}

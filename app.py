@@ -51,6 +51,7 @@ from routes.jellyfin import init_jellyfin_routes, jellyfin_bp
 from routes.seerr import init_seerr_routes, seerr_bp
 from routes.prowlarr import init_prowlarr_routes, prowlarr_bp
 from routes.remote_space import init_remote_space_routes, remote_space_bp
+from routes.downloads import downloads_bp, init_downloads_routes
 from routes.storage import init_storage_routes, storage_bp
 from routes.media_tools import init_media_tools_routes, init_track_edit_routes, media_tools_bp
 from routes.media_titles import init_media_titles_routes, media_titles_bp
@@ -59,6 +60,7 @@ from services.jellyfin import JellyfinService
 from services.seerr import SeerrService
 from services.prowlarr import ProwlarrService
 from services.remote_space import RemoteSpace
+from services.downloads import Downloads
 from services.storage import StorageMonitor
 from services.media_tools import MediaToolsService
 from services.media_tools.track_edits import TrackEditService
@@ -68,6 +70,7 @@ from services.media_files.service import MediaFilesService
 from services.connectors import configure as configure_connectors
 from models.connector import ConnectorStore
 from models.remote_space import RemoteSpaceStore
+from models.downloads import DownloadsStore
 from models.storage import StorageStore
 
 # Import routes
@@ -460,6 +463,25 @@ remote_space = RemoteSpace(config, transfer_coordinator.media_index,
 remote_space.recover()
 init_remote_space_routes(remote_space)
 
+# Leftover downloads (2.4.1): what qBittorrent, SABnzbd and their folders hold
+# on the remote server that no library file uses. Every 15 minutes it asks the
+# two clients whether they are well; every six hours it measures the remote
+# folders in one command over the browse session. It removes nothing by
+# itself: a remove run needs a review and the admin's password, and shares
+# Remote space's one-run-at-a-time lock.
+downloads_service = Downloads(config, DownloadsStore(db_manager), remote_space.store,
+                              index=transfer_coordinator.media_index, session=remote_session,
+                              monitor=storage_monitor, alerts=transfer_coordinator.alerts,
+                              settings=settings_service, socketio=socketio,
+                              lock=remote_space._lock)
+downloads_service.scheduler = transfer_coordinator.scheduler
+downloads_service.on_measured = lambda: setattr(remote_space, '_list', None)
+remote_space.downloads = downloads_service
+storage_monitor.freeable = downloads_service.reminder_hint
+storage_monitor.breakdown = downloads_service.breakdown
+init_downloads_routes(downloads_service)
+transfer_coordinator.scheduler.register(downloads_service.scheduler_job())
+
 # Background work starts only now, with the connector layer up: the sync
 # engine's restart recovery and the completion watchers for transfers that
 # survived a restart can both announce what they find, and before this point
@@ -495,6 +517,7 @@ app.register_blueprint(seerr_bp, url_prefix='/api')
 app.register_blueprint(prowlarr_bp, url_prefix='/api')
 app.register_blueprint(storage_bp, url_prefix='/api')
 app.register_blueprint(remote_space_bp, url_prefix='/api')
+app.register_blueprint(downloads_bp, url_prefix='/api')
 app.register_blueprint(media_tools_bp, url_prefix='/api')
 app.register_blueprint(media_titles_bp, url_prefix='/api')
 app.register_blueprint(media_files_bp, url_prefix='/api')

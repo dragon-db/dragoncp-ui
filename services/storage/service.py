@@ -159,6 +159,11 @@ class StorageMonitor:
         self.test_mode = bool(test_mode)
         self._lock = threading.Lock()
         self._last_manual: Optional[datetime] = None
+        #: Set by the downloads service (2.4.1): one line saying what leftover
+        #: downloads could be freed, and where the remote space is. Both read
+        #: stored figures only.
+        self.freeable: Optional[Callable[[], Optional[str]]] = None
+        self.breakdown: Optional[Callable[[], Optional[Dict[str, Any]]]] = None
 
     # ------------------------------------------------------------- settings
 
@@ -460,7 +465,29 @@ class StorageMonitor:
         if disk.kind == 'remote':
             fields.append(('Read', 'via the disk API' if reading.source == readers.SOURCE_API
                            else 'over SSH (disk API down)'))
+            hint = self._freeable()
+            if hint:
+                fields.append(('Can be freed', hint))
         return fields
+
+    def _freeable(self) -> str:
+        """What leftover downloads could be freed on the remote server, or ''."""
+        if self.freeable is None:
+            return ''
+        try:
+            return str(self.freeable() or '')
+        except Exception:  # noqa: BLE001 - a hint must never stop a message
+            log.exception('Could not read what can be freed')
+            return ''
+
+    def _breakdown(self) -> Optional[Dict[str, Any]]:
+        if self.breakdown is None:
+            return None
+        try:
+            return self.breakdown()
+        except Exception:  # noqa: BLE001 - the dashboard must still load
+            log.exception('Could not read where the remote space is')
+            return None
 
     @staticmethod
     def _days_text(days: float) -> str:
@@ -494,6 +521,10 @@ class StorageMonitor:
             if days is not None:
                 detail += f" · full in {self._days_text(days)}"
             fields.append((f"{disk.label} ({band})", detail))
+        if any(disk.kind == 'remote' for disk, _, _ in in_band):
+            hint = self._freeable()
+            if hint:
+                fields.append(('Can be freed', hint))
         count = len(in_band)
         title = (f"{in_band[0][0].label} is still {in_band[0][1].percent:g}% full"
                  if count == 1 else f"{count} disks are still above {warning}%")
@@ -666,6 +697,8 @@ class StorageMonitor:
             'time_zone': local.tzname() or '',
             'disks': disks,
             'traffic': traffic,
+            # Where the remote space is, from the last measurement (2.4.1).
+            'remote_breakdown': self._breakdown(),
             'disk_api': {
                 'configured': endpoint,
                 'down_since': monitor.get('api_down_since') if endpoint else None,

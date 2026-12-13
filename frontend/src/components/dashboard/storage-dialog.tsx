@@ -1,3 +1,4 @@
+import { RemoteBreakdown } from "@/components/dashboard/remote-breakdown";
 import { useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -249,6 +250,12 @@ export function StorageDialog({
               ))}
             </div>
           </Section>
+
+          {hasRemote && overview.remote_breakdown && (
+            <Section label="Where the remote space went">
+              <RemoteBreakdown breakdown={overview.remote_breakdown} detailed />
+            </Section>
+          )}
 
           {hasRemote && (api.configured || overview.traffic) && (
             <Section label="Remote server">

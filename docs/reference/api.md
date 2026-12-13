@@ -3421,6 +3421,13 @@ Output JSON (sizes in bytes):
 - `band`: `ok`, `warning` or `critical`.
 - `total_bytes` is used plus free.
 - `history`: the last 7 days, one point per two hours.
+- `remote_breakdown` (2.4.1): where the remote server's used space is, from
+  the last measurement, or null when there is none. `measured_at`,
+  `age_seconds`, `used_bytes`, `measured_bytes`, `buckets[]` (`key`, `label`,
+  `bytes`, `hint`; keys `library`, `seeding`, `leftover`, `private`,
+  `downloads`, `other`), `removable` (`count`, `bytes`), `clients_connected`,
+  `clients_live`. Read from the database like the rest. See
+  `../features/storage/leftover-downloads.md`.
 
 ### POST `/storage/check`
 What it does: reads every disk now. Returns at once; the result arrives in
@@ -3465,7 +3472,8 @@ Response fields:
 - `seeding_read_at`, `seeding_age_seconds`
 - `rehearsal`: true in test mode
 - `max_items`: the most one run takes
-- `running_job`: the id of a run in progress, or null
+- `running_job`: the id of a run in progress, or null (a Library delete or a
+  Leftover downloads removal: there is one run at a time for both)
 
 ### POST `/remote-space/seeding`
 What it does: one walk of the remote library folders over the shared SSH
@@ -3486,9 +3494,17 @@ Auth: required.
 
 Body: `{"items": ["sonarr:123:2", "radarr:456"]}` (at most 60).
 
-Response fields: `items[]` (as above, plus `label`, `stop`, `gone`, `does`,
-`seen`), `totals` (`count`, `bytes`, `frees_bytes`, `seeding_bytes`,
-`seeding_known`), `seeding_unread`, `needs_title`, `rehearsal`.
+Response fields: `kind` (`library`), `items[]` (as above, plus `label`,
+`stop`, `gone`, `does`, `seen`, `downloads[]`), `totals` (`count`, `bytes`,
+`frees_bytes`, `seeding_bytes`, `seeding_known`), `seeding_unread`,
+`needs_title`, `rehearsal`, `downloads`.
+
+Since 2.4.1 each item's `downloads[]` lists the downloads that hold its files:
+`key`, `kind` (`torrent`, `usenet`, `folder`), `client_name`, `name`, `action`
+(`remove` or `keep`), `why`, `bytes` (what removing it adds to what is freed),
+`held_bytes`, `private`. The review's own `downloads` is `known` (false when
+no client is connected or the remote server has not been measured), `why`,
+`count` and `bytes` for the ones that could be removed, each counted once.
 
 `seen` is a short text that stands for what this review showed for the item:
 its warnings and its exact files. The delete call sends it back, so a delete
@@ -3527,9 +3543,14 @@ mode the run is a rehearsal and changes nothing.
 Auth: required, and the signed-in admin's password again in the body.
 
 Body: `{"items": [...], "seen": {"<key>": "<seen>"}, "typed": {"<key>":
-"<title>"}, "password": "..."}`. `seen` carries, for every item, the `seen`
-text its review returned. `typed` carries the title for every item that is not
-clear to delete.
+"<title>"}, "downloads": {"<key>": ["<download key>"]}, "password": "..."}`.
+`seen` carries, for every item, the `seen` text its review returned. `typed`
+carries the title for every item that is not clear to delete.
+
+`downloads` is optional (2.4.1). It names, per item, the downloads to remove
+once that item's delete is confirmed. Only a download the run itself finds
+holding the item, and would remove, is taken; anything else sent is kept and
+says so. Left out, no download is touched.
 
 The items are read again before the run starts. The call is refused when an
 item has no `seen`, when its files are not the ones the review listed, or when
@@ -3549,9 +3570,17 @@ Errors, each with a `code` where one is listed:
 
 ### GET `/remote-space/jobs/latest`, GET `/remote-space/jobs/{job_id}`
 What it does: a run and its items. Each item has `status` (`waiting`,
-`running`, `deleted`, `rehearsed`, `skipped`, `failed`), `step` (0 to 3 while
-running) and `message`. The run has `status` (`running`, `done`,
-`interrupted`), `freed_bytes`, `remote_percent` and `message`.
+`running`, `deleted`, `rehearsed`, `skipped`, `failed`), `step` (0 to 4 while
+running) and `message`. The run has `kind` (`library`, or `downloads` for a
+Leftover downloads removal), `status` (`running`, `done`, `interrupted`),
+`freed_bytes`, `remote_percent` and `message`.
+
+In a Library run that removes downloads, each item's `downloads[]` rows gain
+`status` (`waiting`, `pending`, `removed`, `kept`, `failed`, `rehearsed`) and
+`freed_bytes`. A download on several seasons has `freed_bytes` on one of its
+rows only. A `removed` row also has `files_gone`: false when the torrent was
+taken off qBittorrent and its files were kept for another torrent. A
+`downloads` run has three steps (0 to 2).
 
 A deleted item has `freed_bytes` and `freed_known`. `freed_known` is false
 when it was deleted while the remote server could not be read: its size is
@@ -3560,6 +3589,90 @@ then unknown and it adds nothing to the run's `freed_bytes`.
 Auth: required. `404` for an unknown id.
 
 The same run is pushed on the `remote_space_job` socket event after each step.
+
+### GET `/downloads`
+What it does: every download qBittorrent and SABnzbd hold on the remote
+server, and every folder in their download folders that neither lists, each
+with what DragonCP makes of it. Asks the two clients, Sonarr and Radarr;
+nothing goes over SSH. The answer is kept for two minutes. Added in 2.4.1.
+Implementation: `routes/downloads.py`. Behaviour:
+`../features/storage/leftover-downloads.md`.
+
+Auth: required.
+
+Query params:
+- `refresh=1` asks the clients again now.
+
+Response fields:
+- `items[]`: `key` (`qbittorrent:<hash>`, `sabnzbd:<job id>` or
+  `folder:<id>`), `kind` (`torrent`, `usenet`, `folder`), `client`,
+  `client_name`, `name`, `path`, `category`, `files`, `bytes`, `frees_bytes`
+  (files with no other name), `linked_bytes` (bytes the library also names),
+  `other_bytes`, `used_by[]` (`library`, `title`, `season`; the first three),
+  `used_by_count`, `state` (`leftover`, `stuck`, `library`, `private`,
+  `unchecked`, `busy`, `unread`), `why`, `can_pick`, `old` (can be picked and
+  is 90 or more days old), `private` (null when not known yet),
+  `client_state`, `phase`, `progress`, `ratio`, `seeding_seconds`, `tracker`,
+  `added_at`, `completed_at`, `age_days`, `shared_with` (how many other
+  torrents seed the same files; the space is counted on one of them)
+- `counts` and `bytes` per state; `removable` and `old` (`count`, `bytes`;
+  `old.days` is 90)
+- `clients`: per client `connected`, `live`, `message`, `version`
+- `health[]`: what is wrong with a client right now (`client`, `name`, `kind`,
+  `title`, `text`, `since`)
+- `measured_at`, `measure_age_seconds`, `measuring`, `measure_error`
+- `skipped_folders[]`: client folders not measured as downloads, with why
+- `rehearsal`, `max_items` (100), `running_job`, `built_at`
+
+Only `leftover` and `stuck` have `can_pick`. A private torrent never does.
+
+### POST `/downloads/measure`
+What it does: asks for a measurement of the remote library and download
+folders now: one command over the shared SSH session. It runs in the
+background; the call answers at once with `started` and `message`. The
+scheduler does the same every 6 hours while a client is connected.
+
+Auth: required.
+
+Errors: `429` within 10 minutes of the last measurement; `409` when one is
+already running.
+
+A measurement that fails (no folder set, a connected client did not answer,
+the remote server could not be reached or read to the end) keeps the last good
+one and shows its reason as `measure_error` on `GET /downloads`.
+
+### POST `/downloads/review`
+What it does: reads the given downloads again from the clients and their
+files again on the remote server. Removes nothing.
+
+Auth: required.
+
+Body: `{"items": ["qbittorrent:<hash>", "folder:<id>"]}` (at most 100).
+
+Response fields: `kind` (`downloads`), `items[]` (`key`, `kind`, `title`,
+`label`, `what`, `client`, `path`, `files`, `bytes`, `frees_bytes`, `state`,
+`why`, `warnings[]`, `stop`, `gone`, `does`, `seen`), `totals` (`count`,
+`bytes`, `frees_bytes`), `rehearsal`.
+
+An item with `stop` or `gone` is left alone and is not part of a run. `seen`
+works as in the Remote space review.
+
+Errors: `400` when the body is not a JSON object, `items` is not a list of
+keys, nothing is picked, or there are more than 100.
+
+### POST `/downloads/remove`
+What it does: starts a removal run in the background and returns it as `job`.
+Follow it with `GET /remote-space/jobs/{job_id}` or the `remote_space_job`
+socket event. In test mode the run is a rehearsal and changes nothing.
+
+Auth: required, and the signed-in admin's password again in the body.
+
+Body: `{"items": [...], "seen": {"<key>": "<seen>"}, "password": "..."}`.
+
+Errors: the password errors of `POST /remote-space/delete`
+(`400 PASSWORD_NEEDED`, `403 INVALID_CREDENTIALS`, `429 TOO_MANY_ATTEMPTS`);
+`409 REVIEW_CHANGED` when a download is not as it was reviewed; `409` when a
+cleanup run is already going or nothing given can be removed now.
 
 ---
 

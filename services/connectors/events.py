@@ -292,8 +292,28 @@ CATALOGUE: Tuple[EventType, ...] = (
     ),
     EventType(
         'storage.cleanup', 'Remote cleanup finished',
-        'An admin deleted seasons or films from the remote server on the '
-        'Remote space page. Says what was deleted and how much was freed.',
+        'An admin deleted seasons, films or leftover downloads from the remote '
+        'server on the Remote space page. Says what was deleted and how much '
+        'was freed.',
+        SUCCESS,
+        default_ping=PING_NEVER,
+    ),
+    EventType(
+        'downloads.client_down', 'Download client not answering',
+        'qBittorrent or SABnzbd has not answered for 30 minutes. Sent once, '
+        'when it has been down that long.',
+        WARNING,
+    ),
+    EventType(
+        'downloads.client_problem', 'Download client has a problem',
+        'SABnzbd has been paused with jobs waiting for 30 minutes (it pauses '
+        'itself when the disk is nearly full), or qBittorrent has had torrents '
+        'in error or no connection for that long.',
+        WARNING,
+    ),
+    EventType(
+        'downloads.client_recovered', 'Download client well again',
+        'A download client answers again, or the problem it reported is gone.',
         SUCCESS,
         default_ping=PING_NEVER,
     ),

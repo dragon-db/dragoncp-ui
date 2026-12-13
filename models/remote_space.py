@@ -21,6 +21,10 @@ INTERRUPTED = 'interrupted'
 
 LINKS_STATE = 'remote_links'
 
+#: What a run removes: seasons and films, or downloads.
+KIND_LIBRARY = 'library'
+KIND_DOWNLOADS = 'downloads'
+
 #: States in which a sync here is waiting or copying. Mirrors
 #: `sync_engine.stages.LIVE_STATES` and `Transfer.ACTIVE_STATUSES`; written
 #: out so this module needs neither import to answer one question.
@@ -48,18 +52,20 @@ class RemoteSpaceStore:
         except (TypeError, ValueError):
             job['items'] = []
         job['rehearsal'] = bool(job.get('rehearsal'))
+        job['kind'] = job.get('kind') or KIND_LIBRARY
         return job
 
     def create_job(self, job: Dict[str, Any]) -> None:
         with self.db.get_connection() as conn:
             conn.execute(
                 "INSERT INTO remote_cleanup_job (job_id, status, rehearsal, actor_name, "
-                "actor_account_id, created_at, freed_bytes, items, message) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "actor_account_id, created_at, freed_bytes, items, message, kind) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job['job_id'], job['status'], 1 if job.get('rehearsal') else 0,
                  job.get('actor_name'), job.get('actor_account_id'),
                  job.get('created_at') or _iso(), int(job.get('freed_bytes') or 0),
-                 json.dumps(job.get('items') or [], default=str), job.get('message') or ''))
+                 json.dumps(job.get('items') or [], default=str), job.get('message') or '',
+                 job.get('kind') or KIND_LIBRARY))
             conn.commit()
 
     def save_job(self, job: Dict[str, Any]) -> None:

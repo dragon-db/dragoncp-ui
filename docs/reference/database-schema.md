@@ -30,6 +30,7 @@ This document describes the current SQLite schema used by DragonCP.
 - `scheduled_job` *(the scheduler, 2.3.0)*
 - `storage_reading`, `storage_state` *(the storage monitor, 2.4.0)*
 - `remote_cleanup_job` *(delete runs from the Remote space page, 2.4.0)*
+- `download_privacy` *(which torrents are from a private tracker, 2.4.1)*
 - `sweep_finding` *(gaps the auto-scanner has seen)*
 - `title_check`, `episode_title` *(renames from Explore)*
 - `media_title`, `media_title_season` *(every show and film, with its TMDB id; `media_item` before)*
@@ -1649,6 +1650,19 @@ CREATE TABLE storage_state (
 - The key `remote_links` belongs to the Remote space page: `at` (when the
   remote library was last walked) and `folders` (per title folder and season:
   files, bytes, bytes a download still holds)
+- Three keys belong to Leftover downloads (2.4.1, `models/downloads.py`).
+  All three are rebuilt from the remote server and the clients; deleting them
+  loses nothing but the wait for the next measurement:
+  - `remote_measure`: `at`, and `z`, the last measurement of the remote
+    library and download folders (every file's path, size, size on disk,
+    link count, file id and change time), JSON compressed with zlib and
+    base64-encoded
+  - `downloads_summary`: `at`, `measured_at`, `removable` (`count`, `bytes`),
+    `buckets` (the dashboard's split), `clients_connected`, `clients_live`.
+    What the dashboard and the storage reminder read, so neither asks a client
+  - `download_clients`: per client, since when it is not answering or has a
+    problem and whether that was announced, so a restart announces nothing
+    twice
 
 ---
 
@@ -1671,11 +1685,15 @@ CREATE TABLE remote_cleanup_job (
     freed_bytes INTEGER NOT NULL DEFAULT 0,
     items TEXT NOT NULL,
     message TEXT,
-    remote_percent REAL
+    remote_percent REAL,
+    kind TEXT NOT NULL DEFAULT 'library'
 )
 ```
 
 **Column Descriptions:**
+- `kind` - `library` for a delete of seasons and films, `downloads` for a
+  Leftover downloads removal (2.4.1; added by `_ensure_column`, so rows from
+  2.4.0 read as `library`). One run at a time across both kinds
 - `status` - `running`, `done`, or `interrupted` (a restart cut it short;
   nothing is resumed)
 - `rehearsal` - 1 for a test-mode run, which changes nothing
@@ -1686,10 +1704,41 @@ CREATE TABLE remote_cleanup_job (
 - `items` - JSON list, one per season or film: its key
   (`sonarr:<tvdb id>:<season>` or `radarr:<tmdb id>`), label, sizes, the
   advice at the time, `status` (`waiting`, `running`, `deleted`, `rehearsed`,
-  `skipped`, `failed`), `step` and `message`
+  `skipped`, `failed`), `step` and `message`. Since 2.4.1 an item may carry
+  `downloads`, the downloads holding its files, each with its own `status`
+  (`waiting`, `pending`, `removed`, `kept`, `failed`, `rehearsed`). In a
+  `downloads` run each item is one download (`qbittorrent:<hash>`,
+  `sabnzbd:<job id>` or `folder:<id>`)
 - `message` - the run's one-line result
 - `remote_percent` - how full the remote server was right after the run; null
   when nothing was deleted or the disk could not be read
+
+---
+
+## Table: `download_privacy`
+
+**Purpose:** Whether each torrent is from a private tracker, once qBittorrent
+has been asked. A torrent's tracker type does not change, and on older
+qBittorrent versions asking costs a call per torrent. A private torrent is
+never removed; a torrent with no row here and no flag from the client is
+treated as private. See `../features/storage/leftover-downloads.md`.
+
+**Schema:**
+```sql
+CREATE TABLE download_privacy (
+    hash TEXT PRIMARY KEY,
+    private INTEGER NOT NULL,
+    checked_at TEXT NOT NULL
+)
+```
+
+**Column Descriptions:**
+- `hash` - the torrent's hash, lower case
+- `private` - 1 private, 0 public
+- Rows for torrents the client no longer has are dropped by the downloads
+  check, each time qBittorrent answers with its list
+- The stored answer is for the list only. A removal asks qBittorrent again
+  and does not fall back to this table
 
 ---
 

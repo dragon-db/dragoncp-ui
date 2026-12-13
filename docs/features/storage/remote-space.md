@@ -4,17 +4,24 @@ The page that shows what is taking room on the remote server and lets an admin
 delete it from there (2.4.0). Sidebar: **Library → Remote space**. The
 dashboard's storage strip links to it as **Free up remote space**.
 
-It is the only place DragonCP removes anything from the remote server.
+The page has two tabs since 2.4.1. **Library** is this document: seasons and
+films, deleted through Sonarr and Radarr. **Leftover downloads** is what
+qBittorrent and SABnzbd still hold:
+[`leftover-downloads.md`](leftover-downloads.md). Between them they are the
+only places DragonCP removes anything from the remote server.
 
 ## What never happens
 
 - **Nothing is deleted automatically.** Every delete is one an admin ticked,
   reviewed and confirmed with their password.
 - **The media server's copy is never touched.** Only the remote copy goes.
-- **DragonCP never removes a file itself.** It asks Sonarr or Radarr to, so
-  their own records stay right. There is no `rm` over SSH.
-- **Torrents are never removed.** A file a torrent still holds keeps its space
-  until the torrent goes; the page says how much that is.
+- **DragonCP never removes a library file itself.** It asks Sonarr or Radarr
+  to, so their own records stay right. There is no `rm` of a library file.
+- **A download is removed only when asked.** A file a torrent still holds
+  keeps its space until the torrent goes; the page says how much that is.
+  Since 2.4.1 the review can remove that download in the same run, with a
+  switch that is off until an admin turns it on. Private-tracker torrents are
+  never removed.
 - Only titles Sonarr or Radarr manage are listed. Anything else on the remote
   disk is out of reach from here.
 
@@ -160,6 +167,10 @@ For each item, in order:
 3. **Deleting.** Sonarr or Radarr deletes the files.
 4. **Confirming it is gone.** The service is asked again and the files are
    looked for on the remote disk, up to three times.
+5. **Removing its downloads** (2.4.1). Only when the review's **Also remove
+   the downloads that hold it** switch was on, and only after step 4
+   confirmed the delete. See
+   [With a season or film](leftover-downloads.md#with-a-season-or-film-the-library-tab).
 
 An item ends as deleted, skipped or failed, each with a sentence saying what
 happened. If the unmonitor fails, nothing is deleted. If the delete fails, the
@@ -225,7 +236,7 @@ All under `/api`, all need a signed-in admin. Details: `reference/api.md`.
 | `POST /remote-space/seeding` | One read of the remote server for what is still seeding |
 | `POST /remote-space/review` | Checks the ticked items again. Deletes nothing |
 | `POST /remote-space/rename` | Gives one season's `TBA` episodes the titles Sonarr has. Deletes nothing |
-| `POST /remote-space/delete` | Starts a run. Needs the password |
+| `POST /remote-space/delete` | Starts a run. Needs the password. `downloads` names the downloads to remove with each item |
 | `GET /remote-space/jobs/latest`, `/jobs/{id}` | A run and its items |
 
 Socket event: `remote_space_job` carries the run after every step.
@@ -245,6 +256,6 @@ Socket event: `remote_space_job` carries the run after every step.
 
 ## Not built yet
 
-- Download clients: seeing and removing torrents (2.4.1).
-- A file manager for the media server (2.4.2).
-- What else is using the remote disk outside Sonarr and Radarr.
+- Deleting library titles Sonarr and Radarr do not manage.
+- Removing a title from Sonarr or Radarr completely.
+- A file manager for the media server (2.4.3).

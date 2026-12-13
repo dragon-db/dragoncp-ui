@@ -945,6 +945,18 @@ class DatabaseManager:
         # How full the remote server was right after the run, for a run opened
         # again later. Added after the table first went out on test instances.
         self._ensure_column(conn, 'remote_cleanup_job', 'remote_percent', 'REAL')
+        # 2.4.1: a run is either seasons and films ('library') or downloads
+        # ('downloads'). One table, so only one of either runs at a time.
+        self._ensure_column(conn, 'remote_cleanup_job', 'kind', "TEXT NOT NULL DEFAULT 'library'")
+        # Leftover downloads (2.4.1): whether each torrent is from a private
+        # tracker, once asked. A private one is never removed.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS download_privacy (
+                hash TEXT PRIMARY KEY,
+                private INTEGER NOT NULL,
+                checked_at TEXT NOT NULL
+            )
+        ''')
 
     def _create_sync_engine_tables(self, conn):
         """The sync engine's memory: every pass through the pipeline, stage by stage.

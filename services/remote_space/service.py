@@ -29,6 +29,10 @@ Rules that do not bend:
     their real titles, the review says so and offers the rename (the same one
     Browse media runs). It is advice like the rest; it never renames by itself.
   * A run cut short by a restart is closed and left for a person.
+  * A download that still holds a season's files (2.4.1) is removed in the
+    same run only when the admin left that switched on in the review, it is
+    not from a private tracker, and nothing outside the run still uses it. It
+    is removed after the library delete is confirmed, never before.
 """
 
 import hashlib
@@ -54,7 +58,8 @@ from services.storage.service import format_size
 
 log = logging.getLogger('dragoncp.remote_space')
 
-STEPS = ('Checking both disks again', 'Unmonitoring', 'Deleting', 'Confirming it is gone')
+STEPS = ('Checking both disks again', 'Unmonitoring', 'Deleting', 'Confirming it is gone',
+         'Removing its downloads')
 MAX_ITEMS = 60
 LIST_TTL_SECONDS = 120
 READ_WORKERS = 4
@@ -90,6 +95,18 @@ def parse_key(key: str) -> Tuple[str, str, Optional[int]]:
     if len(parts) == 2 and parts[0] == SOURCE_RADARR and parts[1].isdigit():
         return SOURCE_RADARR, parts[1], None
     raise Refused(f"'{key}' is not a season or film DragonCP knows.", 400)
+
+
+def _still_seeding(item: Dict[str, Any]) -> int:
+    """What of a deleted season a download still holds, after its downloads went.
+
+    A download removed with its files no longer holds its part, on every
+    season it was on, whichever of them the freed space was written to.
+    """
+    seeding = int(item.get('seeding_bytes') or 0)
+    released = sum(int(row.get('held_bytes') or 0) for row in item.get('downloads') or []
+                   if row.get('status') == 'removed' and row.get('files_gone'))
+    return max(0, seeding - released)
 
 
 def _public(plan: Dict[str, Any]) -> Dict[str, Any]:
@@ -155,6 +172,13 @@ class RemoteSpace:
         self._test_mode = test_mode
         self._sleep = sleep
         self._lock = threading.Lock()
+        #: The downloads service (2.4.1), when there is one: it knows which
+        #: download still holds a library file and how to remove it.
+        self.downloads = None
+        #: Downloads handled in the run in progress: {key: result}, and the
+        #: ones something else still used when their turn came.
+        self._holders_done: Dict[str, Dict[str, Any]] = {}
+        self._holders_pending: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
         self._list: Optional[Tuple[float, Dict[str, Any]]] = None
         self._walk_at = 0.0
         self._thread: Optional[threading.Thread] = None
@@ -205,25 +229,33 @@ class RemoteSpace:
 
     def _stat(self, paths: List[str]) -> Tuple[Optional[Dict[str, Tuple[int, int]]], str]:
         """Link count and size of exact remote paths. (None, why) when unreadable."""
+        found, _ids, why = self._stat_ids(paths)
+        return found, why
+
+    def _stat_ids(self, paths: List[str]
+                  ) -> Tuple[Optional[Dict[str, Tuple[int, int]]], Dict[str, str], str]:
+        """`_stat`, and each path's file id: the same for every name of one file."""
         if not paths:
-            return {}, ''
+            return {}, {}, ''
         manager, why = self._manager()
         if manager is None:
-            return None, why
+            return None, {}, why
         found: Dict[str, Tuple[int, int]] = {}
+        ids: Dict[str, str] = {}
         for command in links.stat_commands(paths):
             try:
                 code, out, err = manager.run_command(command, timeout=45)
             except Exception as error:  # noqa: BLE001
-                return None, f"Could not read the remote server ({error})"
+                return None, {}, f"Could not read the remote server ({error})"
             if code != 0:
                 # The command itself always ends 0 (a missing file is not an
                 # error), so anything else is the session: a timeout, a dropped
                 # link. What arrived before it is a partial list, and a file
                 # missing from a partial list is not a file that is gone.
-                return None, f"Could not read the remote server ({err or f'exit {code}'})"
+                return None, {}, f"Could not read the remote server ({err or f'exit {code}'})"
             found.update(links.parse_stat(out))
-        return found, ''
+            ids.update(links.parse_file_ids(out))
+        return found, ids, ''
 
     def _emit(self, event: str, payload: Dict[str, Any]) -> None:
         if self.socketio is None:
@@ -499,7 +531,7 @@ class RemoteSpace:
                 'label': f"{label} · {checks.season_label(season)}", 'season_number': season,
                 'files': 0, 'bytes': 0, 'seeding_bytes': None, 'frees_bytes': 0,
                 'state': checks.BUSY, 'why': stop, 'warnings': [], 'stop': stop, 'gone': False,
-                'titles': None, 'seen': '',
+                'titles': None, 'seen': '', 'downloads': [],
                 'does': '', '_paths': [], '_file_ids': [], '_local': [], '_rename': []}
 
     def _inspect(self, key: str, now: datetime, live: List[Dict[str, Any]],
@@ -707,6 +739,7 @@ class RemoteSpace:
             'gone': count == 0,
             'does': does,
             'titles': _public(titles) if titles else None,
+            'downloads': [],
             '_rename': (titles or {}).get('_rename') or [],
             '_paths': paths, '_file_ids': file_ids, '_local': local_files,
             '_service_id': got['service_id'], '_adapter': adapter,
@@ -859,10 +892,29 @@ class RemoteSpace:
             pending = [c for c in pending
                        if adapter.command_status(c) in ('queued', 'started')]
 
-    def _add_links(self, plans: List[Dict[str, Any]]) -> str:
-        """Fill in what a download still holds of each plan's files. Returns why not."""
+    def _add_links(self, plans: List[Dict[str, Any]],
+                   note: Optional[Dict[str, Any]] = None) -> str:
+        """Fill in what a download still holds of each plan's files. Returns why not.
+
+        With `note` (a review, or the start of a run), also which downloads
+        those are, and writes into it whether that could be said.
+        """
         paths = [p for plan in plans for p in plan['_paths']]
-        found, why = self._stat(paths)
+        found, ids, why = self._stat_ids(paths)
+        if note is not None:
+            note.update(known=False, why='')
+            if self.downloads is None:
+                note['why'] = 'No download client is connected.'
+            elif found is None:
+                note['why'] = 'The remote server could not be read.'
+            else:
+                try:
+                    note.update(self.downloads.holders(plans, ids))
+                except Exception as error:  # noqa: BLE001 - the review must still open
+                    log.exception('Could not read which downloads hold these files')
+                    note['why'] = f"The download clients could not be read ({error})."
+                    for plan in plans:
+                        plan['downloads'] = []
         if found is None:
             return why
         for plan in plans:
@@ -875,7 +927,8 @@ class RemoteSpace:
             plan['_missing_remote'] = sum(1 for path in plan['_paths'] if path not in found)
         return ''
 
-    def _plans(self, keys: List[str]) -> Tuple[List[Dict[str, Any]], str]:
+    def _plans(self, keys: List[str], note: Optional[Dict[str, Any]] = None
+               ) -> Tuple[List[Dict[str, Any]], str]:
         wanted: List[str] = []
         for key in keys or []:
             if isinstance(key, str) and key not in wanted:
@@ -898,12 +951,19 @@ class RemoteSpace:
             with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
                 list(pool.map(lambda pair: self._safe_reads(pair, reads), titles))
         plans = [self._inspect(key, now, live, reads) for key in wanted]
-        return plans, self._add_links(plans)
+        return plans, self._add_links(plans, note)
 
     def review(self, keys: List[str]) -> Dict[str, Any]:
-        plans, unread = self._plans(keys)
+        note: Dict[str, Any] = {}
+        plans, unread = self._plans(keys, note)
         can = [p for p in plans if not p['stop'] and not p['gone']]
+        # One download can hold files of several seasons: counted once.
+        removable = {d['key']: d['bytes'] for p in can for d in p.get('downloads') or []
+                     if d['action'] == 'remove'}
         return {
+            'kind': 'library',
+            'downloads': {'known': bool(note.get('known')), 'why': note.get('why') or '',
+                          'count': len(removable), 'bytes': sum(removable.values())},
             'items': [_public(p) for p in plans],
             'totals': {
                 'count': len(can),
@@ -926,20 +986,26 @@ class RemoteSpace:
         return self.store.latest_job()
 
     def start(self, keys: List[str], typed: Optional[Dict[str, Any]] = None,
-              seen: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+              seen: Optional[Dict[str, Any]] = None,
+              downloads: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Begin a delete run for what an admin reviewed. Returns the run.
 
         `seen` is each item's `seen` value from the review. An item that has
         gained a warning or changed its files since is refused, so the title an
         admin typed confirms what they read and nothing else.
+
+        `downloads` is, per item, the downloads the review offered to remove
+        and the admin left switched on. Only those are removed, and only the
+        ones that are still offered now.
         """
         typed = typed if isinstance(typed, dict) else {}
         seen = seen if isinstance(seen, dict) else {}
+        downloads = downloads if isinstance(downloads, dict) else {}
         with self._lock:
             if self.store.running_job() is not None:
                 raise Refused('A remote cleanup is already running. Wait for it to finish.',
                               409)
-            plans, _ = self._plans(keys)
+            plans, _ = self._plans(keys, {} if downloads else None)
             can = [p for p in plans if not p['stop'] and not p['gone']]
             if not can:
                 raise Refused('Nothing here can be deleted right now. '
@@ -975,7 +1041,22 @@ class RemoteSpace:
             # What each item may still be when its turn comes: the warnings
             # accepted here and no file beyond these.
             held = {plan['key']: {'typed': plan['key'] in confirmed, 'kinds': _kinds(plan),
-                                  'ids': frozenset(plan['_file_ids'])} for plan in can}
+                                  'ids': frozenset(plan['_file_ids']), 'holders': []}
+                    for plan in can}
+            for plan, item in zip(plans, job['items']):
+                accepted = downloads.get(plan['key'])
+                accepted = set(accepted) if isinstance(accepted, list) else set()
+                for row in item.get('downloads') or []:
+                    if plan['key'] in held and row['action'] == 'remove' \
+                            and row['key'] in accepted:
+                        held[plan['key']]['holders'].append(row['key'])
+                        row['status'] = 'waiting'
+                    else:
+                        if row['action'] == 'remove':
+                            row.update(action='keep', why='Left on the remote server.')
+                        row['status'] = 'kept'
+            self._holders_done = {}
+            self._holders_pending = []
             self.store.create_job(job)
             self._thread = threading.Thread(
                 target=self._run, args=(job, actor, held),
@@ -1060,10 +1141,18 @@ class RemoteSpace:
                   'state': plan['state'], 'confirmed_by_title': held['typed']}
 
         if job['rehearsal']:
+            also = ''
+            if held['holders']:
+                count = len(held['holders'])
+                also = (f" Would then remove {count} download{'s' if count != 1 else ''} "
+                        f"that hold{'s' if count == 1 else ''} it.")
+                for row in item.get('downloads') or []:
+                    if row['key'] in held['holders']:
+                        row['status'] = 'rehearsed'
             item.update(status='rehearsed', step=None, message=(
                 f"Test mode: would unmonitor it in {service} and delete "
                 f"{plan['files']} file{'s' if plan['files'] != 1 else ''} "
-                f"({size_words} freed).{held_words} Nothing was changed."))
+                f"({size_words} freed).{held_words}{also} Nothing was changed."))
             record('storage.remote_delete_rehearsal',
                    f"Rehearsed deleting {item['label']} from the remote server",
                    target_type='remote_space', target_id=item['key'],
@@ -1142,7 +1231,108 @@ class RemoteSpace:
                f"Deleted {item['label']} from the remote server",
                target_type='remote_space', target_id=item['key'], target_label=item['label'],
                detail=dict(detail, freed_bytes=freed, freed_known=not unread))
+        if held['holders']:
+            item.update(status='running', step=4)
+            self._save(job)
+            try:
+                self._remove_holders(job, item, held['holders'])
+            finally:
+                item.update(status='deleted', step=None)
         return None
+
+    # ------------------------------------- the downloads that held it (2.4.1)
+
+    def _remove_holders(self, job: Dict[str, Any], item: Dict[str, Any],
+                        keys: List[str]) -> None:
+        """Remove the downloads an admin accepted, now that the library files are gone.
+
+        A download something else still uses is left for the end of the run:
+        the other season it holds may be next in line.
+        """
+        rows = {row['key']: row for row in item.get('downloads') or []}
+        for key in keys:
+            row = rows.get(key)
+            if row is None:
+                continue
+            result = self._holders_done.get(key)
+            if result is None:
+                try:
+                    result = self.downloads.remove_holder(key, False)
+                except Exception as error:  # noqa: BLE001 - the season is already deleted
+                    log.exception('Could not remove the download %s', key)
+                    result = {'status': 'failed', 'freed': 0,
+                              'words': f"Stopped by an error ({error})."}
+                if result['status'] == 'pending':
+                    row.update(status='pending', why=result.get('words') or '')
+                    self._holders_pending.append((item, row))
+                    continue
+                self._holders_done[key] = result
+                self._holder_result(job, item, row, result, counted=True)
+            else:
+                self._holder_result(job, item, row, result, counted=False)
+        self._holder_words(item)
+
+    @staticmethod
+    def _holder_result(job, item, row, result, counted: bool) -> None:
+        row.update(status=result['status'], why=result.get('words') or '')
+        if result['status'] == 'removed':
+            # False when the torrent went and its files stayed for another one.
+            row['files_gone'] = int(result.get('freed') or 0) > 0
+        if result['status'] == 'removed' and counted:
+            freed = int(result.get('freed') or 0)
+            row['freed_bytes'] = freed
+            job['freed_bytes'] += freed
+            item['freed_bytes'] = int(item.get('freed_bytes') or 0) + freed
+            item['downloads_freed'] = int(item.get('downloads_freed') or 0) + freed
+
+    @staticmethod
+    def _holder_words(item: Dict[str, Any]) -> None:
+        """Say on the item what became of its downloads. Replaces an earlier say."""
+        rows = [row for row in item.get('downloads') or [] if row.get('status')
+                in ('removed', 'failed', 'pending')]
+        removed = [row for row in rows if row['status'] == 'removed']
+        failed = [row for row in rows if row['status'] == 'failed']
+        waiting = [row for row in rows if row['status'] == 'pending']
+        parts = []
+        if removed:
+            freed = int(item.get('downloads_freed') or 0)
+            parts.append(f"Removed {len(removed)} download{'s' if len(removed) != 1 else ''}"
+                         + (f", freeing {format_size(freed)} more." if freed else '.'))
+        if failed:
+            parts.append(f"{len(failed)} download{'s' if len(failed) != 1 else ''} could not "
+                         f"be removed: {failed[0].get('why') or 'no reason given'}")
+        if waiting:
+            parts.append(f"{len(waiting)} download{'s' if len(waiting) != 1 else ''} "
+                         f"left for the end of the run.")
+        base = item.get('_message') or item.get('message') or ''
+        item['_message'] = base
+        item['message'] = ' '.join([base] + parts).strip()
+
+    def _settle_holders(self, job: Dict[str, Any]) -> None:
+        """Ask once more about the downloads something else used earlier in the run."""
+        pending, self._holders_pending = self._holders_pending, []
+        touched = []
+        for item, row in pending:
+            result = self._holders_done.get(row['key'])
+            counted = result is None
+            if result is None:
+                try:
+                    result = self.downloads.remove_holder(row['key'], False)
+                except Exception as error:  # noqa: BLE001
+                    log.exception('Could not remove the download %s', row['key'])
+                    result = {'status': 'failed', 'freed': 0,
+                              'words': f"Stopped by an error ({error})."}
+                if result['status'] == 'pending':
+                    result = {'status': 'kept', 'freed': 0,
+                              'words': 'Something outside this cleanup still uses it.'}
+                self._holders_done[row['key']] = result
+            self._holder_result(job, item, row, result, counted=counted)
+            if item not in touched:
+                touched.append(item)
+        for item in touched:
+            self._holder_words(item)
+        for item in job['items']:
+            item.pop('_message', None)
 
     def _confirm_gone(self, plan: Dict[str, Any]) -> Tuple[int, bool, bool]:
         """(files still there, the remote disk was read, the service answered).
@@ -1194,6 +1384,11 @@ class RemoteSpace:
         deleted = [i for i in items if i['status'] == 'deleted']
         skipped = [i for i in items if i['status'] == 'skipped']
         failed = [i for i in items if i['status'] == 'failed']
+        if self.downloads is not None:
+            try:
+                self._settle_holders(job)
+            except Exception:  # noqa: BLE001 - the run must still close
+                log.exception('Could not settle the downloads of a remote cleanup')
         job['status'] = DONE
         job['finished_at'] = self.clock().isoformat()
         self._list = None
@@ -1220,6 +1415,11 @@ class RemoteSpace:
         self._save(job)
         self._emit('storage_changed', {})
         if deleted and not job['rehearsal']:
+            if self.downloads is not None:
+                try:
+                    self.downloads.after_run()
+                except Exception:  # noqa: BLE001
+                    log.exception('Could not tell the downloads list about a cleanup')
             self._announce(job, deleted, skipped, failed, percent)
 
     @staticmethod
@@ -1251,8 +1451,19 @@ class RemoteSpace:
             names = [i['label'] for i in deleted]
             shown = '\n'.join(names[:12]) + (f"\n… and {len(names) - 12} more"
                                              if len(names) > 12 else '')
-            seeding = sum(i.get('seeding_bytes') or 0 for i in deleted)
+            seeding = sum(_still_seeding(i) for i in deleted)
             fields = [('Deleted', shown), ('By', job.get('actor_name') or '')]
+            # One download can be on several seasons' rows. What it freed is
+            # written on one of them only, so take the figure, not the last row.
+            gone: Dict[str, int] = {}
+            for i in deleted:
+                for row in i.get('downloads') or []:
+                    if row.get('status') == 'removed':
+                        gone[row['key']] = max(gone.get(row['key'], 0),
+                                               int(row.get('freed_bytes') or 0))
+            if gone:
+                fields.append(('Downloads removed', (
+                    f"{len(gone)}, freeing {format_size(sum(gone.values()))}")))
             if seeding:
                 fields.append(('Still seeding', f"{format_size(seeding)} frees when its "
                                                 f"torrents are removed"))

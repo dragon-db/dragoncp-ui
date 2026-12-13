@@ -11,6 +11,56 @@ Newest first.
 
 ---
 
+## 2.4.1
+
+Free the space a delete used to leave behind: see what qBittorrent and SABnzbd
+still hold on the remote server, and remove what nothing uses.
+
+- **Two new connections: qBittorrent and SABnzbd**, under Integrations, each
+  with a Test button and a Downloads tab showing what it holds.
+- **New tab: Remote space → Leftover downloads.** Every torrent, usenet job
+  and stray folder in the download folders, with its size, age, client and
+  what removing it would free. Each is marked: leftover, stuck or failed,
+  used by the library, private, or busy.
+- **Remove what you tick.** Review it, enter your password, and DragonCP
+  removes each one and confirms it is gone. A torrent is removed through
+  qBittorrent. A finished usenet job's folder, or a folder no client lists,
+  is deleted on the remote server, one checked folder at a time.
+- **Nothing is removed automatically**, as before.
+- **Private-tracker torrents are never removed.** They are listed, greyed,
+  with no tick box. A torrent whose tracker type is not known yet is treated
+  as private.
+- **Cross-seeds are safe.** When two torrents seed the same files and one is
+  private, the public one cannot be ticked either. When all are public, a
+  torrent is taken off qBittorrent without its files until the last one goes.
+- **Delete a season and its download in one run.** The Library review lists
+  the downloads that hold each season or film. Switch on **Also remove the
+  downloads that hold it** and they go once the season's delete is confirmed.
+  The switch is off every time. A private torrent, or a download another
+  season still uses, is kept and says so.
+- **One tap for old leftovers**: "Pick the ones over 90 days old" ticks them.
+  The review and the password still follow.
+- **Stuck and failed downloads are shown**: torrents in error, failed usenet
+  jobs, downloads with nothing arriving for 7 days, and ones Sonarr or Radarr
+  could not import.
+- **Dashboard: where the remote space went.** One bar under Storage splits
+  the remote server's space into library, library still seeding, leftover
+  downloads, private torrents, other downloads and everything else. Measured
+  every 6 hours while a download client is connected.
+- **The storage alert says what can be freed.** When the remote server is at
+  90% or more, the Discord alert and each reminder add, for example,
+  "38.2 GiB in 14 leftover downloads".
+- **Download client alerts on Discord**: a client that has not answered for
+  30 minutes, SABnzbd paused with jobs waiting (it pauses itself when the
+  disk is nearly full), qBittorrent with torrents in error. One more when it
+  is well again. They follow the **Send storage alerts** switch.
+- The remote server is measured in one command on the connection that is
+  already open, at low priority: no login per file and no retries.
+- On a test instance a removal is a rehearsal: every check, no changes.
+- The sync engine is unchanged in this release.
+
+---
+
 ## 2.4.0
 
 Storage monitor: know how full every disk is, and hear about it on Discord

@@ -29,6 +29,9 @@ const CRUMBS: Array<[string, Crumb]> = [
   ["/settings", { section: "System", label: "Settings" }],
 ];
 
+/** The connectors whose name is not their id with a capital letter. */
+const ODD_NAMES: Record<string, string> = { qbittorrent: "qBittorrent", sabnzbd: "SABnzbd" };
+
 function resolveCrumb(pathname: string): Crumb {
   // Integrations are one page per connector and the list comes from the server,
   // so there is nothing static to match against. The id in the path is the
@@ -38,7 +41,7 @@ function resolveCrumb(pathname: string): Crumb {
     const id = pathname.split("/")[2] ?? "";
     return {
       section: "Integrations",
-      label: id ? id.charAt(0).toUpperCase() + id.slice(1) : "Integrations",
+      label: id ? (ODD_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1)) : "Integrations",
     };
   }
 

@@ -19,7 +19,9 @@ import {
 } from "@/lib/remote-space-types";
 import type { StorageDisk } from "@/lib/storage-types";
 import { cn } from "@/lib/utils";
-import { STATE_LABEL } from "./vocab";
+import { DOWNLOAD_RUN_STEPS, type HolderRow } from "@/lib/downloads-types";
+import { DownloadsReview } from "./downloads-review";
+import { STATE_LABEL, percentAfter } from "./vocab";
 
 /**
  * The page's one pop-up: the review of what was ticked, then the run, then
@@ -29,7 +31,11 @@ import { STATE_LABEL } from "./vocab";
  * file by file; the figures here are that answer, never the list's.
  */
 
-export type SpacePop = { kind: "review"; keys: string[] } | { kind: "job"; jobId: string };
+export type SpacePop =
+  | { kind: "review"; keys: string[] }
+  /** The review of leftover downloads ticked on the other tab. */
+  | { kind: "downloads"; keys: string[] }
+  | { kind: "job"; jobId: string };
 
 interface Props {
   pop: SpacePop | null;
@@ -43,9 +49,31 @@ function sameTitle(typed: string | undefined, title: string) {
   return Boolean(title) && (typed ?? "").trim().toLowerCase() === title.trim().toLowerCase();
 }
 
-function percentAfter(disk: StorageDisk | undefined, frees: number): number | null {
-  if (!disk || disk.used_bytes == null || !disk.total_bytes) return null;
-  return (100 * Math.max(0, disk.used_bytes - frees)) / disk.total_bytes;
+/** The downloads a review offers to remove, each once however many seasons it holds. */
+function offered(items: ReviewItem[]): HolderRow[] {
+  const found = new Map<string, HolderRow>();
+  for (const item of items) {
+    for (const row of item.downloads ?? []) {
+      if (row.action === "remove" && !found.has(row.key)) found.set(row.key, row);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * What stops seeding when the offered downloads go with their seasons. A
+ * download can hold files of several seasons, so each season's own part is
+ * counted, and never more than that season has seeding.
+ */
+function released(items: ReviewItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    const held = (item.downloads ?? [])
+      .filter((row) => row.action === "remove")
+      .reduce((sum, row) => sum + row.held_bytes, 0);
+    total += Math.min(item.seeding_bytes ?? 0, held);
+  }
+  return total;
 }
 
 /* ------------------------------------------------------------------ review */
@@ -86,6 +114,8 @@ function Review({
   const start = useSpaceDelete();
   const rename = useSpaceRename();
   const [typed, setTyped] = useState<Record<string, string>>({});
+  // Off until the admin switches it on: removing a download stops its seeding.
+  const [withDownloads, setWithDownloads] = useState(false);
   const [password, setPassword] = useState("");
   const [refused, setRefused] = useState<{ text: string; password: boolean } | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -149,7 +179,14 @@ function Review({
   const can = data.items.filter((item) => !item.stop && !item.gone);
   const gated = can.filter((item) => item.state !== "clear");
   const gatesOk = gated.every((item) => sameTitle(typed[item.key], item.title));
-  const after = percentAfter(disk, data.totals.frees_bytes);
+  const holders = offered(can);
+  const held = can.some((item) => (item.downloads ?? []).length > 0);
+  const also = withDownloads && holders.length > 0;
+  const extra = also ? holders.reduce((sum, row) => sum + row.bytes, 0) : 0;
+  const unheld = also ? released(can) : 0;
+  const freesNow = data.totals.frees_bytes + extra;
+  const stillSeeding = Math.max(0, data.totals.seeding_bytes - unheld);
+  const after = percentAfter(disk, freesNow);
   const ready =
     can.length > 0 &&
     gatesOk &&
@@ -189,6 +226,16 @@ function Review({
         items: can.map((item) => item.key),
         typed,
         seen: Object.fromEntries(can.map((item) => [item.key, item.seen])),
+        downloads: also
+          ? Object.fromEntries(
+              can.map((item) => [
+                item.key,
+                (item.downloads ?? [])
+                  .filter((row) => row.action === "remove")
+                  .map((row) => row.key),
+              ])
+            )
+          : undefined,
         password,
       },
       {
@@ -199,7 +246,9 @@ function Review({
           if (code === "REVIEW_CHANGED") {
             // Something changed after this review was read. Show it as it is
             // now, and ask for the titles again: they confirmed the old one.
+            // The downloads may be other ones now, so that switch goes off too.
             setTyped({});
+            setWithDownloads(false);
             review.mutate(keys);
           }
           setRefused({
@@ -240,13 +289,18 @@ function Review({
         <div className="figs">
           <div className="fig ok">
             <span>Frees now</span>
-            <b>{formatSize(data.totals.frees_bytes)}</b>
+            <b>{formatSize(freesNow)}</b>
             {!data.totals.seeding_known && <small>counts every file, see below</small>}
+            {also && (
+              <small>
+                with {holders.length} {holders.length === 1 ? "download" : "downloads"}
+              </small>
+            )}
           </div>
           <div className="fig">
             <span>Still seeding</span>
-            <b>{data.totals.seeding_known ? formatSize(data.totals.seeding_bytes) : "Not read"}</b>
-            <small>frees when its torrent goes</small>
+            <b>{data.totals.seeding_known ? formatSize(stillSeeding) : "Not read"}</b>
+            <small>frees when its download goes</small>
           </div>
           <div className="fig">
             <span>Remote disk after</span>
@@ -289,11 +343,63 @@ function Review({
                       ) : null}
                     </span>
                   )}
+                  {!line.stopped && (item.downloads ?? []).length > 0 && (
+                    <ul className="held">
+                      {(item.downloads ?? []).map((row) => (
+                        <li key={row.key} className={cn(row.action === "keep" && "keep")}>
+                          <span className="n">{row.name}</span>
+                          <span className="w">
+                            {row.client_name}
+                            {" · "}
+                            {row.action === "keep"
+                              ? row.why || "Kept."
+                              : also
+                                ? `removed with it, frees ${formatSize(row.bytes)}`
+                                : "holds its files; stays unless switched on below"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               );
             })}
           </ul>
         </div>
+
+        {holders.length > 0 && (
+          <label className={cn("also", withDownloads && "on")}>
+            <input
+              type="checkbox"
+              checked={withDownloads}
+              onChange={(event) => setWithDownloads(event.target.checked)}
+            />
+            <span>
+              <b>
+                Also remove{" "}
+                {holders.length === 1 ? "the download" : `the ${holders.length} downloads`} that{" "}
+                {holders.length === 1 ? "holds" : "hold"} these files
+              </b>
+              <span>
+                Frees {formatSize(holders.reduce((sum, row) => sum + row.bytes, 0))} more. Each is
+                removed from its download client, with its files, after the season or film is
+                confirmed gone. Private-tracker torrents are never removed.
+              </span>
+            </span>
+          </label>
+        )}
+        {holders.length === 0 && held && (
+          <p className="fine">
+            The downloads holding these files are kept: each is from a private tracker, still in
+            use, or shared with something outside this cleanup.
+          </p>
+        )}
+        {data.downloads && !data.downloads.known && data.totals.seeding_bytes > 0 && (
+          <p className="fine">
+            Which downloads hold these files could not be said: {data.downloads.why} They stay on
+            the remote server.
+          </p>
+        )}
 
         {gated.length > 0 && (
           <div className="caution">
@@ -428,20 +534,21 @@ function Review({
 
 /* --------------------------------------------------------------------- run */
 
-function RunRow({ item }: { item: JobItem }) {
+function RunRow({ item, downloads }: { item: JobItem; downloads: boolean }) {
+  const steps: readonly string[] = downloads ? DOWNLOAD_RUN_STEPS : RUN_STEPS;
   let tag = <span className="run">Waiting</span>;
   if (item.status === "running") {
     tag = (
       <span className="run">
         <IconRefresh className="ico spin" aria-hidden />
-        {RUN_STEPS[item.step ?? 0] ?? RUN_STEPS[0]}
+        {steps[item.step ?? 0] ?? steps[0]}
       </span>
     );
   } else if (item.status === "deleted") {
     tag = (
       <span className="run ok">
         <IconCheck className="ico" aria-hidden />
-        Deleted
+        {downloads ? "Removed" : "Deleted"}
       </span>
     );
   } else if (item.status === "rehearsed") {
@@ -494,13 +601,14 @@ function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
     );
   }
 
+  const ofDownloads = job.kind === "downloads";
   const done = job.items.filter((item) => item.status !== "waiting" && item.status !== "running");
   const count = (status: JobItem["status"]) =>
     job.items.filter((item) => item.status === status).length;
   const rows = (
     <ul className="what">
       {job.items.map((item) => (
-        <RunRow key={item.key} item={item} />
+        <RunRow key={item.key} item={item} downloads={ofDownloads} />
       ))}
     </ul>
   );
@@ -511,7 +619,11 @@ function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
         <div className="pop-body">
           <div>
             <Dialog.Title render={<h2 />}>
-              {job.rehearsal ? "Rehearsing the delete" : "Deleting from the remote server"}
+              {job.rehearsal
+                ? "Rehearsing the delete"
+                : ofDownloads
+                  ? "Removing leftover downloads"
+                  : "Deleting from the remote server"}
             </Dialog.Title>
             <p className="sub" aria-live="polite">
               {done.length} of {job.items.length} done. You can close this, it carries on in the
@@ -539,7 +651,7 @@ function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
   const skipped = count("skipped");
   const failed = count("failed");
   const rehearsed = count("rehearsed");
-  let title = "Nothing was deleted";
+  let title = ofDownloads ? "Nothing was removed" : "Nothing was deleted";
   if (job.status === "interrupted") title = "The run was cut short";
   else if (job.rehearsal) title = rehearsed ? "Rehearsal finished" : "Nothing would be deleted";
   else if (deleted) title = freedWords(job);
@@ -577,18 +689,27 @@ function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
         {kept && !job.rehearsal && (
           <div className="after">
             <h3>Where you will see this afterwards</h3>
-            <div className="line">
-              <b>Media index</b>
-              <span>each file's history: “Deleted from the remote server”, with your name</span>
-            </div>
+            {!ofDownloads && (
+              <div className="line">
+                <b>Media index</b>
+                <span>each file's history: “Deleted from the remote server”, with your name</span>
+              </div>
+            )}
             <div className="line">
               <b>Discord</b>
               <span>REMOTE CLEANUP · {freedWords(job).toLowerCase()}</span>
             </div>
-            <div className="line">
-              <b>Sonarr and Radarr</b>
-              <span>the season or film is unmonitored; a series itself stays monitored</span>
-            </div>
+            {ofDownloads ? (
+              <div className="line">
+                <b>Dashboard</b>
+                <span>“Where the space went” updates after the next measurement</span>
+              </div>
+            ) : (
+              <div className="line">
+                <b>Sonarr and Radarr</b>
+                <span>the season or film is unmonitored; a series itself stays monitored</span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -613,7 +734,8 @@ export function ReviewPop({ pop, disk, onClose, onStarted }: Props) {
   const [shown, setShown] = useState(pop);
   if (pop && pop !== shown) setShown(pop);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const part = shown?.kind === "review" ? `review:${shown.keys.join("|")}` : `job:${shown?.jobId}`;
+  const part =
+    shown?.kind === "job" ? `job:${shown.jobId}` : `${shown?.kind}:${shown?.keys.join("|")}`;
 
   return (
     <Dialog.Root
@@ -632,6 +754,15 @@ export function ReviewPop({ pop, disk, onClose, onStarted }: Props) {
           </div>
           {shown?.kind === "review" && (
             <Review
+              key={part}
+              keys={shown.keys}
+              disk={disk}
+              onClose={onClose}
+              onStarted={onStarted}
+            />
+          )}
+          {shown?.kind === "downloads" && (
+            <DownloadsReview
               key={part}
               keys={shown.keys}
               disk={disk}

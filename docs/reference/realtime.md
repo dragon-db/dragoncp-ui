@@ -44,6 +44,9 @@ that asked for that transfer's output. See
 | `sync_run_updated` | A sync run changed: every stage outcome the engine records (`_stage`), every write to the run's own row (`_update`, so every state change), and after the rest of a run's stages are marked skipped (`_skip_rest`) or a refusal's Tell stage is recorded (`_refuse`) | `services/sync_engine/engine.py:382` (`_emit_run`) | The run as one list row, built by `SyncEngine.summarise()`: `run_id`, `kind`, `kind_label`, `label` (e.g. `Example Show — Season 01`), `title`, `season_name`, `media_type`, `source`, `state`, `state_label`, `current_stage`, `current_summary` (the sentence that stage last wrote), `outcome`, `outcome_message`, `transfer_id`, `parent_run_id`, `parent_relation`, `is_simulation`, `requested_by` (`kind`, `name`, `label`), `stages` (nine `{id, status}` objects, in pipeline order), `webhook_count` (**always `null` here**; only the REST list fills it), `next_check_at` (ISO-8601), `created_at`, `updated_at`, `started_at`, `finished_at` |
 | `sync_run_event` | A line was added to a run's log: every stage outcome recorded with a sentence, plus the engine's free-standing lines (a webhook joining, a follow-up opening, a restart, what recovery found after a restart) | `services/sync_engine/engine.py:371` (`_event`) | `run_id`, `event`: the stored `sync_run_event` row — `id`, `run_id`, `stage`, `level` (`info` / `success` / `warning` / `error`), `message`, `data` (object or `null`), `created_at` |
 | `alerts_changed` | An alert opened or was bumped (`raise_alert`), an admin acted on one (`act`), or DragonCP closed one itself because Sonarr answered again or a failing job succeeded (`integration_up`, `job_recovered`) | `services/alert_service.py:130` (`_emit`) | `open` (how many alerts are open), `by_severity` (open counts keyed by severity, e.g. `{"warning": 2, "failure": 1}`). Counts only: no alert is in the payload |
+| `storage_changed` | A storage check finished, a cleanup run ended, or a downloads check finished | `services/storage/service.py` (`_emit`), `services/remote_space/service.py`, `services/downloads/service.py` | None. A hint to read `GET /api/storage` again |
+| `remote_space_job` | A cleanup run moved one step: a Library delete or a Leftover downloads removal | `services/remote_space/service.py`, `services/downloads/service.py` | The whole run, as `GET /api/remote-space/jobs/<id>` returns it (`kind` is `library` or `downloads`) |
+| `downloads_changed` | The 15-minute downloads check finished, or a removal run ended (2.4.1) | `services/downloads/service.py` | None. A hint to read `GET /api/downloads` again |
 
 `stats` on the transfer events is the five-field object built by `build_progress_stats()` in `services/transfer_service.py:138`: `progress_percent`, `bytes_transferred`, `total_bytes`, `speed_bps`, `eta_seconds`. Individual fields may be `null` when rsync has not reported them yet.
 
@@ -56,6 +59,9 @@ REST equivalent that holds the same fact, which is what a page must poll (see
 | `sync_run_updated` | `GET /api/sync/runs` (the same row, with `webhook_count` filled in) or `GET /api/sync/runs/<run_id>` |
 | `sync_run_event` | `GET /api/sync/runs/<run_id>/events?after=<last id seen>` — the route says it exists for "what a live view polls for between socket events" |
 | `alerts_changed` | `GET /api/alerts/summary` (the same two fields) and `GET /api/alerts` for the alerts themselves |
+| `storage_changed` | `GET /api/storage` (the dashboard polls it every minute) |
+| `remote_space_job` | `GET /api/remote-space/jobs/<id>` (the pop-up polls it every 3 seconds during a run) |
+| `downloads_changed` | `GET /api/downloads` |
 
 Behaviours worth knowing before you rely on an event:
 

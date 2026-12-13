@@ -840,6 +840,180 @@ TBA = 'Example Show - S01E02 - TBA [WEBDL-1080p][GRP].mkv'
 TITLED = 'Example Show - S01E02 - The Second One [WEBDL-1080p][GRP].mkv'
 
 
+class FakeDownloads:
+    """The downloads service: which download holds a season, and removing it."""
+
+    def __init__(self):
+        self.offers = {}
+        self.results = {}
+        self.asked = []
+        self.after = 0
+
+    def holders(self, plans, ids):
+        for plan in plans:
+            plan['downloads'] = [dict(row) for row in self.offers.get(plan['key'], [])]
+        return {'known': True, 'why': ''}
+
+    def remove_holder(self, key, rehearsal):
+        self.asked.append((key, rehearsal))
+        queue = self.results[key]
+        return dict(queue.pop(0) if len(queue) > 1 else queue[0])
+
+    def after_run(self):
+        self.after += 1
+
+
+def holder(key, action='remove', size=4 * GIB, why=''):
+    return {'key': key, 'kind': 'torrent', 'client_name': 'qBittorrent',
+            'name': 'Example.Show.S01.Pack', 'action': action, 'why': why,
+            'bytes': size if action == 'remove' else 0, 'held_bytes': size, 'private': False}
+
+
+class HolderTests(unittest.TestCase):
+    """2.4.1: the downloads that still hold a season go with it, when accepted."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = RemoteSpaceStore(DatabaseManager(os.path.join(self.tmp.name, 'rs.db')))
+        self.sonarr = FakeSonarr()
+        self.announced = []
+        self.downloads = FakeDownloads()
+        self.downloads.offers = {'sonarr:900:1': [holder('qbittorrent:aa')]}
+        self.downloads.results = {'qbittorrent:aa': [
+            {'status': 'removed', 'freed': 4 * GIB, 'name': 'Example.Show.S01.Pack',
+             'words': ''}]}
+
+    def service(self, rehearse=False):
+        service = RemoteSpace(
+            mock.Mock(), FakeIndex(self.sonarr), self.store,
+            session=FakeSession(self.sonarr, ['/r/tv/Example Show/Season 01/a.mkv']),
+            media_files=FakeHistory(), clock=lambda: NOW, notify=self.announced.append,
+            test_mode=rehearse, sleep=lambda seconds: None)
+        service.downloads = self.downloads
+        return service
+
+    def run_and_wait(self, service, keys, accept=True, typed=None):
+        review = service.review(keys)
+        seen = {item['key']: item['seen'] for item in review['items']}
+        accepted = {item['key']: [row['key'] for row in item['downloads']
+                                  if row['action'] == 'remove']
+                    for item in review['items']} if accept else None
+        if accept == 'everything':
+            accepted = {item['key']: [row['key'] for row in item['downloads']]
+                        for item in review['items']}
+        job = service.start(keys, typed, seen, accepted)
+        service._thread.join(10)
+        return self.store.get_job(job['job_id'])
+
+    def test_the_review_says_which_downloads_would_go(self):
+        review = self.service().review(['sonarr:900:1'])
+        self.assertEqual(review['downloads'],
+                         {'known': True, 'why': '', 'count': 1, 'bytes': 4 * GIB})
+        self.assertEqual(review['items'][0]['downloads'][0]['action'], 'remove')
+        self.assertEqual(self.downloads.asked, [])
+
+    def test_without_a_downloads_service_the_review_still_opens(self):
+        service = self.service()
+        service.downloads = None
+        review = service.review(['sonarr:900:1'])
+        self.assertEqual(review['downloads']['known'], False)
+        self.assertEqual(review['items'][0]['downloads'], [])
+
+    def test_an_accepted_download_is_removed_after_the_season_is_confirmed_gone(self):
+        job = self.run_and_wait(self.service(), ['sonarr:900:1'])
+        item = job['items'][0]
+        self.assertEqual(item['status'], 'deleted')
+        self.assertEqual(self.sonarr.calls, [('unmonitor', 5, 1), ('delete', (11, 12))])
+        self.assertEqual(self.downloads.asked, [('qbittorrent:aa', False)])
+        self.assertEqual(item['downloads'][0]['status'], 'removed')
+        # 2 GiB freed by the season itself, 4 GiB more by its torrent.
+        self.assertEqual(job['freed_bytes'], 6 * GIB)
+        self.assertIn('Removed 1 download, freeing 4.0 GiB more.', item['message'])
+        self.assertNotIn('_message', item)
+        fields = {field.name: field.value for field in self.announced[0].fields}
+        self.assertEqual(fields['Downloads removed'], '1, freeing 4.0 GiB')
+        self.assertNotIn('Still seeding', fields)
+        self.assertEqual(self.downloads.after, 1)
+
+    def test_nothing_is_removed_unless_the_admin_left_it_switched_on(self):
+        job = self.run_and_wait(self.service(), ['sonarr:900:1'], accept=False)
+        self.assertEqual(job['items'][0]['status'], 'deleted')
+        self.assertEqual(self.downloads.asked, [])
+        self.assertEqual(job['freed_bytes'], 2 * GIB)
+
+    def test_a_download_the_review_kept_cannot_be_sent_for_removal(self):
+        self.downloads.offers['sonarr:900:1'] = [
+            holder('qbittorrent:aa', 'keep', why='Private tracker: kept seeding.')]
+        job = self.run_and_wait(self.service(), ['sonarr:900:1'], accept='everything')
+        self.assertEqual(job['items'][0]['status'], 'deleted')
+        self.assertEqual(self.downloads.asked, [])
+        self.assertEqual(job['items'][0]['downloads'][0]['status'], 'kept')
+
+    def test_a_season_that_was_not_deleted_keeps_its_downloads(self):
+        self.sonarr.delete_ok = False
+        job = self.run_and_wait(self.service(), ['sonarr:900:1'])
+        self.assertEqual(job['items'][0]['status'], 'failed')
+        self.assertEqual(self.downloads.asked, [])
+
+    def test_test_mode_removes_no_download(self):
+        job = self.run_and_wait(self.service(rehearse=True), ['sonarr:900:1'])
+        self.assertEqual(job['items'][0]['status'], 'rehearsed')
+        self.assertIn('Would then remove 1 download that holds it.',
+                      job['items'][0]['message'])
+        self.assertEqual(self.downloads.asked, [])
+
+    def test_a_download_two_seasons_share_goes_once_both_are_gone(self):
+        self.downloads.offers['sonarr:900:2'] = [holder('qbittorrent:aa')]
+        self.downloads.results['qbittorrent:aa'] = [
+            {'status': 'pending', 'freed': 0, 'name': 'x', 'words': 'Still used.'},
+            {'status': 'removed', 'freed': 7 * GIB, 'name': 'x', 'words': ''}]
+        job = self.run_and_wait(self.service(), ['sonarr:900:1', 'sonarr:900:2'],
+                                typed={'sonarr:900:2': 'Example Show'})
+        first, second = job['items']
+        self.assertEqual((first['status'], second['status']), ('deleted', 'deleted'))
+        self.assertEqual(len(self.downloads.asked), 2)
+        self.assertEqual((first['downloads'][0]['status'], second['downloads'][0]['status']),
+                         ('removed', 'removed'))
+        # Counted once: 2 + 3 GiB of library files, 7 GiB from the one torrent.
+        self.assertEqual(job['freed_bytes'], 12 * GIB)
+
+    def test_a_shared_download_is_announced_with_what_it_freed(self):
+        # Removed with the first season; the second finds it already done.
+        self.downloads.offers['sonarr:900:2'] = [holder('qbittorrent:aa')]
+        self.downloads.results['qbittorrent:aa'] = [
+            {'status': 'removed', 'freed': 7 * GIB, 'name': 'x', 'words': ''}]
+        job = self.run_and_wait(self.service(), ['sonarr:900:1', 'sonarr:900:2'],
+                                typed={'sonarr:900:2': 'Example Show'})
+        self.assertEqual([item['status'] for item in job['items']], ['deleted', 'deleted'])
+        self.assertEqual(len(self.downloads.asked), 1)
+        fields = {field.name: field.value for field in self.announced[0].fields}
+        self.assertEqual(fields['Downloads removed'], '1, freeing 7.0 GiB')
+        # It held both seasons and is gone with its files: nothing seeds on.
+        self.assertNotIn('Still seeding', fields)
+
+    def test_a_torrent_taken_off_with_its_files_kept_is_still_seeding(self):
+        self.downloads.results['qbittorrent:aa'] = [
+            {'status': 'removed', 'freed': 0, 'name': 'x',
+             'words': 'Taken off qBittorrent. Its files stay: another torrent still '
+                      'seeds them.'}]
+        job = self.run_and_wait(self.service(), ['sonarr:900:1'])
+        self.assertEqual(job['items'][0]['downloads'][0]['status'], 'removed')
+        fields = {field.name: field.value for field in self.announced[0].fields}
+        self.assertTrue(fields['Downloads removed'].startswith('1, freeing 0 '))
+        self.assertIn('4.0 GiB', fields['Still seeding'])
+
+    def test_a_download_something_else_still_uses_is_kept_and_said_so(self):
+        self.downloads.results['qbittorrent:aa'] = [
+            {'status': 'pending', 'freed': 0, 'name': 'x', 'words': 'Still used.'}]
+        job = self.run_and_wait(self.service(), ['sonarr:900:1'])
+        row = job['items'][0]['downloads'][0]
+        self.assertEqual((row['status'], row['why']),
+                         ('kept', 'Something outside this cleanup still uses it.'))
+        self.assertEqual(job['freed_bytes'], 2 * GIB)
+        self.assertEqual(len(self.downloads.asked), 2)      # once in turn, once at the end
+
+
 class TbaLocal(FakeLocal):
     """Season 1 here with its second episode still named TBA."""
 
@@ -1034,9 +1208,11 @@ class RouteTests(unittest.TestCase):
 
     def test_what_was_reviewed_reaches_the_service(self):
         self.delete(items=['sonarr:900:1'], typed={'sonarr:900:1': 'Example Show'},
-                    seen={'sonarr:900:1': 'airing|1|abc'}, password=self.password)
+                    seen={'sonarr:900:1': 'airing|1|abc'}, password=self.password,
+                    downloads={'sonarr:900:1': ['qbittorrent:aa']})
         self.service.start.assert_called_once_with(
-            ['sonarr:900:1'], {'sonarr:900:1': 'Example Show'}, {'sonarr:900:1': 'airing|1|abc'})
+            ['sonarr:900:1'], {'sonarr:900:1': 'Example Show'}, {'sonarr:900:1': 'airing|1|abc'},
+            {'sonarr:900:1': ['qbittorrent:aa']})
 
     def test_a_body_that_is_not_what_the_page_sends_is_a_400(self):
         for path in ('review', 'rename', 'delete'):

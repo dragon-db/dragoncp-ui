@@ -2,7 +2,9 @@ import type { ComponentType } from "react";
 import {
   IconBrandDiscord,
   IconDeviceTv,
+  IconMagnet,
   IconMovie,
+  IconNews,
   IconPlayerPlay,
   IconPlug,
   IconTicket,
@@ -23,6 +25,8 @@ const ICONS: Record<string, ComponentType<{ className?: string }>> = {
   radarr: IconMovie,
   jellyfin: IconPlayerPlay,
   seerr: IconTicket,
+  qbittorrent: IconMagnet,
+  sabnzbd: IconNews,
 };
 
 export function ConnectorIcon({

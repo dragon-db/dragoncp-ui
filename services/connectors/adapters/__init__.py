@@ -17,5 +17,8 @@ from services.connectors.adapters import radarr  # noqa: F401
 from services.connectors.adapters import jellyfin  # noqa: F401
 from services.connectors.adapters import seerr  # noqa: F401
 from services.connectors.adapters import prowlarr  # noqa: F401
+from services.connectors.adapters import qbittorrent  # noqa: F401
+from services.connectors.adapters import sabnzbd  # noqa: F401
 
-__all__ = ['discord', 'jellyfin', 'prowlarr', 'radarr', 'seerr', 'sonarr']
+__all__ = ['discord', 'jellyfin', 'prowlarr', 'qbittorrent', 'radarr', 'sabnzbd', 'seerr',
+           'sonarr']

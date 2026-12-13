@@ -53,6 +53,8 @@ ACTIONS = {
     'storage.disk_api_restart': "Restarted the remote server's disk API",
     'storage.remote_delete': 'Deleted from the remote server',
     'storage.remote_delete_rehearsal': 'Rehearsed a remote delete in test mode',
+    'storage.download_remove': 'Removed a download from the remote server',
+    'storage.download_remove_rehearsal': 'Rehearsed removing a download in test mode',
     # backups
     'backup.capture': 'Kept files a sync was about to replace',
     'backup.restore': 'Restored a backup',
