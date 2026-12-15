@@ -21,7 +21,7 @@ picked episodes or a whole season, with a preview first and Undo after (see
 
 This is TASK-029. Collecting track metadata after a sync and standards checks
 come later: see the plan in `planning/media-tools-next.md` (local only) and
-TASK-029 in `../../../TASKS.md`. The remote server is only ever read. DragonCP
+Nexus project `DCP`. The remote server is only ever read. DragonCP
 never edits a file there (operator, 2026-11-14).
 
 Last updated: 2026-11-15
