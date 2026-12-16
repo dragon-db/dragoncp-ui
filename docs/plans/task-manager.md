@@ -1,11 +1,15 @@
-# In-App Task Manager (Planned — Not Implemented)
+# In-App Task Manager (Superseded — Not Implemented)
+
+> **Superseded in v2.4.1 (2026-12-11).** Rather than building a task tracker
+> inside DragonCP, task management moved to **Nexus Projects (`DCP`)**. The
+> former root `TASKS.md` stopgap was retired.
 
 A lightweight task tracker built into DragonCP, for tracking work on the project
 itself rather than media transfers.
 
 This is a planning document. No code for it exists — an initial implementation
 was started and backed out to keep the current branch scoped to the transfers
-page. The interim tracker is [`TASKS.md`](../../TASKS.md) at the repository root.
+page. The former interim `TASKS.md` tracker has since been retired.
 
 ## 1. The problem
 
@@ -137,7 +141,6 @@ Rule 5 is the one that pays for the whole system.
 
 ## 9. Related
 
-- [`TASKS.md`](../../TASKS.md) — the interim tracker this replaces
 - [Database schema](../reference/database-schema.md) — where these tables would be documented
 - [API reference](../reference/api.md) — where the endpoints would be documented
 - [Frontend reference](../reference/frontend.md) — the page primitives the UI would reuse

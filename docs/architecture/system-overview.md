@@ -133,7 +133,8 @@ that ran is recorded on the transfer. See
 `../features/fast-transfers/README.md`.
 
 Safety and behavior choices currently implemented:
-- Uses `--delete` for destination convergence.
+- Does not use `--delete` (2.4.2): a folder sync adds and upgrades. The old
+  version of an upgraded file is moved to Backups after the copy succeeds.
 - Uses `--size-only` and disables checksums for speed.
 - Disables file permission/owner/group propagation.
 - Uses partial transfer directory and backup directory support.
@@ -173,9 +174,9 @@ instead of over SSH and held to a bandwidth ceiling. See
 Dry-run validation (`TransferService.perform_dry_run_rsync`), run by the sync
 engine's Safety check stage, computes:
 - Incoming media files.
-- Deletions.
+- Files that are only here, sorted into old versions to replace and files to keep.
 - Estimated server/local file count comparison.
-- Safety decision (`safe_to_sync`) with reason string: unsafe first when rsync did not finish — an exit code other than 0 or 24, reported with the first error line that names a cause (not rsync's closing `rsync error:` summary or an ssh `Warning:`) and `rsync_exit_code` — then when the media server lists fewer media files than this disk holds, or when it would delete more media files than it brings in.
+- Safety decision (`safe_to_sync`) with reason string: unsafe first when rsync did not finish — an exit code other than 0 or 24, reported with the first error line that names a cause (not rsync's closing `rsync error:` summary or an ssh `Warning:`) and `rsync_exit_code` — and safe otherwise. Until 2.4.2 it was also unsafe when the remote server listed fewer media files than this disk, or when it would delete more media files than it brought in; neither is checked now that the copy deletes nothing.
 
 ## 6. Persistence Model and State Tracking
 

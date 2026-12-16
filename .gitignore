@@ -158,5 +158,9 @@ demo/
 # index. New planning goes here.
 planning/
 
+# Local-only agent instructions and retired task archive (not shipped)
+AGENTS.md
+docs/archive/tasks-legacy.md
+
 # Transient dev auth handoff for browser-driven UI checks (deleted after use)
 frontend/public/__devauth.json

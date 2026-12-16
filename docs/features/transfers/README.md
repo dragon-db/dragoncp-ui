@@ -113,8 +113,8 @@ The command it builds:
 | `-av` | Archive mode, verbose. The verbose output is what names each file in the log |
 | `--progress` | Kept ahead of `--info=progress2` so `-v` still prints file names |
 | `--info=progress2` | Percent/bytes/speed/ETA for the whole transfer instead of the current file. This is the line the UI reads |
-| `--delete` | The destination converges on the source |
-| `--backup`, `--backup-dir` | Anything `--delete` or an overwrite would destroy is moved into this transfer's backup directory instead |
+| *(no `--delete`)* | Since 2.4.2 a folder sync adds and upgrades and removes nothing. The old version of an upgraded file is moved to Backups after the copy succeeds; see [the sync engine](../sync-engine/README.md#7-transfer--copy-the-files) |
+| `--backup`, `--backup-dir` | A file an overwrite would destroy (same name, new content) is moved into this transfer's backup directory instead |
 | `--update` | Do not overwrite a destination file that is newer |
 | `--exclude .*`, `*.tmp`, `*.log` | Dotfiles and scratch files are not media |
 | `--stats` | Produces the summary block, including `total size is ...`, which is parsed for the exact transfer size |
@@ -593,9 +593,13 @@ See [Sync engine](../sync-engine/README.md), "After a restart".
   on the `UNIQUE` `transfer_id` column, as manual ones could when the id was
   `transfer_<unix seconds>`. A restart keeps the id it retries; Explore,
   simulations and restores bring their own.
-- **`--update` and `--delete` together.** A destination file that is newer than
-  the remote copy is kept, but a destination file with no remote counterpart is
-  removed (into the backup directory, not deleted outright).
+- **`--update`, and no `--delete`.** A destination file that is newer than
+  the remote copy is kept. A destination file with no remote counterpart is
+  kept too (2.4.2): the remote server is a staging box. The one exception is
+  the old version of a file that just arrived, which is moved into the backup
+  directory once the copy has succeeded
+  (`TransferCoordinator._replace_old_versions`). Until 2.4.2 the command
+  carried `--delete` and every file with no remote counterpart was moved.
 - **Progress percent is rsync's, not a byte ratio.** `progress_percent` is read
   straight from the progress line. `total_bytes` is derived from it while the
   transfer runs, so early in a run the total shown is an estimate that only

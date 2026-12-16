@@ -92,6 +92,44 @@ def notification_catalog():
 
 # ===== WEBHOOK RECEIVER ENDPOINTS =====
 
+#: The one Sonarr / Radarr event that means "a file was imported": On Import
+#: and On Upgrade both arrive as `Download`. Test and Rename are handled before
+#: this is asked; every other event is recorded and starts nothing.
+SYNC_EVENT_TYPES = frozenset({'Download'})
+
+
+def _not_a_download(event_type, title, media_type):
+    """The answer for an event that is not an import, or None when it is one.
+
+    Sonarr and Radarr can also send grabs, file and title deletions, health
+    checks and more, if someone ticks those triggers on the connection. None
+    of them is a new file to fetch: a grab comes before the file exists, and a
+    delete read as a download would start a sync of a folder that just lost a
+    file. So they are written to the activity trail and answered 200 (Sonarr
+    retries and then disables a connection that answers with an error), and
+    never stored as a notification or handed to the sync engine.
+    """
+    if event_type in SYNC_EVENT_TYPES:
+        return None
+    shown = event_type or 'no event type'
+    print(f"↩️  {media_type} webhook with event {shown!r} for {title or 'an unknown title'} "
+          f"— recorded, nothing synced")
+    record(
+        'notification.ignored',
+        f"Received a {media_type} webhook that is not an import ({shown}) for "
+        f"{title or 'an unknown title'}; nothing was synced",
+        target_type='notification', target_label=title or None,
+        detail={'media_type': media_type, 'event_type': event_type or None},
+    )
+    return jsonify({
+        "status": "success",
+        "event_type": event_type or None,
+        "ignored": True,
+        "message": f"Recorded. Only imports start a sync, so nothing was synced for "
+                   f"this {shown} event.",
+    })
+
+
 @webhooks_bp.route('/webhook/movies', methods=['POST'])
 @require_webhook_auth
 def api_webhook_movies_receiver():
@@ -157,6 +195,10 @@ def api_webhook_movies_receiver():
                 "event_type": "Rename",
                 "message": "Film renames are not replayed here; nothing was synced",
             })
+
+        ignored = _not_a_download(event_type, title, 'movies')
+        if ignored is not None:
+            return ignored
 
         # Parse webhook data according to specification
         parsed_data = transfer_coordinator.parse_webhook_data(webhook_data)
@@ -306,6 +348,10 @@ def api_webhook_series_receiver():
                     "message": "Rename service not initialized"
                 }), 500
         
+        ignored = _not_a_download(event_type, title, 'tvshows')
+        if ignored is not None:
+            return ignored
+
         # Parse series webhook data
         parsed_data = transfer_coordinator.parse_series_webhook_data(webhook_data, 'tvshows')
         
@@ -450,6 +496,10 @@ def api_webhook_anime_receiver():
                     "message": "Rename service not initialized"
                 }), 500
         
+        ignored = _not_a_download(event_type, title, 'anime')
+        if ignored is not None:
+            return ignored
+
         # Parse anime webhook data
         parsed_data = transfer_coordinator.parse_series_webhook_data(webhook_data, 'anime')
         
@@ -1228,7 +1278,8 @@ def api_webhook_dry_run(notification_id):
         
         # Use PathService to construct destination path (consistent with actual sync)
         try:
-            dest_path = transfer_coordinator.path_service.get_destination_path(source_path, 'movies')
+            dest_path = transfer_coordinator.destination_for_webhook(
+                'radarr_webhook', notification, source_path, 'movies')
         except ValueError as e:
             return jsonify({
                 "status": "error",
@@ -1241,7 +1292,8 @@ def api_webhook_dry_run(notification_id):
         # Perform dry-run using transfer service
         dry_run_result = transfer_coordinator.transfer_service.perform_dry_run_rsync(
             source_path=source_path,
-            dest_path=dest_path
+            dest_path=dest_path,
+            media_type='movies',
         )
         
         print(f"✅ Dry-run completed: {dry_run_result.get('safe_to_sync', False)}")
@@ -1307,7 +1359,8 @@ def api_series_webhook_dry_run(notification_id):
         
         # Use PathService to construct destination path (consistent with actual sync)
         try:
-            dest_path = transfer_coordinator.path_service.get_destination_path(source_path, media_type)
+            dest_path = transfer_coordinator.destination_for_webhook(
+                'sonarr_webhook', notification, source_path, media_type)
         except ValueError as e:
             return jsonify({
                 "status": "error",
@@ -1320,7 +1373,8 @@ def api_series_webhook_dry_run(notification_id):
         # Perform dry-run using transfer service
         dry_run_result = transfer_coordinator.transfer_service.perform_dry_run_rsync(
             source_path=source_path,
-            dest_path=dest_path
+            dest_path=dest_path,
+            media_type=media_type,
         )
         
         print(f"✅ Dry-run completed: {dry_run_result.get('safe_to_sync', False)}")

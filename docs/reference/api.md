@@ -604,18 +604,31 @@ Output JSON:
     "safe_to_sync": true,
     "reason": "All safety checks passed",
     "incoming_count": 3,
-    "deleted_count": 0,
+    "replaced_count": 1,
+    "kept_count": 2,
+    "deleted_count": 1,
     "server_file_count": 12,
-    "local_file_count": 9,
+    "local_file_count": 11,
     "incoming_files": [],
+    "replaced_files": [],
+    "kept_files": [],
     "deleted_files": [],
+    "replace_plan": {"replaced": [{"old": "...", "by": ["..."], "sidecars": []}], "kept": []},
     "raw_output": "...",
     "rsync_exit_code": 0
   }
 }
 ```
 
-`safe_to_sync` is `false` when rsync did not finish — an exit code other than
+Since 2.4.2 a folder sync deletes nothing, and the dry run sorts the files
+that are here and not on the remote server. `replaced_files` are old versions
+of a file that is arriving (same episode, or a film's main file): they move to
+Backups after the copy succeeds. `kept_files` are only here and are left
+alone. `deleted_count` / `deleted_files` repeat the replaced list under the
+names used before 2.4.2. `replace_plan` pairs each replaced file with the
+files that replace it and the subtitles and `.nfo` that go with it.
+
+`safe_to_sync` is `false` only when rsync did not finish — an exit code other than
 `0` or `24` (files that vanished mid-scan) — with `reason` reading
 `The dry run did not finish (rsync exit N): <cause>`. `<cause>` is the first
 line of rsync's error output that names one — `ssh: Could not resolve hostname
@@ -1073,7 +1086,9 @@ Special behavior:
 - A `Rename` event (Radarr renamed a film) is acknowledged and ignored:
   `{"status":"success","event_type":"Rename","message":"Film renames are not replayed here; nothing was synced"}`.
   Before 2026-10-23 it was read as a download and synced the film again.
-- For normal events, creates the notification record and submits it to the sync engine.
+- Only a `Download` event (an import or an upgrade) creates the notification record and is submitted to the sync engine.
+- Any other event (`Grab`, a file or title delete, `Health`, no event type, …) is written to the activity trail and starts nothing (2.4.2):
+  `{"status":"success","event_type":"Grab","ignored":true,"message":"Recorded. Only imports start a sync, so nothing was synced for this Grab event."}`.
 
 Output JSON (auto-sync off):
 ```json
@@ -1112,6 +1127,9 @@ Input JSON: Sonarr payload.
 
 Special behavior:
 - Handles test webhook detection.
+- Only a `Download` event (an import or an upgrade) is stored and synced. Any
+  other event except `Rename` and `Test` is written to the activity trail and
+  answered `200` with `"ignored": true` (2.4.2); see `/webhook/movies`.
 - If `eventType` is `Rename`, processes rename workflow instead of import sync flow.
   Each file is found here by its old name, or, when that name is not here, by
   its episode in the same season folder; subtitles, `.nfo` and artwork with the
@@ -1370,8 +1388,8 @@ conflict and all but the first moved zero bytes.
 The grouping is re-derived on the server: each notification's destination
 folder is worked out from the notification itself, and notifications with the
 same destination form one run. Ids are looked up in both notification tables.
-The client does not get to name the folder, because the resulting rsync runs
-with `--delete`. Notifications already `completed` are skipped, and so is any
+The client does not get to name the folder: the server settles it, including
+the folder this disk already keeps the title in. Notifications already `completed` are skipped, and so is any
 notification riding on a run that is copying right now; the message names
 each one skipped and why. The same joining rules as the single sync endpoint
 apply to each folder.

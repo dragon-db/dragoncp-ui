@@ -383,9 +383,11 @@ class AlertService:
             return f"{n} file{'s' if n != 1 else ''}"
 
         remote, here = detail.get('server_file_count', 0), detail.get('local_file_count', 0)
-        delete, add = detail.get('deleted_count', 0), detail.get('incoming_count', 0)
-        counts = (f"Remote server: {files(remote)} · here: {here} · would delete "
-                  f"{delete} · would add {add}")
+        # Since 2.4.2 the only files that leave a folder are old versions of
+        # what arrives, and a sync is stopped only when its dry run failed.
+        replace, add = detail.get('deleted_count', 0), detail.get('incoming_count', 0)
+        counts = (f"Remote server: {files(remote)} · here: {here} · would replace "
+                  f"{replace} · would add {add}")
         self.raise_alert(
             'sync_refused', f"Sync stopped by the safety check: {label}",
             f"{reason}. Nothing was written. {counts}.",
@@ -398,10 +400,10 @@ class AlertService:
             announce_event='autosync.blocked' if announce else None,
             # The fields say the reason and the counts, so the message above
             # them does not say them again.
-            announce_summary='Nothing was copied or deleted.',
+            announce_summary='Nothing was copied or replaced.',
             fields=(('Reason', reason),
                     ('File analysis', f"Remote server: {files(remote)}\nHere: {files(here)}\n"
-                                      f"Would delete: {delete}\nWould add: {add}"),
+                                      f"Would replace: {replace}\nWould add: {add}"),
                     ('Folder', run.get('dest_path') or '')))
 
     def transfer_failed(self, run: Dict[str, Any], message: str) -> None:

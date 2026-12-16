@@ -488,8 +488,10 @@ This is the safety step because it is the only view on this page grounded in
 actual files. The folder badge is a timestamp comparison and will read "Synced"
 in several situations where the destination does not hold the files (see
 "Behaviour worth knowing"). The dry run asks rsync what it would really do -
-and, because a real sync runs with `--delete`, the "Deleting" list is the only
-place you see which local files would be removed before they are removed.
+and it sorts the files that are only on this disk. Since 2.4.2 a real sync
+runs without `--delete`: the "Replacing" list is the old versions that move to
+Backups once the new file is here, and the "Only here" list is what the sync
+leaves alone.
 
 ## Related
 

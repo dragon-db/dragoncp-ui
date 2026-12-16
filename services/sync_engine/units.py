@@ -11,7 +11,7 @@ same folder are the same piece of work.
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 
 class IdentifyError(ValueError):
@@ -32,6 +32,9 @@ class Unit:
     operation_type: str = 'folder'
     #: Identifiers the services know this title by (tvdb_id, tmdb_id, series_id).
     ids: Dict[str, Any] = field(default_factory=dict)
+    #: Why the destination is not simply the remote folder's name, as a
+    #: sentence for the Identify stage. Empty when it is.
+    note: str = ''
 
     @property
     def unit_key(self) -> str:
@@ -152,6 +155,103 @@ def from_movie_notification(notification: Dict[str, Any], path_service) -> Unit:
            if notification.get(k) not in (None, '')}
     return Unit(media_type='movies', source_path=source, dest_path=dest,
                 folder_name=folder_name, title=title, ids=ids)
+
+
+def _folders_in(path: str) -> List[str]:
+    try:
+        return sorted(e.name for e in os.scandir(path)
+                      if e.is_dir() and not e.name.startswith('.'))
+    except OSError:
+        return []
+
+
+def settle_destination(unit: Unit, library_root: str, known_folder: str = '',
+                       claimed: Optional[Callable[[], Iterable[str]]] = None) -> Unit:
+    """Point a webhook's unit at the folder this disk already keeps the title in.
+
+    A webhook names the folder as the remote server spells it. This disk may
+    keep the same title under another spelling ("Example Show" here, "Example
+    Show (2019)" there), and copying by the remote name would start a second
+    folder beside the first. So, in this order:
+
+      1. the folder the title index has for this title (matched by its Sonarr
+         or Radarr id, never by name), when it is on disk;
+      2. a folder with exactly the remote name;
+      3. the one folder whose name is the same once case, punctuation and a
+         trailing year are set aside, when the years do not disagree and no
+         other Sonarr or Radarr title holds it (`claimed`);
+      4. otherwise a new folder, named as on the remote server.
+
+    The season folder gets the same care: an existing folder for that season
+    number ("Season 1") is used rather than a second one ("Season 01").
+
+    The source is never changed, and neither is anything when the library
+    folder cannot be read.
+    """
+    from security import assert_path_within_bounds, validate_path_component
+    from services.explore.identity import season_number_from_folder
+    from services.local_library import normalise, year_of
+
+    root = (library_root or '').rstrip('/')
+    remote_folder = unit.folder_name
+    if not root or not remote_folder or not os.path.isdir(root):
+        return unit
+
+    chosen, how = remote_folder, ''
+    if (known_folder and known_folder != remote_folder
+            and validate_path_component(known_folder)
+            and os.path.isdir(os.path.join(root, known_folder))):
+        chosen, how = known_folder, 'index'
+    elif not os.path.isdir(os.path.join(root, remote_folder)):
+        wanted, year = normalise(remote_folder), year_of(remote_folder)
+        taken = set(claimed() or ()) if claimed is not None else set()
+        same = [name for name in _folders_in(root)
+                if wanted and normalise(name) == wanted and name not in taken
+                and not (year and year_of(name) and year_of(name) != year)]
+        if len(same) == 1:
+            chosen, how = same[0], 'name'
+
+    season = unit.season_name
+    season_how = ''
+    if season:
+        series_dir = os.path.join(root, chosen)
+        number = unit.season_number
+        if number is None:
+            number = season_number_from_folder(season)
+        if number is not None and not os.path.isdir(os.path.join(series_dir, season)):
+            same = [name for name in _folders_in(series_dir)
+                    if season_number_from_folder(name) == number]
+            if len(same) == 1:
+                season, season_how = same[0], 'season'
+
+    if not how and not season_how:
+        return unit
+
+    dest = os.path.join(root, chosen, season) if season else os.path.join(root, chosen)
+    try:
+        assert_path_within_bounds(dest, [root])
+    except Exception:  # noqa: BLE001 - keep the plain destination rather than guess
+        return unit
+
+    notes = []
+    if how == 'index':
+        notes.append(f"This disk already keeps this title in “{chosen}” (matched by its "
+                     f"{'Radarr' if unit.media_type == 'movies' else 'Sonarr'} id), so it is "
+                     f"copied there, not into a second folder named “{remote_folder}” as on "
+                     f"the remote server.")
+    elif how == 'name':
+        notes.append(f"This disk already has “{chosen}”, the same name as the remote "
+                     f"server’s “{remote_folder}” apart from case, punctuation or the year, "
+                     f"so it is copied there and no second folder is made.")
+    if season_how:
+        notes.append(f"The season goes into “{season}”, the folder this disk already has "
+                     f"for it (the remote server calls it “{unit.season_name}”).")
+    unit.dest_path = dest
+    unit.folder_name = chosen
+    # The names the sync shows and stores are the ones it copies into.
+    unit.season_name = season
+    unit.note = ' '.join(notes)
+    return unit
 
 
 def from_paths(media_type: str, source_path: str, dest_path: str, folder_name: str = '',

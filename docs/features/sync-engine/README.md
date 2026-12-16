@@ -1,6 +1,6 @@
 # Sync engine
 
-Last updated: 2026-11-02
+Last updated: 2026-12-15 (2.4.2: a folder sync adds and upgrades, and no longer mirrors)
 
 Every sync DragonCP performs — a Sonarr or Radarr webhook, the auto-scanner, a
 press of Sync, an Explore plan, a restart, a restore, a simulation — goes
@@ -18,7 +18,8 @@ on the **Transfers** page, one sync at a time, or through the [API](#api).
 | Concern | File |
 |---|---|
 | The nine stages, the kinds of sync, every skip reason | `services/sync_engine/stages.py` |
-| Identify: what a request is about and its folders | `services/sync_engine/units.py` |
+| Identify: what a request is about and its folders, and the folder this disk already keeps a title in | `services/sync_engine/units.py` (`settle_destination`) |
+| Which files a folder sync replaces, and replacing them after the copy | `services/sync_engine/replacements.py` |
 | The engine: batching, ready check, safety check, queue hand-off, finish, tell | `services/sync_engine/engine.py` |
 | What happens to unfinished syncs at start-up | `services/sync_engine/recovery.py` |
 | Runs, stages, log lines and webhook links in the database | `models/sync_run.py` |
@@ -158,6 +159,32 @@ request that names nothing syncable is still visible.
 The destination folder is what identifies the work. Two requests that would
 write the same folder are the same piece of work.
 
+**A webhook copies into the folder this disk already keeps the title in**
+(2.4.2). A webhook names the folder as the remote server spells it; this disk
+may keep the same title under another spelling ("Example Show" here, "Example
+Show (2019)" there). The destination is settled in this order:
+
+1. the folder the [title index](../media-index/README.md) has for the title,
+   found by its Sonarr id (TVDB) or Radarr id (TMDB), never by name, when that
+   folder is on disk;
+2. a folder with exactly the remote name;
+3. the one folder whose name is the same once case, punctuation and a trailing
+   year are set aside, when the years do not disagree and no other Sonarr or
+   Radarr title holds it. Two candidates means no guess;
+4. otherwise a new folder, named as on the remote server.
+
+The season folder is settled the same way: an existing folder for that season
+number ("Season 1") is used rather than a second one ("Season 01"), and the
+sync is labelled and stored under that local name. The source path is never
+changed. When a destination was settled, the stage says so
+("This disk already keeps this title in …"). The auto-scanner and the Library
+tabs already copied into the local folder; until 2.4.2 a webhook used the
+remote name, so one show could end up in two folders and its webhook and its
+auto-scanner find were two batches. The dry-run previews on the Webhooks page
+name the same folder (`SyncEngine.unit_for_webhook`). Two folders that already
+exist for one show are not merged: see "One show in two folders" in the title
+index.
+
 ### 3. Batch — join one or open one
 
 - **A batch is already open for this folder** (waiting, checking or queued —
@@ -222,11 +249,47 @@ An admin can skip the wait at any point with **Go now**.
 ### 5. Safety check — dry run first
 
 Before anything is written, rsync is asked what the sync would do (a dry run).
-It is stopped when it would delete more files than it brings in, or when the
-media server holds fewer files than this disk (when both hold some). The stage
-shows the counts: files to copy, files to delete, files on each side.
+The dry run is the one command that still carries `--delete`, and only to
+learn which files are here and not on the remote server; it writes nothing.
+Each of those files is then sorted (`replacements.plan`):
 
-It is also stopped when the dry run itself does not finish. rsync's exit
+- **replaced**: a new file is arriving **in the same folder** for the same
+  episode (every episode the old file holds is covered by an arriving file)
+  or, in a film's folder, a new main file. It will be moved to Backups after
+  the copy, with the subtitles, `.nfo` and thumbnail named after it.
+- **kept**: nothing arrives for it. It stays where it is.
+
+Always kept, and never a reason to replace something else:
+
+- a file with no episode code;
+- an extra, for a film or a show: a name ending in a Jellyfin extra suffix
+  (`-trailer`, `-featurette`, `-deleted`, …) or a file inside an extras folder
+  (`Extras`, `Trailers`, `Behind The Scenes`, …), whatever episode code its
+  name carries;
+- anything in a subfolder of a film;
+- a file in another folder than the arriving one (an episode arriving in
+  `Season 01` says nothing about `Season 1` or `Extras`).
+
+One double episode replaces both single files; one single file does not
+replace a double. A subtitle or `.nfo` stays when a video that stays or
+arrives has the very same name apart from its extension (`.mp4` replaced by
+`.mkv`): it is as much the new file's. Video files are the ones in
+`services/explore/identity.MEDIA_EXTENSIONS` (including `.m2ts`), the same
+list for the dry run's counts and for the plan. The stage shows the counts and the lists: files to copy, old versions
+to replace, files only here and kept, and the media files on each side. The
+plan is stored on the run (`options.replace_plan`).
+
+**What the check no longer does (2.4.2).** Until 2.4.2 the real copy mirrored
+the remote folder, and the check stopped a sync that would delete more files
+than it brought in, or when the remote server held fewer files than this disk.
+The remote server is a staging box and is cleaned up as a matter of course, so
+the second rule stopped ordinary syncs, and **Sync anyway** then moved every
+file that was only here into Backups; and when the counts happened to balance
+(one episode dropped, one added) the check passed and the dropped episode was
+moved without anyone being asked. Neither rule exists now: nothing but a
+planned replacement can leave the folder.
+
+It is stopped when the dry run itself does not finish. rsync's exit
 status is read before its output: anything but 0, or 24 (files vanished
 mid-scan, as when Sonarr moves an import), stops the sync with "The dry run did
 not finish (rsync exit N): …", so an unreachable media server or a missing
@@ -240,6 +303,9 @@ hostname …", "rsync: change_dir … No such file or directory". rsync's closin
 first line is used, and with no error output at all, "rsync gave no error
 output". The first build of this check quoted the last line, which is usually
 that closing summary.
+
+A sync that goes ahead after a failed dry run (**Sync anyway**) has no plan,
+so it only adds files.
 
 A stopped sync is **refused**: nothing is written, its webhooks — movies and
 series alike — are flagged as needing a person, and a *Safety check* alert
@@ -255,7 +321,7 @@ the dry run checks the media server, and a simulation copies sandbox files on
 this machine. Three more skips are decided per run rather than per kind, each
 with its reason on the stage: a restart of a simulated transfer, which carries
 the simulation flag and is skipped for the simulation's reason; a single-file
-sync, because rsync deletes nothing when it is given one file; and a restart of
+sync, because nothing else in the folder is touched; and a restart of
 an Explore plan's transfer, which copies the plan's own file list with no
 `--delete` — a dry run of the whole folder would judge a different copy. Until
 2026-10-05 each of these ran the folder dry run.
@@ -274,8 +340,39 @@ While it waits, the stage says which of the two it is waiting for.
 
 ### 7. Transfer — copy the files
 
-rsync copies the folder; files it would replace go to the backup area first
-(see [backups](../backups/README.md)). The stage records how the copy reaches
+rsync copies the folder **without `--delete`** (2.4.2): it adds files and
+overwrites a file of the same name (the overwritten copy goes to the backup
+area, see [backups](../backups/README.md)), and removes nothing.
+
+**Then the old versions are replaced** (`TransferCoordinator._replace_old_versions`,
+`replacements.carry_out`). Once the copy has completed, and before Backups
+sorts and the folder is given to the next transfer, each replacement the
+safety check planned is checked against the disk: the old file is moved only
+when every file that replaces it is at its final name and got there after the
+plan was made (rsync renames a finished file into place, so a file at its
+final name is whole). It goes into the same staging folder rsync's
+`--backup-dir` fills, so Backups files it like any replaced file and the file
+history records the upgrade. Each move is a line in the transfer's log ("Old
+version moved to Backups: …") and on the stage, and the Discord message marks
+the episode as an upgrade. Nothing is moved when the copy failed or was
+cancelled, in test mode (the copy is itself a dry run there, so each line
+says what would move without looking for the new file), when there is no
+backup folder, or when the sync had no plan: a simulation, an Explore list, a
+single file, a sync released past a failed dry run.
+
+**A retry finishes what the first try planned** (`replacements.inherit`). A
+retry is a new sync with its own check and its own plan. A copy can bring the
+new file of an episode in and then fail on a later file; the retry's dry run
+no longer sees that new file as arriving, so on its own it would keep the old
+version for good and the episode would end up with two files. The retry's plan
+therefore also takes each replacement the try before it planned, when the old
+file is still here and still only here, and asks for the same proof with that
+earlier try's time: the replacement arrived since the first try began. Only a
+retry inherits (a restart, or Sync now on a failed sync), and only for the same
+folder. A later, unrelated sync of the folder does not: it leaves both files,
+which Explore can tidy.
+
+The stage records how the copy reaches
 the media server — over SSH or over the fast transfer server — and the rsync
 process id. Pause and resume are recorded here. The live rsync output stays in
 the transfer's own log.
@@ -589,7 +686,14 @@ activity trail (`alert.resolve`).
   starting at that moment. Until 2026-10-12 (branch only) Sonarr's late answer
   could undo a cancel and start the copy anyway.
 - **Test mode:** the transfer runs rsync with `--dry-run`; the Transfer stage
-  says it was a rehearsal and nothing was written.
+  says it was a rehearsal and nothing was written. No old version is moved.
+- **A duplicate is the safe failure.** Whenever the engine cannot prove an old
+  file was replaced (no episode code, the new file missing, no plan) it keeps
+  the old file, so an episode can end up with two files but never with none.
+  Explore shows such an episode and can tidy it.
+- **Files that were only here before 2.4.2 and were moved by a sync** are in
+  Backups, restorable from the Backups page for as long as retention keeps
+  them.
 - **Log lines per run are capped at 2,000**; the oldest go first.
 - **A finished transfer is recorded in the master media table** (Media
   index → Files). One hook in the transfer's completion watcher

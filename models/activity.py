@@ -74,6 +74,7 @@ ACTIONS = {
     'notification.bulk_delete': 'Deleted several notifications',
     'notification.complete': 'Marked a notification complete',
     'notification.received': 'Received a notification',
+    'notification.ignored': 'Received a webhook that is not an import',
     'notification.verify_rename': 'Verified a rename',
     # explore
     'explore.transfer': 'Ran an approved Explore plan',

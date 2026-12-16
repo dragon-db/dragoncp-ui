@@ -60,15 +60,17 @@ STAGES: Tuple[Stage, ...] = (
           'and waits as long as Sonarr says it needs — at most 30 minutes. When '
           'Sonarr cannot answer, the fallback wait decides instead.'),
     Stage(SAFETY, 'Safety check', 'Dry run first',
-          'A dry run before anything is written. The sync stops when it would '
-          'delete more files than it brings in, or when the media server holds '
-          'fewer files than this disk.'),
+          'A dry run before anything is written. It lists what would be copied, '
+          'and sorts the files that are only on this disk: an old version of a '
+          'file that is arriving is replaced, everything else stays. The sync '
+          'stops only when the dry run itself cannot finish.'),
     Stage(QUEUE, 'Queue', 'Wait for a turn',
           'Waits while anything writes to the same season or the series it '
           'belongs to, and for a free slot — three transfers at once.'),
     Stage(TRANSFER, 'Transfer', 'Copy the files',
-          'rsync copies the folder. Files it replaces go to the backup area '
-          'first.'),
+          'rsync copies the folder and deletes nothing. Once the copy is in, '
+          'the old version of each file that arrived is moved to Backups; a '
+          'file that is only on this disk stays.'),
     Stage(FINISH, 'Finish', 'Close out its webhooks',
           'Marks every webhook in the batch synced, or failed with the reason, '
           'and releases a follow-up waiting behind it.'),

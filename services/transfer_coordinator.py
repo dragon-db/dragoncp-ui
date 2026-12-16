@@ -10,6 +10,8 @@ import json
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+from env_flags import test_mode_enabled
+
 # Import services
 from services.backups import BackupsService
 from services.backups.layout import BackupPathNotConfigured
@@ -21,6 +23,7 @@ from services.media_index import MediaIndex
 from services.scheduler import SchedulerService
 from services.alert_service import AlertService
 from services.sync_engine.engine import SyncEngine
+from services.sync_engine.replacements import carry_out as carry_out_replacements
 from models.alert import AlertStore
 from models.sync_run import SyncRunStore
 from services.sync_logger import log_sync, log_validation, log_state_change
@@ -405,6 +408,15 @@ class TransferCoordinator:
         so this runs before the folder is given to the next transfer. Neither
         step can fail the transfer.
         """
+        # First, the old versions of what just arrived: moved into the same
+        # staging folder rsync's --backup-dir fills, so the sorting below
+        # files them into Backups with everything else.
+        if status == 'completed':
+            try:
+                self._replace_old_versions(transfer_id)
+            except Exception as re:  # noqa: BLE001 - the copy already succeeded
+                print(f"⚠️  Could not replace old versions for {transfer_id}: {re}")
+
         # File whatever this transfer displaced into the backup tree,
         # index it, and apply retention. A transfer that displaced
         # nothing finds an empty staging folder and creates nothing.
@@ -430,6 +442,43 @@ class TransferCoordinator:
                     files.transfer_finished(self.transfer_model.get(transfer_id))
             except Exception as fe:
                 print(f"⚠️  File history error for {transfer_id}: {fe}")
+
+    def _replace_old_versions(self, transfer_id: str) -> Dict:
+        """
+        The last step of a folder sync: move the old version of each episode
+        or film that just arrived out of the library and into Backups.
+
+        A folder sync copies without --delete, so nothing leaves the library
+        during the copy. What leaves it here is only what the safety check
+        planned (`services/sync_engine/replacements.py`), and each file only
+        once its replacement is on disk. No plan, no backup folder, a copy of
+        named files, a simulation: nothing is moved.
+        """
+        transfer = self.transfer_model.get(transfer_id) or {}
+        engine = getattr(self, 'sync_engine', None)
+        if engine is None or transfer.get('status') != 'completed':
+            return {}
+        if (transfer.get('is_simulation') or transfer.get('explore_files_from')
+                or transfer.get('operation_type') != 'folder'):
+            return {}
+        plan = engine.replace_plan_for(transfer)
+        if not plan or not plan.get('replaced'):
+            return {}
+        staging = self._staging_dir(transfer_id)
+        if staging is None:
+            # Nowhere safe to keep them, so they stay in the library.
+            return {}
+
+        def say(line: str) -> None:
+            self.transfer_model.add_log(transfer_id, line)
+
+        result = carry_out_replacements(
+            plan, transfer.get('dest_path') or '', staging,
+            rehearsal=test_mode_enabled(), say=say)
+        if result.get('moved'):
+            print(f"♻️  {transfer_id}: moved {len(result['moved'])} old version(s) to Backups")
+        engine.note_replacements(transfer, result)
+        return result
 
     def _post_transfer_completion(self, transfer_id: str):
         """Wait for transfer to complete, then finalize backup and send notifications"""
@@ -931,6 +980,19 @@ class TransferCoordinator:
         except Exception as exc:  # noqa: BLE001 - indexing must never block a sync
             print(f"⚠️  Could not index {notification_id}: {exc}")
 
+    def destination_for_webhook(self, table: str, notification: Dict, source_path: str,
+                                media_type: str) -> str:
+        """
+        The folder a stored webhook syncs into: the one the sync engine uses,
+        so a dry-run preview names the folder the sync will really write.
+        Raises ValueError when the webhook names nothing syncable.
+        """
+        engine = getattr(self, 'sync_engine', None)
+        if engine is not None:
+            # IdentifyError is a ValueError: the callers answer it as one.
+            return engine.unit_for_webhook(table, notification).dest_path
+        return self.path_service.get_destination_path(source_path, media_type)
+
     def perform_dry_run_validation(self, notification: Dict) -> Dict:
         """
         Perform dry-run validation for series/anime sync
@@ -974,7 +1036,8 @@ class TransferCoordinator:
             # Use PathService to construct destination path consistently
             # This ensures dry-run uses the same path as actual sync
             try:
-                dest_path = self.path_service.get_destination_path(source_path, media_type)
+                dest_path = self.destination_for_webhook(
+                    'sonarr_webhook', notification, source_path, media_type)
             except ValueError as e:
                 return {
                     'safe_to_sync': False,
@@ -994,7 +1057,8 @@ class TransferCoordinator:
             # Perform dry-run using transfer service
             validation_result = self.transfer_service.perform_dry_run_rsync(
                 source_path=source_path,
-                dest_path=dest_path
+                dest_path=dest_path,
+                media_type=media_type
             )
             
             # Store dry-run result in notification

@@ -61,7 +61,7 @@ media.
 
 | What it does | Where | With test mode on |
 |---|---|---|
-| Transfer rsync — copies from the remote, and `--delete` removes destination files absent from the source | `services/transfer_service.py:599` | `--dry-run` appended; no bytes move and nothing is deleted |
+| Transfer rsync — copies from the remote (no `--delete` since 2.4.2), then moves the old version of each upgraded file to Backups | `services/transfer_service.py:599` | `--dry-run` appended; no bytes move, and no old version is moved (the log says which would be) |
 | Destination directory creation | `services/transfer_service.py:497` | Printed, not created |
 | Backup staging directory and its `.rsync-partial` | `services/transfer_service.py:555` | Printed, not created |
 | Rename webhook — `os.rename` on a local media file, and on the subtitles and info files beside it | `services/rename_service.py` (`_execute_renames`) | Skipped; reported as `Renamed successfully (dry run)` with `dry_run` set |

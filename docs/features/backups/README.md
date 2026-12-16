@@ -2,14 +2,23 @@
 
 Every movie and every episode is a **slot**. The library holds the slot's
 current occupant; this feature holds the previous ones, newest first. A sync
-that replaces or deletes a file moves the old copy here first, and a restore
+that replaces a file moves the old copy here, and a restore
 promotes an old copy back to current — which pushes the file it replaced into
 the same slot's history.
+
+Since 2.4.2 a folder sync deletes nothing, so two things reach Backups from a
+sync: a file overwritten by one of the same name (rsync's `--backup-dir`,
+during the copy) and the old version of an episode or film whose new file has
+a different name (moved after the copy succeeded, by
+`TransferCoordinator._replace_old_versions`). Both land in the same staging
+folder and are filed the same way, with reason `sync_replace`. A file the
+remote server no longer has is not moved any more; captures of such files from
+before 2.4.2 are still here and restorable.
 
 That last part is why there is no separate "undo". Undoing a restore is
 restoring the version the restore itself created.
 
-Last updated: 2026-10-05
+Last updated: 2026-12-15
 Primary files: `services/backups/`, `models/backup_capture.py`, `routes/backups.py`,
 `services/transfer_coordinator.py`, `services/sync_engine/engine.py`
 

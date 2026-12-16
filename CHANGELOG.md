@@ -11,6 +11,39 @@ Newest first.
 
 ---
 
+## 2.4.2
+
+Sync engine: a sync adds and upgrades. It no longer removes what the remote
+server has cleaned up.
+
+- **Files that are only on the media server stay.** The remote server is a
+  staging box. When it drops old episodes and a new one arrives, the sync
+  copies the new one and touches nothing else. Until now those episodes were
+  moved to Backups, and the safety check often passed it.
+- **An upgrade still replaces the old file, in a safer order.** The new file
+  is copied first. Once it is here, the old version of that same episode or
+  film is moved to Backups with its subtitles and .nfo. A copy that fails or
+  is cancelled leaves the old file in place, and a retry of that copy still
+  finishes the replacement.
+- **The safety check shows the plan.** Each sync lists what it will copy,
+  which old versions it will replace, and which files are only here and left
+  alone. It no longer stops a sync because the remote server holds fewer
+  files; it stops only when the dry run itself cannot finish.
+- **One show, one folder.** A Sonarr or Radarr webhook now copies into the
+  folder the media server already keeps that title in, even when the remote
+  server spells it differently ("Example Show" here, "Example Show (2019)"
+  there, or "Season 1" and "Season 01"). The title is matched by its Sonarr
+  or Radarr id first, then by name. The sync says so when it does this.
+- **Only imports start a sync.** A grab, a delete, a health check or any
+  other Sonarr or Radarr event is written to the activity trail and starts
+  nothing.
+- A file with no episode code in its name is never replaced automatically.
+  Neither are extras (trailers, deleted scenes, anything in an Extras
+  folder) or anything in a subfolder of a film.
+- Explore, restores and single-file copies work as before.
+
+---
+
 ## 2.4.1
 
 Free the space a delete used to leave behind: see what qBittorrent and SABnzbd

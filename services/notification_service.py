@@ -64,8 +64,12 @@ _MESSAGE_PREFIXES = (
     'building file list', 'sent ', 'total ', 'Number ', 'File list ',
     # DragonCP's own lines: a restore, a rehearsal, the fast route falling back.
     'Restore plan:', 'Restored:', 'Kept the current copy:',
-    'Removed the replaced file:', '🧪', '⚠️',
+    'Removed the replaced file:', 'Left in place,', '🧪', '⚠️',
 )
+
+#: Written once a folder sync's copy is in, for each old version of an episode
+#: or film it moved to Backups (`services/sync_engine/replacements.py`).
+REPLACED_PREFIX = 'Old version moved to Backups: '
 
 #: S01E05, s1e5, S01E05-E06.
 _EPISODE_CODE = re.compile(r'\bS(\d{1,2})E(\d{1,3})(?:-?E(\d{1,3}))?\b', re.IGNORECASE)
@@ -85,8 +89,10 @@ def copied_files(logs: List[str], keep_folders: bool = False) -> Tuple[List[str]
     """The media files a transfer copied and removed, from its rsync log.
 
     A folder sync runs `rsync -v`, which names every file it copies on a line
-    of its own and every file it removes as `deleting <name>`; an Explore copy
-    logs `%i|%l|%n`. Both are read. Names come back without their folders
+    of its own; the old versions it replaced are named by DragonCP's own
+    "Old version moved to Backups: <name>" lines (and, in logs from before
+    2.4.2, by rsync's `deleting <name>`). An Explore copy logs `%i|%l|%n`.
+    All are read. Names come back without their folders
     (or, with `keep_folders`, as rsync wrote them: inside the destination
     folder), once each, in the order rsync wrote them.
     """
@@ -99,6 +105,8 @@ def copied_files(logs: List[str], keep_folders: bool = False) -> Tuple[List[str]
             flags, name = itemized.group(1), itemized.group(3)
             target = removed if flags.startswith('*deleting') else (
                 copied if flags[:1] in ('>', 'c') else None)
+        elif line.startswith(REPLACED_PREFIX):
+            name, target = line[len(REPLACED_PREFIX):], removed
         elif line.startswith('deleting '):
             name, target = line[len('deleting '):], removed
         elif line.startswith('*deleting'):

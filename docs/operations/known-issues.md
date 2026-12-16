@@ -511,13 +511,12 @@ What remains:
 - **A refused safety check rarely reaches the `ERROR` filter** — **verified**
   2026-10-05. Before 2.3.0 the cause was `services/sync_logger.log_validation`,
   which marked failures with ❌ but logged them at INFO; nothing calls it any
-  more. The verdict now lives on the sync run's Safety stage. A refusal on the
-  counts — more deletions than arrivals, fewer files on the media server — is
-  in the log only as the dry run's own INFO lines (`Safe to sync: False`,
-  `Reason: …`) and an INFO `Alert opened: sync_refused — …` from
-  `dragoncp.alerts`. The exception, since 2026-10-05, is a dry run rsync could
-  not finish: it prints `❌ Dry-run did not finish: exit N: …`, which the ❌
-  puts at ERROR.
+  more. The verdict now lives on the sync run's Safety stage. Since 2.4.2 the
+  check no longer refuses on the counts (more deletions than arrivals, fewer
+  files on the remote server): the copy deletes nothing, so the only refusal
+  left is a dry run that did not finish. That one does reach the filter: it
+  prints `❌ Dry-run did not finish: exit N: …`, which the ❌ puts at ERROR,
+  beside the INFO `Alert opened: sync_refused — …` from `dragoncp.alerts`.
 - **A sync's stage-by-stage record is not in the log file.** What the sync
   engine decided at each stage — Sonarr's answers, the fallback timer, the
   safety counts, every skip — is stored with the run in the database
@@ -694,9 +693,9 @@ What remains:
   untracked script.
 - **Three kinds of sync run have no tests** — **verified** 2026-10-05. Nothing
   in `tests/` exercises a `simulation` run or its deletion at cleanup, a
-  restore's run (`SyncEngine.begin_restore`), or Explore's removals-only record
-  (`SyncEngine.record_finished_run`). Since 2.4.0 Explore removes nothing, so
-  `record_finished_run` has no caller left; it is unused code to delete. The backup and Explore suites run without
+  restore's run (`SyncEngine.begin_restore`). Explore's removals-only record
+  (`SyncEngine.record_finished_run`) had no caller left since 2.4.0, when
+  Explore stopped removing files, and was deleted in 2.4.2. The backup and Explore suites run without
   the sync engine and take each service's no-engine path; the simulation suite's
   coordinator is a mock, engine included.
 

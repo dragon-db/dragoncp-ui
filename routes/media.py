@@ -155,7 +155,8 @@ def api_media_dry_run():
         # Perform dry-run using transfer service
         dry_run_result = transfer_coordinator.transfer_service.perform_dry_run_rsync(
             source_path=source_path,
-            dest_path=dest_path
+            dest_path=dest_path,
+            media_type=media_type
         )
         
         print(f"✅ Dry-run completed: {dry_run_result.get('safe_to_sync', False)}")
