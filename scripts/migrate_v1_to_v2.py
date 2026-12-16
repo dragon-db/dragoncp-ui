@@ -35,6 +35,65 @@ def get_db_path():
     return os.path.join(script_dir, "dragoncp.db")
 
 
+# Names that only one of the two schemas has. `transfers` and `app_settings`
+# exist in both, so they say nothing about which one a database is.
+V1_ONLY_TABLES = (
+    'webhook_notifications',
+    'series_webhook_notifications',
+    'rename_notifications',
+    'transfer_backups',
+    'transfer_backup_files',
+)
+V2_ONLY_TABLES = (
+    'radarr_webhook',
+    'sonarr_webhook',
+    'rename_webhook',
+    'backup',
+    'backup_file',
+)
+V1_ONLY_TRANSFER_COLUMNS = ('transfer_type', 'process_id')
+V2_ONLY_TRANSFER_COLUMNS = ('operation_type', 'rsync_process_id')
+
+REFUSED_EXIT_CODE = 2
+
+
+def inspect_schema(db_path):
+    """Say whether the database is v1, without writing to it.
+
+    Returns (is_v1, reason). Opens the file read-only, so a refused run leaves
+    it byte-for-byte as it was.
+    """
+    uri = Path(db_path).resolve().as_uri() + '?mode=ro'
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error as e:
+        return False, f"the file could not be opened as a database ({e})"
+    try:
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        transfer_cols = set()
+        if 'transfers' in tables:
+            transfer_cols = {row[1] for row in conn.execute(
+                'PRAGMA table_info(transfers)')}
+    except sqlite3.Error as e:
+        return False, f"the file could not be read as a database ({e})"
+    finally:
+        conn.close()
+
+    v2_tables = [t for t in V2_ONLY_TABLES if t in tables]
+    v2_cols = [c for c in V2_ONLY_TRANSFER_COLUMNS if c in transfer_cols]
+    if v2_tables or v2_cols:
+        found = ', '.join(v2_tables + [f'transfers.{c}' for c in v2_cols])
+        return False, f"it already has the v2 schema (found: {found})"
+
+    v1_tables = [t for t in V1_ONLY_TABLES if t in tables]
+    v1_cols = [c for c in V1_ONLY_TRANSFER_COLUMNS if c in transfer_cols]
+    if not (v1_tables or v1_cols):
+        return False, "it has none of the v1 tables or columns, so there is nothing to migrate"
+
+    return True, ''
+
+
 def backup_database(db_path):
     """Create a backup of the database"""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -537,6 +596,14 @@ def main():
         print("ℹ️  This is a fresh installation. The v2 schema will be created on first run.")
         sys.exit(0)
     
+    # Before the backup, before any connection that can write: `transfers`
+    # and `app_settings` are in the drop list and exist in v2 as well.
+    is_v1, reason = inspect_schema(db_path)
+    if not is_v1:
+        print(f"❌ Refusing to migrate {db_path}: {reason}.")
+        print("ℹ️  This script is only for a v1 database. Nothing was changed.")
+        sys.exit(REFUSED_EXIT_CODE)
+
     print("=" * 60)
     print("🔄 DragonCP Database Migration: v1 → v2")
     print("=" * 60)

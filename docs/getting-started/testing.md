@@ -564,6 +564,7 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_restore_safety.py` | 12 | "A restore must never leave a live library file welded to a stored backup." |
 | `test_settings_boundary.py` | 49 | "The settings boundary: two stores, and only two." |
 | `test_transfer_routing.py` | 13 | "Which route a transfer takes, and what that changes about the command." |
+| `test_migrate_v1_guard.py` | 9 | "The v1 to v2 migration only ever runs on a v1 database." |
 | `test_version.py` | 7 | "One version, in one place." |
 
 One class in that table was added on 2026-10-05 to pin a fix, so it is named

@@ -27,20 +27,22 @@ place the base is resolved, and it raises rather than inventing a path.
 `tests/test_backups.py::BackupPathFailsClosedTests` fails the build if a
 fallback reappears.
 
-### `migrate_v1_to_v2.py` will erase a v2 database — **verified**
+### ~~`migrate_v1_to_v2.py` will erase a v2 database~~ — **fixed**
 
-`scripts/migrate_v1_to_v2.py:111` runs `DROP TABLE IF EXISTS` over a table list
-that includes `transfers` and `app_settings`, both of which also exist in v2.
-There is no check anywhere in the script that the target database is actually
-v1 (zero guard references).
+The script's drop list includes `transfers` and `app_settings`, which exist in
+v2 as well, and nothing checked that the target database was actually v1. Run
+against an already-migrated install it dropped all transfer history and
+settings and left a half-empty database that still looked structurally valid.
 
-Run against an already-migrated install it drops all transfer history and
-settings. The v2-only tables survive, so the result is a half-empty database
-that still looks structurally valid.
+Fixed in 2.4.3. The script now reads the schema first, through a read-only
+connection, and refuses unless the database is v1: any v2-only table or v2-only
+`transfers` column stops it, and so does a database with no v1 marks at all. A
+refused run changes nothing, makes no `--backup` copy, says why, and exits `2`.
+`tests/test_migrate_v1_guard.py` fails the build if the check goes away.
 
-Related: the script always exits `0` even when its own validation fails, and it
-swallows extraction errors — a `--migrate-data` run can warn, report success,
-and have carried nothing across.
+Still open: on a real v1 run the script exits `0` even when its own validation
+fails, and it swallows extraction errors — a `--migrate-data` run can warn,
+report success, and have carried nothing across.
 
 ### ~~`TEST_MODE=true` runs real transfers~~ — **fixed**
 

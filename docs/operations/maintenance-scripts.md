@@ -1,6 +1,6 @@
 # Maintenance and Operator Scripts
 
-Last updated: 2026-07-28
+Last updated: 2026-12-16
 Primary files: `scripts/migrate_v1_to_v2.py`, `scripts/verify_v2_schema.py`, `scripts/compact_transfer_logs.py`
 
 ## Purpose
@@ -28,6 +28,7 @@ Run everything from the project checkout, using the project virtualenv. `compact
 
 This is the historical cutover from the v1 schema to the v2 schema. In order, a run:
 
+0. Checks that the database is v1, and stops if it is not (see "The v1 check" below).
 1. Copies the database aside, but only if `--backup` was passed.
 2. Reads out `app_settings`, `transfer_backups` and `transfer_backup_files`, but only if `--migrate-data` was passed.
 3. Drops these tables if they exist: `transfers`, `webhook_notifications`, `series_webhook_notifications`, `rename_notifications`, `app_settings`, `transfer_backups`, `transfer_backup_files`.
@@ -48,7 +49,7 @@ python scripts/migrate_v1_to_v2.py [--backup] [--migrate-data] [--db-path PATH]
 - `--migrate-data` — carry settings and backup records across. Off by default.
 - `--db-path PATH` — operate on another file. Default is `dragoncp.db` in the project root, worked out from the script's own location.
 
-There are no other flags. Passing none of them still performs the full destructive migration, with no backup and nothing carried across.
+There are no other flags. Passing none of them still performs the full destructive migration on a v1 database, with no backup and nothing carried across.
 
 If the database file does not exist the script prints that this is a fresh install and exits without doing anything.
 
@@ -60,10 +61,19 @@ Yes, unconditionally, and more so than the flag names suggest.
 - All webhook history is deleted. The three v1 webhook tables are dropped and nothing is read out of them first.
 - `--migrate-data` preserves exactly three things: rows from `app_settings`, rows from `transfer_backups` (re-inserted into `backup`, with `backup_dir` becoming `backup_path`), and rows from `transfer_backup_files` (re-inserted into `backup_file`).
 
-Two behaviours are worth knowing before you press enter:
+One behaviour is worth knowing before you press enter:
 
-- **There is no check that the database is actually v1.** Pointed at a database that is already on v2, the script still drops `transfers` and `app_settings`, because those two names exist in both schemas. The result is a live installation with its entire transfer history erased. The v2-only tables (`radarr_webhook`, `sonarr_webhook`, `rename_webhook`, `backup`, `backup_file`) are not in the drop list and survive untouched.
 - **Extraction failures do not stop the run.** Each read-out step catches its own errors, prints a warning line, and returns an empty result. The drop then proceeds regardless. A `--migrate-data` run can therefore report warnings, complete "successfully", and have carried nothing across.
+
+### The v1 check
+
+Added in 2.4.3. `transfers` and `app_settings` are in the drop list and exist in both schemas, so before anything else the script opens the file read-only and looks at what it holds:
+
+- any v2-only table (`radarr_webhook`, `sonarr_webhook`, `rename_webhook`, `backup`, `backup_file`) or v2-only `transfers` column (`operation_type`, `rsync_process_id`): refused, "it already has the v2 schema";
+- none of the v1-only tables (`webhook_notifications`, `series_webhook_notifications`, `rename_notifications`, `transfer_backups`, `transfer_backup_files`) and neither v1-only `transfers` column (`transfer_type`, `process_id`): refused, "nothing to migrate";
+- a file that is not a SQLite database: refused.
+
+A refused run prints the reason and "Nothing was changed", makes no `--backup` copy, leaves the file byte-for-byte as it was, and exits with code `2`. There is no flag to override it. Running the script a second time on a database it has already migrated is refused the same way. Pinned by `tests/test_migrate_v1_guard.py`.
 
 ### Is it reversible?
 
@@ -79,7 +89,7 @@ No. The only route back is restoring a copy of the file taken beforehand. `VACUU
 ### After running
 
 - Read the printed validation section. It checks that the seven v2 tables exist, that the removed columns are gone from `transfers`, that `operation_type` and `rsync_process_id` are present, that the three webhook tables have `completed_at` and `updated_at` and not `synced_at`/`processed_at`, and that `backup` has `backup_path` and not `backup_dir` or `episode_name`.
-- **Do not trust the exit code.** The script exits 0 whether validation passed or failed; a failure only changes the final line to "Migration completed with validation warnings!". Read the output.
+- **Do not trust the exit code of a run that went ahead.** A refused run exits 2 (see "The v1 check"), but once the migration starts the script exits 0 whether validation passed or failed; a failure only changes the final line to "Migration completed with validation warnings!". Read the output.
 - The schema this script creates is v2 as it stood when the script was written, and is older than what the application expects today. Later columns — `queue_reason`, `progress_percent`, `bytes_transferred`, `total_bytes`, `speed_bps`, `eta_seconds`, `paused_at`, `is_simulation`, `simulation_bwlimit`, and `is_simulation` on the two webhook tables — are added by the application itself on startup (`models/database.py`). Start the app once after migrating, and let it finish its startup before assuming the database is complete.
 
 ---
