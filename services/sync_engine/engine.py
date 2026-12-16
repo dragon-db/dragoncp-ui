@@ -48,12 +48,14 @@ from models.sync_run import (
 )
 from services.connectors.events import SYNC_AUTO, SYNC_MANUAL
 from services.sync_engine import stages as S
+from services.sync_engine.replacements import inherit as inherit_replacements
 from services.sync_engine.units import (
     IdentifyError,
     Unit,
     from_movie_notification,
     from_paths,
     from_series_notification,
+    settle_destination,
     unit_key as make_unit_key,
 )
 
@@ -513,6 +515,50 @@ class SyncEngine:
 
     # ---------------------------------------------------------------- identify
 
+    def unit_for_webhook(self, table: str, row: Dict[str, Any]) -> Unit:
+        """What a stored webhook is about, and the folders it copies between.
+
+        The one place a webhook becomes a destination, so the automatic sync,
+        a press of Sync and the dry-run preview all name the same folder: the
+        one this disk already keeps the title in (`settle_destination`).
+        """
+        path_service = self._path_service()
+        if path_service is None:
+            raise IdentifyError('No path service is available to build the folders')
+        if table == SERIES_TABLE:
+            unit = from_series_notification(row, path_service)
+        else:
+            unit = from_movie_notification(row, path_service)
+        try:
+            return self._settle(unit, path_service)
+        except Exception:  # noqa: BLE001 - a lookup must never stop a sync
+            log.exception('Could not look for the local folder of %s', unit.label)
+            return unit
+
+    def _settle(self, unit: Unit, path_service) -> Unit:
+        root = path_service.get_base_destination(unit.media_type) or ''
+        store = getattr(self.media_index, 'store', None)
+        source, key = (('radarr', 'tmdb_id') if unit.media_type == 'movies'
+                       else ('sonarr', 'tvdb_id'))
+        item = None
+        if store is not None and unit.ids.get(key) not in (None, ''):
+            item = store.get(source, unit.ids[key])
+        known = ''
+        if item and item.get('local_folder') and \
+                item.get('media_type') in (None, '', unit.media_type):
+            known = item['local_folder']
+
+        def claimed() -> List[str]:
+            """Folders another Sonarr or Radarr title already holds in this library."""
+            if store is None:
+                return []
+            return [row['local_folder'] for row in store.list_items()
+                    if row.get('local_folder') and row.get('source') in ('sonarr', 'radarr')
+                    and row.get('media_type') in (None, '', unit.media_type)
+                    and (item is None or row['id'] != item['id'])]
+
+        return settle_destination(unit, root, known_folder=known, claimed=claimed)
+
     def identify(self, request: SyncRequest) -> Unit:
         """Work out what a request is about. Raises IdentifyError when it cannot."""
         if request.webhooks and not request.dest_path:
@@ -520,14 +566,7 @@ class SyncEngine:
             row = self._webhook_row(table, notification_id)
             if not row:
                 raise IdentifyError(f"The webhook {notification_id} no longer exists")
-            path_service = self._path_service()
-            if path_service is None:
-                raise IdentifyError('No path service is available to build the folders')
-            if table == SERIES_TABLE:
-                unit = from_series_notification(row, path_service)
-            else:
-                unit = from_movie_notification(row, path_service)
-            return unit
+            return self.unit_for_webhook(table, row)
 
         roots = None if request.is_simulation else self._destination_roots()
         return from_paths(
@@ -775,6 +814,8 @@ class SyncEngine:
         identify_text = (f"{unit.label}: {unit.source_path} → {unit.dest_path}")
         if mode == S.DIFFERENT and policy.note(S.IDENTIFY):
             identify_text += f". {policy.note(S.IDENTIFY)}"
+        if unit.note:
+            identify_text += f". {unit.note}"
         self._stage(run_id, S.IDENTIFY, S.PASSED, identify_text, detail=unit.as_dict())
 
         for table, notification_id in request.webhooks:
@@ -1196,9 +1237,8 @@ class SyncEngine:
 
             if run.get('operation_type') == 'file':
                 self._stage(run_id, S.SAFETY, S.SKIPPED,
-                            'Skipped: one file is copied, and rsync deletes nothing when it '
-                            'is given a single file, so there is nothing for a dry run to '
-                            'guard.')
+                            'Skipped: one file is copied and nothing else in the folder is '
+                            'touched, so there is nothing for a dry run to plan or guard.')
                 return self._queue_step(run_id)
 
             if run['kind'] in (S.EXPLORE, S.RESTORE):
@@ -1219,25 +1259,52 @@ class SyncEngine:
         # used below only if the sync is still waiting for it.
         try:
             result = transfer_service.perform_dry_run_rsync(
-                source_path=run['source_path'], dest_path=run['dest_path'])
+                source_path=run['source_path'], dest_path=run['dest_path'],
+                media_type=run.get('media_type') or None)
         except Exception as error:  # noqa: BLE001
             result = {'safe_to_sync': False, 'reason': f'Dry-run execution error: {error}',
                       'deleted_count': 0, 'incoming_count': 0}
 
+        replace_plan = result.get('replace_plan') if result.get('safe_to_sync') else None
+        if replace_plan and run.get('parent_relation') == 'retry' and run.get('parent_run_id'):
+            # A retry finishes what the try before it planned: a new file that
+            # already arrived then is no longer "arriving" in this dry run.
+            earlier = self.store.get(run['parent_run_id']) or {}
+            replace_plan = inherit_replacements(
+                replace_plan, (earlier.get('options') or {}).get('replace_plan'))
+        replaced = [item.get('old') for item in (replace_plan or {}).get('replaced') or []]
+        # The plan's own list, even when empty: a retry that took over the only
+        # file that was to stay must not list it as kept as well.
+        kept_files = list(replace_plan.get('kept') or []) if replace_plan is not None \
+            else list(result.get('kept_files') or [])
         detail = {
             'safe': bool(result.get('safe_to_sync')),
             'reason': result.get('reason'),
             'incoming_count': result.get('incoming_count', 0),
-            'deleted_count': result.get('deleted_count', 0),
+            # What leaves the folder: only old versions of what arrives.
+            'deleted_count': len(replaced),
+            'replaced_count': len(replaced),
+            'kept_count': len(kept_files),
             'server_file_count': result.get('server_file_count', 0),
             'local_file_count': result.get('local_file_count', 0),
             'incoming_files': list(result.get('incoming_files') or [])[:50],
-            'deleted_files': list(result.get('deleted_files') or [])[:50],
+            'deleted_files': replaced[:50],
+            'replaced_files': replaced[:50],
+            'kept_files': kept_files[:50],
         }
-        self._store_dry_run(run_id, result)
+        stored = result
+        if replace_plan:
+            # The saved report says what this sync will do, so it includes
+            # what a retry took over from the try before it.
+            stored = dict(result, deleted_count=len(replaced), deleted_files=replaced,
+                          replaced_count=len(replaced), replaced_files=replaced,
+                          kept_count=len(kept_files), kept_files=kept_files)
+        self._store_dry_run(run_id, stored)
         counts = (f"{detail['incoming_count']} file(s) to copy, "
-                  f"{detail['deleted_count']} to delete; the media server holds "
-                  f"{detail['server_file_count']}, this disk {detail['local_file_count']}")
+                  f"{detail['replaced_count']} old version(s) to replace (kept in Backups), "
+                  f"{detail['kept_count']} only here and left alone; the remote server "
+                  f"holds {detail['server_file_count']}, this disk "
+                  f"{detail['local_file_count']}")
 
         with self._still(run_id, S.CHECKING) as run:
             if run is None:
@@ -1245,6 +1312,11 @@ class SyncEngine:
                             f"The dry run answered after this sync had stopped, so its "
                             f"answer was not used ({counts}).")
                 return False
+
+            # The plan the copy's last step carries out. Written on every pass
+            # through here, so a second check replaces the first one's plan and
+            # a check that failed leaves none.
+            self.store.merge_options(run_id, replace_plan=replace_plan)
 
             if result.get('safe_to_sync'):
                 self._stage(run_id, S.SAFETY, S.PASSED, f"Safe to sync: {counts}.",
@@ -1265,7 +1337,8 @@ class SyncEngine:
     def _store_dry_run(self, run_id: str, result: Dict[str, Any]) -> None:
         import json
         try:
-            payload = json.dumps({k: v for k, v in result.items() if k != 'raw_output'})
+            payload = json.dumps({k: v for k, v in result.items()
+                                  if k not in ('raw_output', 'replace_plan')})
         except (TypeError, ValueError):
             return
         try:
@@ -1503,6 +1576,46 @@ class SyncEngine:
         else:
             self._event(run['run_id'], S.TRANSFER, f"Resumed by {who}.")
 
+    def replace_plan_for(self, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The old versions this transfer's sync planned to replace, if any.
+
+        Read from the sync the transfer belongs to *now*: a retry is a new
+        sync with a safety check of its own, so the plan of an earlier try is
+        never carried out by a later one.
+        """
+        transfer = transfer or {}
+        run_id = transfer.get('sync_run_id')
+        run = self.store.get(run_id) if run_id else self.store.by_transfer(
+            transfer.get('transfer_id'))
+        if not run or run.get('transfer_id') != transfer.get('transfer_id'):
+            return None
+        return (run.get('options') or {}).get('replace_plan') or None
+
+    def note_replacements(self, transfer: Dict[str, Any], result: Dict[str, Any]) -> None:
+        """Write down what the copy's last step moved to Backups, and what it left."""
+        transfer = transfer or {}
+        run = (self.store.get(transfer['sync_run_id']) if transfer.get('sync_run_id')
+               else self.store.by_transfer(transfer.get('transfer_id')))
+        if not run:
+            return
+        run_id = run['run_id']
+        moved = list(result.get('moved') or [])
+        left = list(result.get('left') or [])
+        errors = list(result.get('errors') or [])
+        self.store.merge_options(run_id, replaced_done={
+            'moved': moved[:50], 'moved_count': len(moved),
+            'left_count': len(left), 'error_count': len(errors)})
+        for name in moved:
+            self._event(run_id, S.TRANSFER,
+                        f"Old version moved to Backups: {os.path.basename(name)}")
+        for item in left:
+            self._event(run_id, S.TRANSFER,
+                        f"Left in place ({item.get('why')}): "
+                        f"{os.path.basename(item.get('old') or '')}", level='warning')
+        for error in errors:
+            self._event(run_id, S.TRANSFER,
+                        f"Could not move an old version to Backups: {error}", level='warning')
+
     def on_transfer_finished(self, transfer_id: str, status: str) -> None:
         """The transfer ended. Finish and Tell. Safe to call more than once."""
         run = self.store.by_transfer(transfer_id)
@@ -1541,7 +1654,12 @@ class SyncEngine:
             bits = []
             if moved is not None:
                 bits.append(f"{moved} file(s) copied")
-            if stats.get('deleted_files') is not None:
+            replaced_done = (run.get('options') or {}).get('replaced_done') or {}
+            if replaced_done.get('moved_count'):
+                bits.append(f"{replaced_done['moved_count']} old version(s) moved to Backups")
+                stats = dict(stats, old_versions_moved=replaced_done['moved_count'])
+            elif stats.get('deleted_files'):
+                # A copy from before 2.4.2, which mirrored the remote folder.
                 bits.append(f"{stats['deleted_files']} deleted")
             if size:
                 bits.append(f"{size} moved")
@@ -1725,9 +1843,7 @@ class SyncEngine:
                                 f"being copied right now")
                 continue
             try:
-                unit = (from_series_notification(row, self._path_service())
-                        if table == SERIES_TABLE
-                        else from_movie_notification(row, self._path_service()))
+                unit = self.unit_for_webhook(table, row)
             except IdentifyError as error:
                 problems.append(f"{notification_id}: {error}")
                 continue
@@ -2056,47 +2172,6 @@ class SyncEngine:
             self._event(run_id, S.FINISH,
                         f"{actor.label} pressed Sync now: run {result.run_id} does it again.")
         return result
-
-    # ---------------------------------------------- runs the engine only records
-
-    def record_finished_run(self, request: SyncRequest, transfer_id: str,
-                            summary: str) -> Optional[str]:
-        """A run that ended without a transfer: Explore's removals-only plan."""
-        try:
-            unit = self.identify(request)
-        except IdentifyError:
-            return None
-        policy = S.policy(request.kind)
-        request.actor = request.actor or current_actor()
-        run_id = f"run_{uuid.uuid4().hex[:12]}"
-        actor = request.actor
-        self.store.create({
-            'run_id': run_id, 'kind': request.kind, 'source': request.source,
-            'media_type': unit.media_type, 'unit_key': unit.unit_key,
-            'mergeable': 1 if policy.mergeable else 0, 'title': unit.title,
-            'season_number': unit.season_number, 'season_name': unit.season_name,
-            'folder_name': unit.folder_name, 'source_path': unit.source_path,
-            'dest_path': unit.dest_path, 'operation_type': unit.operation_type,
-            'state': S.COMPLETED, 'current_stage': S.FINISH, 'transfer_id': transfer_id,
-            'requested_by_kind': actor.kind, 'requested_by_name': actor.name,
-            'requested_by_account_id': actor.account_id, 'outcome': 'completed',
-            'outcome_message': summary, 'finished_at': _now_iso(),
-            'options': dict(request.options),
-        })
-        self._stage(run_id, S.RECEIVE, S.PASSED, self._receive_note(request, unit))
-        self._stage(run_id, S.IDENTIFY, S.PASSED,
-                    f"{unit.label}: {unit.dest_path}. {policy.note(S.IDENTIFY)}".strip())
-        self._stage(run_id, S.BATCH, S.SKIPPED, policy.note(S.BATCH) or 'Stands alone.')
-        self._stage(run_id, S.READY, S.SKIPPED, policy.note(S.READY) or 'Not needed.')
-        self._stage(run_id, S.SAFETY, S.PASSED,
-                    request.safety_summary or policy.note(S.SAFETY) or 'Checked beforehand.')
-        self._stage(run_id, S.QUEUE, S.SKIPPED, 'Nothing to copy, so nothing to queue.')
-        self._stage(run_id, S.TRANSFER, S.SKIPPED, summary)
-        self._stage(run_id, S.FINISH, S.PASSED, 'Recorded in history; the files moved '
-                                                 'aside are restorable from Backups.')
-        self._stage(run_id, S.TELL, S.SKIPPED, 'Nothing was downloaded, so nothing is '
-                                               'announced.')
-        return run_id
 
     def begin_restore(self, transfer_id: str, title: str, dest_path: str,
                       source_path: str, media_type: str, preview: str,

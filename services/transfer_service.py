@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, Optional, List, Tuple
 from env_flags import test_mode_enabled
+from services.explore.identity import is_media_file
 from services.remote_daemon.layout import split_daemon_source
+from services.sync_engine.replacements import plan as plan_replacements
 
 
 # How a transfer reaches the remote host. Stored on the transfer so history,
@@ -491,16 +493,27 @@ class TransferService:
             result = subprocess.run(command, **run_kwargs)
         return result
 
-    def perform_dry_run_rsync(self, source_path: str, dest_path: str) -> Dict:
+    def perform_dry_run_rsync(self, source_path: str, dest_path: str,
+                              media_type: Optional[str] = None) -> Dict:
         """
-        Perform rsync dry-run to validate sync safety
-        
-        Returns detailed validation results including:
-        - Deleted file count
-        - Incoming file count
-        - Total file counts (server vs local)
-        - List of deleted/incoming files
-        - Safety status
+        Ask rsync what a folder sync would change, and plan what it replaces.
+
+        The dry run keeps `--delete` so rsync lists every file that is here and
+        not on the remote server; the real copy runs without it. Each of those
+        files is then sorted (`services/sync_engine/replacements.py`):
+
+        - replaced: a new file for the same episode or film is arriving. It is
+          moved to Backups after the copy, once its replacement is here.
+        - kept: nothing arrives for it, so it stays where it is.
+
+        Returns the counts and lists of both, the files to copy, how many
+        media files each side holds, the plan itself (`replace_plan`) and the
+        verdict. `deleted_count` / `deleted_files` are the replaced files,
+        under the names older stored results and clients read.
+
+        The verdict no longer counts files: a sync that removes nothing but
+        what it replaces cannot empty a folder. It is unsafe only when the dry
+        run itself did not finish.
         """
         try:
             print(f"🔍 Starting dry-run validation")
@@ -556,7 +569,9 @@ class TransferService:
             )
 
             # Parse output with destination path for local file counting
-            validation_result = self._parse_dry_run_output(result.stdout, result.stderr, dest_path)
+            validation_result = self._parse_dry_run_output(
+                result.stdout, result.stderr, dest_path,
+                media_type=media_type or self._library_of(dest_path))
             validation_result['rsync_exit_code'] = result.returncode
 
             # rsync's own verdict comes first. A dry run that could not finish —
@@ -577,48 +592,27 @@ class TransferService:
                 validation_result['safe_to_sync'] = False
                 validation_result['reason'] = (
                     f"The dry run did not finish (rsync exit {result.returncode}): {why}")
+                # A plan from half an answer is not a plan.
+                validation_result['replace_plan'] = None
                 print(f"❌ Dry-run did not finish: exit {result.returncode}: {why}")
                 return validation_result
 
-            # Perform safety checks
-            deleted_count = validation_result['deleted_count']
-            incoming_count = validation_result['incoming_count']
-            server_file_count = validation_result['server_file_count']
-            local_file_count = validation_result['local_file_count']
-            
-            # BOTH validation approaches:
-            # 1. Server files >= Local files
-            # 2. Deleted files <= Incoming files
-            
-            reasons = []
-            
-            # Check 1: Server should have at least as many files as local
-            if server_file_count > 0 and local_file_count > 0:
-                if server_file_count < local_file_count:
-                    reasons.append(f"The remote server has fewer media files "
-                                   f"({server_file_count}) than here ({local_file_count})")
-            
-            # Check 2: Deleted files should not exceed incoming files
-            if deleted_count > incoming_count:
-                reasons.append(
-                    f"Would delete {deleted_count} media file{'s' if deleted_count != 1 else ''} "
-                    f"but only receive {incoming_count} new file{'s' if incoming_count != 1 else ''}")
-            
-            safe_to_sync = len(reasons) == 0
-            reason = "; ".join(reasons) if reasons else "All safety checks passed"
-            
-            validation_result['safe_to_sync'] = safe_to_sync
-            validation_result['reason'] = reason
-            
+            # Until 2.4.2 the sync was also stopped when it would delete more
+            # than it brought in, or when the remote server held fewer files
+            # than this disk. Both guarded the mirror: the real copy ran with
+            # --delete. It no longer does, the remote server being cleaned up
+            # is the normal case, and the only files that leave the folder are
+            # the ones the plan pairs with a replacement.
+            validation_result['safe_to_sync'] = True
+            validation_result['reason'] = "All safety checks passed"
+
             print(f"📊 Dry-run results:")
-            print(f"   Server files: {server_file_count}")
-            print(f"   Local files: {local_file_count}")
-            print(f"   Deleted: {deleted_count}")
-            print(f"   Incoming: {incoming_count}")
-            print(f"   Safe to sync: {safe_to_sync}")
-            if not safe_to_sync:
-                print(f"   Reason: {reason}")
-            
+            print(f"   Server files: {validation_result['server_file_count']}")
+            print(f"   Local files: {validation_result['local_file_count']}")
+            print(f"   Incoming: {validation_result['incoming_count']}")
+            print(f"   Replaced (old versions to Backups): {validation_result['replaced_count']}")
+            print(f"   Only here, kept: {validation_result['kept_count']}")
+
             return validation_result
             
         except subprocess.TimeoutExpired:
@@ -665,8 +659,6 @@ class TransferService:
 
     def _count_local_media_files(self, dest_path: str) -> int:
         """Count media files in the local destination directory"""
-        media_extensions = ('.mkv', '.mp4', '.avi', '.m4v', '.mov', '.wmv', '.flv', '.webm', '.ts')
-        
         # Check if destination exists
         if not os.path.exists(dest_path):
             return 0
@@ -675,7 +667,7 @@ class TransferService:
         try:
             for root, dirs, files in os.walk(dest_path):
                 for file in files:
-                    if any(file.lower().endswith(ext) for ext in media_extensions):
+                    if is_media_file(file):
                         count += 1
         except Exception as e:
             print(f"⚠️  Error counting local media files in {dest_path}: {e}")
@@ -683,26 +675,39 @@ class TransferService:
         
         return count
     
-    def _parse_dry_run_output(self, stdout: str, stderr: str, dest_path: str = None) -> Dict:
-        """Parse rsync dry-run output to extract file counts and lists"""
-        
-        deleted_files = []
+    def _library_of(self, dest_path: str) -> str:
+        """Which library a destination is in, for the replace rule ('' when unknown)."""
+        target = os.path.normpath(dest_path or '')
+        for media_type, key in (('movies', 'MOVIE_DEST_PATH'), ('tvshows', 'TVSHOW_DEST_PATH'),
+                                ('anime', 'ANIME_DEST_PATH')):
+            base = self.config.get(key)
+            if base and (target + os.sep).startswith(os.path.normpath(base) + os.sep):
+                return media_type
+        return ''
+
+    def _parse_dry_run_output(self, stdout: str, stderr: str, dest_path: str = None,
+                              media_type: str = '') -> Dict:
+        """Parse rsync dry-run output to extract file counts, lists and the replace plan"""
+
+        local_only_media = []    # video files here that the remote server lacks
+        local_only_files = []    # every such file: subtitles and .nfo travel with a video
         incoming_files = []
         server_media_files = []  # Track all media files on server
-        
-        # Media file extensions to count
-        media_extensions = ('.mkv', '.mp4', '.avi', '.m4v', '.mov', '.wmv', '.flv', '.webm', '.ts')
         
         # Parse itemize-changes output to count server media files accurately
         for line in stdout.split('\n'):
             line = line.strip()
             
-            # *deleting indicates a file will be deleted (exists locally but not on server)
+            # *deleting marks a file that is here and not on the remote server.
+            # Only the dry run asks rsync for these; the real copy deletes nothing.
             if line.startswith('*deleting'):
-                file_path = line.replace('*deleting', '').strip()
+                file_path = line.replace('*deleting', '', 1).strip()
+                if not file_path or file_path.endswith('/'):
+                    continue  # a folder
+                local_only_files.append(file_path)
                 # Only count media files
-                if any(file_path.lower().endswith(ext) for ext in media_extensions):
-                    deleted_files.append(file_path)
+                if is_media_file(file_path):
+                    local_only_media.append(file_path)
             
             # Parse itemize-changes format: XYZcstpoguax path
             # X = file type: '.' = unchanged, '>' = transferred, 'c' = created, '*' = message
@@ -714,8 +719,8 @@ class TransferService:
                 # Extract filename (after the 11-character itemize prefix)
                 file_path = line[11:].strip()
                 
-                # Check if it's a media file
-                if any(file_path.lower().endswith(ext) for ext in media_extensions):
+                # Check if it's a media file (the same list the replace plan uses)
+                if is_media_file(file_path):
                     # Add to server media files (these exist on server)
                     if file_path not in server_media_files:
                         server_media_files.append(file_path)
@@ -733,17 +738,31 @@ class TransferService:
             local_file_count = self._count_local_media_files(dest_path)
             print(f"📊 Local media file count in {dest_path}: {local_file_count}")
         
+        replace_plan = plan_replacements(
+            incoming_files, local_only_files, media_type=media_type or '',
+            dest_path=dest_path or '', remote_videos=server_media_files)
+        replaced_files = [item['old'] for item in replace_plan['replaced']]
+        kept_files = list(replace_plan['kept'])
+
         print(f"📊 Server media file count from itemize-changes: {server_file_count}")
         print(f"   - Files to transfer/update: {len(incoming_files)}")
-        print(f"   - Files to delete: {len(deleted_files)}")
-        
+        print(f"   - Only here: {len(local_only_media)} "
+              f"({len(replaced_files)} replaced, {len(kept_files)} kept)")
+
         return {
-            'deleted_count': len(deleted_files),
+            # The files that leave the folder: old versions, to Backups. Named
+            # "deleted" since before 2.4.2, when they were everything only here.
+            'deleted_count': len(replaced_files),
+            'deleted_files': replaced_files,
+            'replaced_count': len(replaced_files),
+            'replaced_files': replaced_files,
+            'kept_count': len(kept_files),
+            'kept_files': kept_files,
             'incoming_count': len(incoming_files),
             'server_file_count': server_file_count,
             'local_file_count': local_file_count,
-            'deleted_files': deleted_files,  # Store full list of files to be deleted
             'incoming_files': incoming_files,  # Store full list of files to be transferred
+            'replace_plan': replace_plan,
             'raw_output': stdout  # Store full output for complete log display
         }
     
@@ -849,7 +868,12 @@ class TransferService:
                 # transfer instead of the current file, which is what the UI
                 # shows. Keep --progress before it so -v still names each file.
                 "--info=progress2",
-                "--delete",
+                # No --delete: a folder sync adds and upgrades, and removes
+                # nothing. The old version of an upgraded episode is moved to
+                # Backups after this copy succeeds, from the plan the safety
+                # check made (`services/sync_engine/replacements.py`). Until
+                # 2.4.2 this mirrored the remote folder, so a file the remote
+                # server had cleaned up was taken out of the library too.
                 "--backup",
                 "--backup-dir", backup_dir,
                 "--update",

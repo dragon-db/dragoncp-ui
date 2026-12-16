@@ -82,7 +82,7 @@ class FakeTransferService:
         #: Run while rsync is "working": what a person does in the meantime.
         self.during = None
 
-    def perform_dry_run_rsync(self, source_path, dest_path):
+    def perform_dry_run_rsync(self, source_path, dest_path, media_type=None):
         self.calls.append((source_path, dest_path))
         if self.during:
             self.during()

@@ -46,6 +46,12 @@ export interface DryRunResult {
   local_file_count?: number;
   deleted_files?: string[];
   incoming_files?: string[];
+  /** Since 2.4.2: old versions that move to Backups after the copy (same list as `deleted_files`). */
+  replaced_count?: number;
+  replaced_files?: string[];
+  /** Since 2.4.2: files that are only on this disk and are left alone. */
+  kept_count?: number;
+  kept_files?: string[];
   raw_output?: string;
 }
 

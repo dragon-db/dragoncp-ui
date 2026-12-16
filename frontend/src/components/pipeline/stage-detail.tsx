@@ -223,26 +223,57 @@ function ReadyFacts({ run, detail }: { run: RunDetail; detail: Record<string, un
 }
 
 function SafetyFacts({ detail }: { detail: Record<string, unknown> }) {
+  // A sync checked before 2.4.2 mirrored the remote folder: what it listed, it
+  // deleted. Since then a sync only replaces the old version of a file that
+  // arrives (kept in Backups) and leaves everything else that is only here.
+  const addOnly = detail.kept_count !== undefined || detail.replaced_count !== undefined;
   const deleting = Number(detail.deleted_count ?? 0);
+  if (!addOnly) {
+    return (
+      <div className="flex flex-col gap-3">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Fact label="Would copy" value={numberText(detail.incoming_count) ?? "0"} mono />
+          <Fact
+            label="Would delete"
+            value={numberText(detail.deleted_count) ?? "0"}
+            mono
+            tone={deleting > 0 ? "warn" : undefined}
+          />
+          <Fact
+            label="On the remote server"
+            value={numberText(detail.server_file_count) ?? "0"}
+            mono
+          />
+          <Fact label="On this disk" value={numberText(detail.local_file_count) ?? "0"} mono />
+        </div>
+        <FileList label="Files it would copy" items={asList(detail.incoming_files)} />
+        <FileList label="Files it would delete" items={asList(detail.deleted_files)} tone="warn" />
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <Fact label="Would copy" value={numberText(detail.incoming_count) ?? "0"} mono />
         <Fact
-          label="Would delete"
-          value={numberText(detail.deleted_count) ?? "0"}
+          label="Old versions replaced"
+          value={numberText(detail.replaced_count ?? detail.deleted_count) ?? "0"}
           mono
-          tone={deleting > 0 ? "warn" : undefined}
         />
+        <Fact label="Only here, kept" value={numberText(detail.kept_count) ?? "0"} mono />
         <Fact
-          label="On the media server"
+          label="On the remote server"
           value={numberText(detail.server_file_count) ?? "0"}
           mono
         />
         <Fact label="On this disk" value={numberText(detail.local_file_count) ?? "0"} mono />
       </div>
       <FileList label="Files it would copy" items={asList(detail.incoming_files)} />
-      <FileList label="Files it would delete" items={asList(detail.deleted_files)} tone="warn" />
+      <FileList
+        label="Old versions it replaces — moved to Backups once the new file is here"
+        items={asList(detail.replaced_files ?? detail.deleted_files)}
+      />
+      <FileList label="Only on this disk — left alone" items={asList(detail.kept_files)} />
     </div>
   );
 }
@@ -297,7 +328,12 @@ function TransferFacts({
           mono
         />
         <Fact label="Files copied" value={numberText(stats.regular_files_transferred)} mono />
-        <Fact label="Files deleted" value={numberText(stats.deleted_files)} mono />
+        <Fact label="Old versions to Backups" value={numberText(stats.old_versions_moved)} mono />
+        <Fact
+          label="Files deleted"
+          value={Number(stats.deleted_files ?? 0) > 0 ? numberText(stats.deleted_files) : undefined}
+          mono
+        />
         <Fact label="Size moved" value={stringText(stats.total_transferred_size)} mono />
         <Fact label="Average speed" value={stringText(stats.avg_speed)} mono />
       </div>

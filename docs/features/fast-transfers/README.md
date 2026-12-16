@@ -53,10 +53,10 @@ rsync, still the same command, still the same flags. Only two things differ:
 | Source | `user@host:/absolute/path/` | `dragoncp@host::library/path/` |
 | Extra arguments | `-e "ssh …"` | `--port=…  --password-file …` |
 
-Everything else — `--delete`, `--backup-dir`, `--partial`, `--files-from`, the
+Everything else — `--backup-dir`, `--partial`, `--files-from`, the
 progress output, the `--stats` block, the itemised dry-run format — is byte for
 byte identical. That is why this was a small change and why none of the safety
-behaviour needed re-proving: the backups, the deletions, the queue, the progress
+behaviour needed re-proving: the backups, the replacements, the queue, the progress
 parser and the dry-run reconciliation do not know which route ran.
 
 `tests/test_transfer_routing.py` compares the two commands flag by flag, so a

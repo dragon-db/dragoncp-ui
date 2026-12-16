@@ -7,13 +7,22 @@
  * approving a sync is buried in that text — which files move, which are already
  * in place, how many bytes are involved, whether rsync complained.
  *
+ * Since 2.4.2 the real copy runs without `--delete`: only the dry run asks for
+ * it, to learn which files are here and not on the remote server. rsync prints
+ * each of those as `*deleting`, but the backend sorts them (`replaced_files`,
+ * `kept_files`): an old version of a file that is arriving is replaced after
+ * the copy and kept in Backups, and everything else that is only here stays.
+ * A result that carries those lists is read that way (`addOnly`); one stored
+ * before 2.4.2 is shown as what it was, a mirror that deleted.
+ *
  * This module turns both halves into one structured report so the UI can render
  * facts instead of a wall of escaped JSON. Every step is defensive: the payload
  * may arrive as a JSON string, may be missing counts, may have no raw output at
  * all (timeout / SSH failure), and rsync's format varies across versions.
  */
 
-export type ChangeKind = "new" | "update" | "unchanged" | "delete";
+/** `delete`: leaves the folder (since 2.4.2, an old version, to Backups). `keep`: only here, stays. */
+export type ChangeKind = "new" | "update" | "unchanged" | "delete" | "keep";
 export type EntryKind = "file" | "dir" | "link" | "special";
 
 export interface DryRunEntry {
@@ -68,7 +77,10 @@ export interface DryRunCounts {
   server: number;
   local: number;
   incoming: number;
+  /** Files that leave the folder: since 2.4.2 only old versions of what arrives. */
   deleted: number;
+  /** Files that are only here and stay (always 0 for a result from before 2.4.2). */
+  kept: number;
   unchanged: number;
 }
 
@@ -81,6 +93,8 @@ export interface DryRunReport {
    * its zeroes are absence of data, not evidence that nothing would change.
    */
   completed: boolean;
+  /** The result is from 2.4.2 or later: the sync adds and upgrades, and deletes nothing else. */
+  addOnly: boolean;
   safeToSync: boolean;
   reason: string;
   headline: string;
@@ -354,7 +368,13 @@ function parseEntries(raw: string): DryRunEntry[] {
   return entries;
 }
 
-const ENTRY_ORDER: Record<ChangeKind, number> = { delete: 0, new: 1, update: 2, unchanged: 3 };
+const ENTRY_ORDER: Record<ChangeKind, number> = {
+  delete: 0,
+  new: 1,
+  update: 2,
+  keep: 3,
+  unchanged: 4,
+};
 
 function sortEntries(entries: DryRunEntry[]): DryRunEntry[] {
   return [...entries].sort((a, b) => {
@@ -363,8 +383,40 @@ function sortEntries(entries: DryRunEntry[]): DryRunEntry[] {
   });
 }
 
-function buildChecks(counts: DryRunCounts, messages: DryRunMessage[]): DryRunCheck[] {
+function buildChecks(
+  counts: DryRunCounts,
+  messages: DryRunMessage[],
+  addOnly: boolean
+): DryRunCheck[] {
   const checks: DryRunCheck[] = [];
+
+  if (addOnly) {
+    // Since 2.4.2 nothing is counted against the remote server: it is a
+    // staging box and holding fewer files than this disk is its normal state.
+    checks.push({
+      label: "Only old versions of arriving files are replaced",
+      passed: true,
+      detail:
+        counts.deleted === 0
+          ? "Nothing is replaced"
+          : `${counts.deleted} old version${counts.deleted === 1 ? "" : "s"} move to Backups once the new file is here`,
+    });
+    checks.push({
+      label: "Files that are only here stay",
+      passed: true,
+      detail:
+        counts.kept === 0
+          ? "Every file here is also on the remote server"
+          : `${counts.kept} file${counts.kept === 1 ? "" : "s"} only on this disk, left alone`,
+    });
+    const errors = messages.filter((message) => message.level === "error").length;
+    checks.push({
+      label: "rsync completed without errors",
+      passed: errors === 0,
+      detail: errors === 0 ? "No error output" : `${errors} error line(s) in rsync output`,
+    });
+    return checks;
+  }
 
   // Mirrors TransferService.perform_dry_run_rsync: the server must not have
   // fewer media files than the local copy.
@@ -398,7 +450,7 @@ function buildChecks(counts: DryRunCounts, messages: DryRunMessage[]): DryRunChe
   return checks;
 }
 
-function buildHeadline(counts: DryRunCounts, stats: RsyncStats): string {
+function buildHeadline(counts: DryRunCounts, stats: RsyncStats, addOnly: boolean): string {
   const parts: string[] = [];
 
   if (counts.incoming > 0) {
@@ -409,7 +461,11 @@ function buildHeadline(counts: DryRunCounts, stats: RsyncStats): string {
     );
   }
   if (counts.deleted > 0) {
-    parts.push(`delete ${counts.deleted} local file${counts.deleted === 1 ? "" : "s"}`);
+    parts.push(
+      addOnly
+        ? `replace ${counts.deleted} old version${counts.deleted === 1 ? "" : "s"} (kept in Backups)`
+        : `delete ${counts.deleted} local file${counts.deleted === 1 ? "" : "s"}`
+    );
   }
 
   if (!parts.length) {
@@ -420,7 +476,11 @@ function buildHeadline(counts: DryRunCounts, stats: RsyncStats): string {
 
   const summary = parts.join(" and ");
   const kept = counts.unchanged > 0 ? `, keeping ${counts.unchanged} already in sync` : "";
-  return `This sync would ${summary}${kept}`;
+  const onlyHere =
+    addOnly && counts.kept > 0
+      ? `. ${counts.kept} only on this disk ${counts.kept === 1 ? "stays" : "stay"} untouched`
+      : "";
+  return `This sync would ${summary}${kept}${onlyHere}`;
 }
 
 /**
@@ -431,10 +491,11 @@ export function parseDryRun(payload: unknown): DryRunReport {
   const empty: DryRunReport = {
     ok: false,
     completed: false,
+    addOnly: false,
     safeToSync: false,
     reason: "No dry-run output available",
     headline: "No dry-run output available",
-    counts: { server: 0, local: 0, incoming: 0, deleted: 0, unchanged: 0 },
+    counts: { server: 0, local: 0, incoming: 0, deleted: 0, kept: 0, unchanged: 0 },
     entries: [],
     stats: {},
     connection: {},
@@ -471,19 +532,51 @@ export function parseDryRun(payload: unknown): DryRunReport {
     }
   }
 
+  // rsync's dry run prints every file that is only here as `*deleting`. Since
+  // 2.4.2 the backend says which of those are really replaced; the rest stay.
+  const addOnly = Array.isArray(data.kept_files) || Array.isArray(data.replaced_files);
+  if (addOnly) {
+    const leaving = new Set(deletedFiles.map((path) => path.replace(/^\.\//, "")));
+    const plan = data.replace_plan as { replaced?: Array<{ sidecars?: unknown }> } | undefined;
+    for (const item of Array.isArray(plan?.replaced) ? plan.replaced : []) {
+      for (const sidecar of toStringList(item?.sidecars)) leaving.add(sidecar);
+    }
+    for (const entry of parsedEntries) {
+      if (entry.change === "delete" && !leaving.has(entry.path)) entry.change = "keep";
+    }
+    // A stored report has no rsync output, so the files that stay are only in
+    // the list. Show them, or "Only here" would count files it cannot list.
+    const listed = new Set(parsedEntries.map((entry) => entry.path));
+    for (const path of toStringList(data.kept_files)) {
+      const clean = path.replace(/^\.\//, "");
+      if (!listed.has(clean)) {
+        parsedEntries.push(makeEntry(clean, "file", "keep"));
+        listed.add(clean);
+      }
+    }
+  }
+
   const entries = sortEntries(parsedEntries);
   const mediaEntries = entries.filter((entry) => entry.isMedia);
   const derivedIncoming = mediaEntries.filter(
     (entry) => entry.change === "new" || entry.change === "update"
   ).length;
   const derivedDeleted = mediaEntries.filter((entry) => entry.change === "delete").length;
-  const derivedServer = mediaEntries.filter((entry) => entry.change !== "delete").length;
+  // Files that leave or that are only here are not on the remote server.
+  const derivedServer = mediaEntries.filter(
+    (entry) => entry.change !== "delete" && entry.change !== "keep"
+  ).length;
 
   const counts: DryRunCounts = {
     server: data.server_file_count !== undefined ? toCount(data.server_file_count) : derivedServer,
     local: toCount(data.local_file_count),
     incoming: data.incoming_count !== undefined ? toCount(data.incoming_count) : derivedIncoming,
     deleted: data.deleted_count !== undefined ? toCount(data.deleted_count) : derivedDeleted,
+    kept: addOnly
+      ? data.kept_count !== undefined
+        ? toCount(data.kept_count)
+        : mediaEntries.filter((entry) => entry.change === "keep").length
+      : 0,
     unchanged: 0,
   };
   counts.unchanged = Math.max(0, counts.server - counts.incoming);
@@ -509,15 +602,16 @@ export function parseDryRun(payload: unknown): DryRunReport {
   return {
     ok: true,
     completed,
+    addOnly,
     safeToSync,
     reason,
-    headline: completed ? buildHeadline(counts, stats) : "Validation did not complete",
+    headline: completed ? buildHeadline(counts, stats, addOnly) : "Validation did not complete",
     counts,
     entries,
     stats,
     connection: raw ? parseConnection(raw) : {},
     messages,
-    checks: completed ? buildChecks(counts, messages) : [],
+    checks: completed ? buildChecks(counts, messages, addOnly) : [],
     raw,
     json: coerceJsonView(payload, data),
   };

@@ -79,9 +79,25 @@ const CHANGE_META: Record<
     dot: "bg-rose-400",
     icon: IconTrash,
   },
+  keep: {
+    label: "Only here",
+    badge: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+    dot: "bg-amber-400",
+    icon: IconFolder,
+  },
 };
 
-type FileFilter = "all" | "incoming" | "unchanged" | "delete";
+/**
+ * What a file that leaves the folder is called. Since 2.4.2 it is an old
+ * version, moved to Backups once its replacement is here; a result stored
+ * before that was a mirror, and the file was deleted.
+ */
+function changeLabel(kind: ChangeKind, addOnly: boolean): string {
+  if (kind === "delete" && addOnly) return "Replaced";
+  return CHANGE_META[kind].label;
+}
+
+type FileFilter = "all" | "incoming" | "unchanged" | "delete" | "keep";
 
 const FILE_FILTERS: Array<{
   value: FileFilter;
@@ -92,6 +108,7 @@ const FILE_FILTERS: Array<{
   { value: "incoming", label: "Incoming", match: (kind) => kind === "new" || kind === "update" },
   { value: "unchanged", label: "In sync", match: (kind) => kind === "unchanged" },
   { value: "delete", label: "Deleting", match: (kind) => kind === "delete" },
+  { value: "keep", label: "Only here", match: (kind) => kind === "keep" },
 ];
 
 const PAGE_SIZE = 60;
@@ -143,14 +160,15 @@ function Stat({
 
 /** Proportional bar of what the sync does to the folder, with a legend. */
 function CompositionBar({ report }: { report: DryRunReport }) {
-  const { incoming, deleted, unchanged } = report.counts;
-  const total = incoming + deleted + unchanged;
+  const { incoming, deleted, unchanged, kept } = report.counts;
+  const total = incoming + deleted + unchanged + kept;
   if (total === 0) return null;
 
   const segments = [
     { kind: "unchanged" as ChangeKind, count: unchanged },
     { kind: "new" as ChangeKind, count: incoming },
     { kind: "delete" as ChangeKind, count: deleted },
+    { kind: "keep" as ChangeKind, count: kept },
   ].filter((segment) => segment.count > 0);
 
   return (
@@ -161,7 +179,7 @@ function CompositionBar({ report }: { report: DryRunReport }) {
             key={segment.kind}
             className={cn("h-full", CHANGE_META[segment.kind].dot)}
             style={{ width: `${(segment.count / total) * 100}%` }}
-            title={`${CHANGE_META[segment.kind].label}: ${segment.count}`}
+            title={`${changeLabel(segment.kind, report.addOnly)}: ${segment.count}`}
           />
         ))}
       </div>
@@ -169,7 +187,7 @@ function CompositionBar({ report }: { report: DryRunReport }) {
         {segments.map((segment) => (
           <span key={segment.kind} className="inline-flex items-center gap-1.5">
             <span className={cn("size-2 rounded-full", CHANGE_META[segment.kind].dot)} />
-            {segment.count} {CHANGE_META[segment.kind].label.toLowerCase()}
+            {segment.count} {changeLabel(segment.kind, report.addOnly).toLowerCase()}
           </span>
         ))}
       </div>
@@ -177,7 +195,7 @@ function CompositionBar({ report }: { report: DryRunReport }) {
   );
 }
 
-function EntryRow({ entry }: { entry: DryRunEntry }) {
+function EntryRow({ entry, addOnly }: { entry: DryRunEntry; addOnly: boolean }) {
   const meta = CHANGE_META[entry.change];
   const Icon = entry.kind === "dir" ? IconFolder : entry.kind === "link" ? IconLink : meta.icon;
 
@@ -196,7 +214,7 @@ function EntryRow({ entry }: { entry: DryRunEntry }) {
           )}
         >
           <Icon className="size-2.5" />
-          {meta.label}
+          {changeLabel(entry.change, addOnly)}
         </span>
         {entry.episode && (
           <span className="shrink-0 font-mono text-[11px] font-semibold text-brand-hover">
@@ -231,7 +249,13 @@ function FileBrowser({ report }: { report: DryRunReport }) {
   const [limit, setLimit] = useState(PAGE_SIZE);
 
   const counts = useMemo(() => {
-    const tally: Record<FileFilter, number> = { all: 0, incoming: 0, unchanged: 0, delete: 0 };
+    const tally: Record<FileFilter, number> = {
+      all: 0,
+      incoming: 0,
+      unchanged: 0,
+      delete: 0,
+      keep: 0,
+    };
     for (const entry of report.entries) {
       for (const option of FILE_FILTERS) {
         if (option.match(entry.change)) tally[option.value] += 1;
@@ -278,7 +302,7 @@ function FileBrowser({ report }: { report: DryRunReport }) {
                   : "border-border bg-card/40 text-muted-foreground hover:text-foreground"
               )}
             >
-              {option.label}
+              {option.value === "delete" && report.addOnly ? "Replacing" : option.label}
               <span className="ml-1 font-mono text-[10px] opacity-70">{counts[option.value]}</span>
             </button>
           ))}
@@ -299,7 +323,7 @@ function FileBrowser({ report }: { report: DryRunReport }) {
 
       <div className="flex max-h-[300px] flex-col gap-1 overflow-y-auto pr-1">
         {visible.map((entry) => (
-          <EntryRow key={`${entry.change}:${entry.path}`} entry={entry} />
+          <EntryRow key={`${entry.change}:${entry.path}`} entry={entry} addOnly={report.addOnly} />
         ))}
         {!visible.length && (
           <p className="px-1 py-4 text-center text-xs text-muted-foreground">
@@ -338,7 +362,13 @@ function StatsGrid({ report }: { report: DryRunReport }) {
     stats.regularFiles ?? stats.directories
   );
   push("Would create", formatNumber(stats.createdFiles), stats.createdFiles);
-  push("Would delete", formatNumber(stats.deletedFiles), stats.deletedFiles);
+  // rsync's own count of what is here and not on the remote server. Since
+  // 2.4.2 the dry run is the only place that is asked; nothing is deleted.
+  push(
+    report.addOnly ? "Only on this disk (files and folders)" : "Would delete",
+    formatNumber(stats.deletedFiles),
+    stats.deletedFiles
+  );
   push("Files transferred", formatNumber(stats.transferredFiles), stats.transferredFiles);
   push("Total size on server", formatBytes(stats.totalSize), stats.totalSize);
   push("Data to transfer", formatBytes(stats.transferredSize), stats.transferredSize);
@@ -491,13 +521,28 @@ export function DryRunReportView({
               tone={report.counts.incoming > 0 ? "good" : "default"}
               icon={IconDownload}
             />
-            <Stat
-              label="Deleting"
-              value={formatNumber(report.counts.deleted)}
-              hint={report.counts.deleted > 0 ? "local files removed" : "nothing removed"}
-              tone={report.counts.deleted > 0 ? "bad" : "default"}
-              icon={IconTrash}
-            />
+            {report.addOnly ? (
+              <Stat
+                label="Replacing"
+                value={formatNumber(report.counts.deleted)}
+                hint={
+                  report.counts.kept > 0
+                    ? `old versions to Backups · ${formatNumber(report.counts.kept)} only here stay`
+                    : report.counts.deleted > 0
+                      ? "old versions to Backups"
+                      : "nothing leaves this folder"
+                }
+                icon={IconRefresh}
+              />
+            ) : (
+              <Stat
+                label="Deleting"
+                value={formatNumber(report.counts.deleted)}
+                hint={report.counts.deleted > 0 ? "local files removed" : "nothing removed"}
+                tone={report.counts.deleted > 0 ? "bad" : "default"}
+                icon={IconTrash}
+              />
+            )}
             <Stat
               label="Already in sync"
               value={formatNumber(report.counts.unchanged)}
@@ -700,9 +745,15 @@ export function DryRunSummary({
         <span className={report.counts.incoming > 0 ? "text-emerald-300" : undefined}>
           +{report.counts.incoming}
         </span>
-        <span className={report.counts.deleted > 0 ? "text-rose-400" : undefined}>
+        <span
+          className={report.counts.deleted > 0 && !report.addOnly ? "text-rose-400" : undefined}
+          title={report.addOnly ? "old versions replaced, kept in Backups" : "deleted"}
+        >
           −{report.counts.deleted}
         </span>
+        {report.addOnly && report.counts.kept > 0 ? (
+          <span title="only on this disk, left alone">={report.counts.kept} only here</span>
+        ) : null}
         {report.stats.totalSize ? <span>{formatBytes(report.stats.totalSize)}</span> : null}
       </div>
     </div>

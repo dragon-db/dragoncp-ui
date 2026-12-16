@@ -54,12 +54,16 @@ If any is true the handler emits a `test_webhook_received` Socket.IO event, retu
 
 ### 3. Event types
 
-Only two `eventType` values are branched on:
+Three `eventType` values do something:
 
 - `Test` — handled above, on all three endpoints.
 - `Rename` — on `/webhook/series` and `/webhook/anime` only. It is handed to `RenameService.process_rename_webhook`, which renames the matching local files immediately and writes a row to `rename_webhook` with status `completed`, `partial` or `failed`. If the rename service was not initialised the endpoint returns `500`.
 
-Every other `eventType` — `Download`, `Grab`, `MovieDelete`, `SeriesDelete`, `HealthIssue`, and anything else Radarr/Sonarr sends — falls through to the import path, becomes a notification row and is handed to the sync engine. There is no allowlist of event types anywhere in the receiver code.
+- `Download` — an import. Sonarr and Radarr send it for both **On Import** and **On Upgrade**. It becomes a notification row and is handed to the sync engine (steps 4 and 5). It is the only event that starts a sync (`SYNC_EVENT_TYPES` in `routes/webhooks.py`).
+
+Every other `eventType` — `Grab`, `EpisodeFileDelete`, `SeriesDelete`, `MovieFileDelete`, `MovieDelete`, `SeriesAdd`, `MovieAdded`, `Health`, `HealthRestored`, `ApplicationUpdate`, `ManualInteractionRequired`, a payload with no event type, and anything Sonarr or Radarr adds later — is **recorded and starts nothing** (2.4.2, `_not_a_download`). It is written to the activity trail as `notification.ignored` with the event type, answered `200` with `"ignored": true` (Sonarr retries, then disables, a connection that answers with an error), and is neither stored as a notification nor handed to the sync engine. A Radarr `Rename` is answered the same way it was: not replayed, nothing synced.
+
+Until 2.4.2 every one of them fell through to the import path. None ever arrived in production, because the DragonCP connections only have the import and rename triggers ticked; a grab would have started a sync before the file existed, and a delete a sync of a folder that had just lost a file.
 
 ### 4. Parsing and storage
 
@@ -147,8 +151,10 @@ A transfer started before the engine existed has no batch. When one of those fin
   engine's `sync_notifications`, which works out each notification's folder
   again and submits one manual sync per folder. The **grouping is re-derived
   server-side on purpose** — the client groups for display, but it must not get
-  to decide which folder is synced, since the resulting rsync runs with
-  `--delete`. Notifications for different folders are never merged.
+  to decide which folder is synced: the server settles it, including the
+  folder this disk already keeps the title in (see
+  [the sync engine](../sync-engine/README.md#2-identify--what-and-which-folders)).
+  Notifications for different folders are never merged.
   Notifications already `completed` are skipped ("already synced"), and so is
   one whose batch is being copied right now ("being copied right now"): moving
   it would leave the running copy unable to mark it synced. If the folder
