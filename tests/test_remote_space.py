@@ -31,7 +31,7 @@ class CheckTests(unittest.TestCase):
         ended, words = checks.airing(self.season(next_airing='2026-12-14T15:00:00Z'), [],
                                      'continuing', NOW)
         self.assertFalse(ended)
-        self.assertIn('Next one on Dec 14', words)
+        self.assertIn('Next one on 14 Dec', words)
 
     def test_episodes_to_come_are_counted_when_known(self):
         ended, words = checks.airing(self.season(), [], 'continuing', NOW, to_come=3)

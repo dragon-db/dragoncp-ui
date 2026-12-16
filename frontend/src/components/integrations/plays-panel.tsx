@@ -32,6 +32,7 @@ import {
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { usePlays } from "@/hooks/useJellyfin";
 import type { Play } from "@/lib/jellyfin-types";
+import { dateTime } from "@/lib/time";
 
 const METHODS = [
   { value: "all", label: "All" },
@@ -238,7 +239,7 @@ function PlayRow({ play }: { play: Play }) {
             {play.device || "Unknown device"}
           </span>
           {play.client && <span>{play.client}</span>}
-          <span title={new Date(play.started_at).toLocaleString()}>{since(play.started_at)}</span>
+          <span title={dateTime(play.started_at)}>{since(play.started_at)}</span>
           {watched && <span>{watched}</span>}
         </div>
         {play.reasons.length > 0 && (

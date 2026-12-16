@@ -14,8 +14,10 @@ alerts behind the Notifications page. It is still deliberately narrow: it pins b
 that previously broke, or a rule that was decided, rather than trying to cover
 the application.
 
-There are no frontend tests. `frontend/package.json` has no `test` script and no
-test runner in its dependencies.
+The frontend has one test file, for the time layer: `frontend/src/lib/time.test.ts`.
+It needs no test runner in the dependencies; `npm test` in `frontend/` runs it
+with Node's own runner, twice, with the device zone set to New York and to
+Tokyo. See [../reference/time.md](../reference/time.md).
 
 ## Running the tests
 
@@ -565,6 +567,7 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_settings_boundary.py` | 49 | "The settings boundary: two stores, and only two." |
 | `test_transfer_routing.py` | 13 | "Which route a transfer takes, and what that changes about the command." |
 | `test_migrate_v1_guard.py` | 9 | "The v1 to v2 migration only ever runs on a v1 database." |
+| `test_timeutil.py` | 25 | "One time layer: one reader, one wire format, one way to print a time." Also fails the build when a source file formats a clock time outside `timeutil.py` |
 | `test_version.py` | 7 | "One version, in one place." |
 
 One class in that table was added on 2026-10-05 to pin a fix, so it is named
@@ -631,7 +634,7 @@ The rsync command Explore builds is asserted on indirectly — the dry run runs
 the same command builder — but no test launches rsync or opens an SSH
 connection.
 
-There are no frontend tests at all - no component, routing or API-client tests.
+The frontend has no component, routing or API-client tests; only the time layer is tested (`npm test`).
 
 Concurrency is only touched incidentally. `QueueOverlapTests` checks that a
 second transfer for a destination already being written is seen as a

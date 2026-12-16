@@ -792,14 +792,20 @@ UI where a primitive exists.
 | `lib/dry-run.ts` | `parseDryRun` plus `DryRunReport` and friends, and its own `formatBytes` / `formatNumber` / `formatDuration` |
 | `lib/explore-types.ts`, `lib/explore-format.ts` | Explore's shapes and formatting (see [Explore Page](#explore-page)) |
 | `lib/media-filename.ts` | `parseFilename`, `containerOf`, `EPISODE_CODE` — reading a Sonarr/Radarr-shaped file name |
-| `lib/pipeline.ts` | Pipeline tones, stage-status and run-state maps, time words and `stageAnchor` (see [Syncs on the Transfers Page, and Notifications](#syncs-on-the-transfers-page-and-notifications)) |
+| `lib/pipeline.ts` | Pipeline tones, stage-status and run-state maps, `formatSpan` and `stageAnchor` (see [Syncs on the Transfers Page, and Notifications](#syncs-on-the-transfers-page-and-notifications)) |
 | `lib/query-client.ts` | The shared `queryClient` |
 | `lib/rename-diff.ts` | `diffFilenames`, `episodeTagOf`, `isSeparatorToken` |
 | `lib/sync-types.ts` | The sync engine's, alerts' and scheduler's response shapes |
 | `lib/transfer-progress.ts` | Transfer formatting and derivation (listed above) |
+| `lib/time.ts` | The only place a time is read or put into words: `toMs`, `clock`, `day`, `dateTime`, `stamp`, `ago`, `isToday`, `isFutureDay`, `nowIso`, and `ensureTimeRule`, which `main.tsx` waits on before the first render. Formats by the rule the backend declares (IST, 12-hour). See [time.md](time.md) |
 | `lib/utils.ts` | `cn()` — clsx + tailwind-merge |
 | `lib/version.ts` | `isOutdated` — whether this tab's build differs from the server's; an unknown version on either side never counts |
 | `lib/webhook-grouping.ts` | Webhook grouping, status and sizing (listed above) |
+
+No file but `lib/time.ts` may build a `Date`, call `Date.parse`, or format one;
+`npm run lint` fails on it. The old helpers are gone: `sinceText`, `clockText`,
+`stampText`, `timeAgo`, `parseTimestamp` and `formatWhen`. `npm test` runs
+`lib/time.test.ts` under Node in two non-IST zones.
 
 `lib/dry-run.ts` and `lib/transfer-progress.ts` each export their own
 `formatBytes` and `formatDuration` with different signatures. Import from the

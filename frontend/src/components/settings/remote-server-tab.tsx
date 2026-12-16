@@ -12,11 +12,11 @@ import { Switch } from "@/components/ui/switch";
 import { SectionCard } from "@/components/layout/section-card";
 import { useRemoteSession, useSSHAutoConnect, useSSHDisconnect } from "@/hooks/useConfig";
 import { useRuntimeStore } from "@/stores/runtime";
-import { clockText } from "@/lib/pipeline";
 import type { ExploreSession } from "@/lib/explore-types";
 import { EnvNote, Fact, FactGrid, SettingList, SettingRow, ToneIcon } from "./settings-bits";
 import { TAP_BUTTON, useNow, useSaveSetting, useSettingMap, type Tone } from "./settings-model";
 import { RemoteTransferPanel } from "./remote-transfer-panel";
+import { stamp, toMs } from "@/lib/time";
 
 /** What each host-key policy means, in words, and whether it is safe. */
 const HOST_KEY_POLICY: Record<string, { text: string; tone?: Tone }> = {
@@ -72,7 +72,7 @@ function sessionState(session: ExploreSession | undefined): {
         <>
           {error}.
           {session.retry_at && session.auto_connect && (
-            <> Trying again by itself at {clockText(session.retry_at)}.</>
+            <> Trying again by itself at {stamp(session.retry_at)}.</>
           )}
         </>
       ),
@@ -100,7 +100,7 @@ function ConnectionSection() {
   const state = sessionState(session);
   const waitUntil = session?.manual_retry_at ?? null;
   const now = useNow(5_000);
-  const waiting = waitUntil !== null && new Date(waitUntil).getTime() > now;
+  const waiting = waitUntil !== null && (toMs(waitUntil) ?? 0) > now;
   const autoConnect = map.get("SSH_AUTO_CONNECT");
   const policyValue = String(map.get("SSH_HOST_KEY_CHECKING")?.value || "accept-new");
   const policy = HOST_KEY_POLICY[policyValue];
@@ -172,7 +172,7 @@ function ConnectionSection() {
               ) : (
                 <IconPlugConnected className="size-4" />
               )}
-              {waiting ? `Connect at ${clockText(waitUntil)}` : "Connect"}
+              {waiting ? `Connect at ${stamp(waitUntil)}` : "Connect"}
             </Button>
           )}
         </div>

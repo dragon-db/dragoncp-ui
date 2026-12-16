@@ -46,6 +46,7 @@ from models.sync_run import utc_now
 from services.sync_engine import stages as S
 from services.sync_engine.coverage import last_copies
 from services.sync_engine.units import unit_key
+import timeutil
 
 log = logging.getLogger('dragoncp.auto_scanner')
 
@@ -388,7 +389,7 @@ class AutoScanner:
             if find is None or self._synced_since(find.dest_path, moment):
                 continue
             find.imported_at = moment
-            when = moment.astimezone().strftime('%Y-%m-%d %H:%M')
+            when = timeutil.date_time(moment)
             what = (f"season {season}" if season is not None else 'the movie')
             find.reasons.append(f"{source.title()} imported {what} at {when}, and nothing "
                                 f"has synced it since.")

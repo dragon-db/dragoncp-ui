@@ -42,7 +42,7 @@ import {
   type DryRunEntry,
   type DryRunReport,
 } from "@/lib/dry-run";
-import { timeAgo } from "@/lib/webhook-grouping";
+import { ago } from "@/lib/time";
 
 /**
  * Presentation for a parsed rsync dry-run. The raw payload is JSON wrapped
@@ -485,7 +485,7 @@ export function DryRunReportView({
             <span className={cn("text-sm font-semibold", tone.text)}>{tone.title}</span>
             {performedAt && (
               <span className="text-[11px] text-muted-foreground">
-                validated {timeAgo(performedAt) || "just now"}
+                validated {ago(performedAt, { short: true }) || "just now"}
               </span>
             )}
           </div>
@@ -725,7 +725,7 @@ export function DryRunSummary({
         </span>
         {performedAt && (
           <span className="text-[10.5px] text-muted-foreground/80">
-            · {timeAgo(performedAt) || "just now"}
+            · {ago(performedAt, { short: true }) || "just now"}
           </span>
         )}
         {onOpen && (

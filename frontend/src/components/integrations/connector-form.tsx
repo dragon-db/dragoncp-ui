@@ -25,6 +25,7 @@ import {
   type ConnectorGroup,
 } from "@/hooks/useConnectors";
 import { IconCheck, IconPlugConnected } from "@tabler/icons-react";
+import { dateTime } from "@/lib/time";
 
 /**
  * A connector's settings form, rendered from what the server says it needs.
@@ -254,7 +255,7 @@ export function ConnectorForm({ connector }: { connector: Connector }) {
                 ok={Boolean(connector.last_check_ok)}
                 message={connector.last_check_message}
               >
-                — last checked {new Date(connector.last_check_at + "Z").toLocaleString()}
+                — last checked {dateTime(connector.last_check_at)}
               </CheckNote>
             )
           )}

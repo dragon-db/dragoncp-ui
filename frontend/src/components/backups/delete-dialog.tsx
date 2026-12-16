@@ -11,10 +11,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatBytes, formatWhen } from "@/lib/explore-format";
+import { formatBytes } from "@/lib/explore-format";
 import { FullPath } from "@/components/layout/full-path";
 import { RealDataWarning } from "@/components/backups/real-data-warning";
 import type { DeleteCandidate, DeletePreview } from "@/lib/backup-types";
+import { dateTime } from "@/lib/time";
 
 /**
  * The confirmation for reclaiming space.
@@ -56,7 +57,7 @@ function CandidateRow({ candidate }: { candidate: DeleteCandidate }) {
         </span>
       </div>
       <div className="mt-0.5 text-[11px] text-muted-foreground">
-        kept {formatWhen(candidate.captured_at)}
+        kept {dateTime(candidate.captured_at) || "—"}
       </div>
 
       <div className="mt-2 space-y-2">

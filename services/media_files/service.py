@@ -59,6 +59,7 @@ from services.explore.identity import parse_absolute_number
 from services.local_library import VIDEO_EXTENSIONS, LocalLibrary, year_of
 from services.media_files.fingerprint import read_file, stamp_of
 from services.media_titles import without_year
+import timeutil
 
 log = logging.getLogger('dragoncp.media_files')
 
@@ -150,13 +151,8 @@ def _changed_at(path: str) -> Optional[float]:
 
 
 def _epoch(text: Any) -> Optional[float]:
-    """A stored local ISO time as epoch seconds, or None."""
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(str(text)).timestamp()
-    except ValueError:
-        return None
+    """A stored time as epoch seconds, or None."""
+    return timeutil.epoch(text)
 
 
 def is_video(name: str) -> bool:

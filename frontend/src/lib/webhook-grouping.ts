@@ -1,4 +1,5 @@
 import type { WebhookEpisode, WebhookEpisodeFile, WebhookNotification } from "@/lib/api-types";
+import { toMs } from "@/lib/time";
 
 /**
  * Grouping + presentation helpers for webhook notifications.
@@ -100,7 +101,7 @@ export function groupNotifications(list: WebhookNotification[]): WebhookItem[] {
   }
 
   return [...groups.values(), ...singles].sort(
-    (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime()
+    (a, b) => (toMs(b.createdAt) ?? 0) - (toMs(a.createdAt) ?? 0)
   );
 }
 
@@ -359,9 +360,7 @@ export function releaseGroups(notifications: WebhookNotification[]): ReleaseGrou
       (release.releaseType === "unknown" && release.episodes.length > 1);
   }
 
-  return [...releases.values()].sort(
-    (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime()
-  );
+  return [...releases.values()].sort((a, b) => (toMs(b.createdAt) ?? 0) - (toMs(a.createdAt) ?? 0));
 }
 
 export interface EpisodeEntry {
@@ -435,17 +434,6 @@ export function formatSize(bytes?: number): string {
   const gb = bytes / 1073741824;
   if (gb >= 1) return `${gb.toFixed(gb < 10 ? 1 : 0)} GB`;
   return `${Math.round(bytes / 1048576)} MB`;
-}
-
-export function timeAgo(dateString?: string): string {
-  if (!dateString) return "";
-  const diff = Date.now() - new Date(dateString.replace(" ", "T")).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
 }
 
 /** "Season 2 · 3 episodes" for groups, quality/year for movies. */

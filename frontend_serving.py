@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Same-origin serving for the production React application."""
 
+import json
 import logging
 from pathlib import Path
 
-from flask import abort, jsonify, send_from_directory
+from flask import abort, current_app, jsonify, send_from_directory
 from werkzeug.exceptions import NotFound
+
+import timeutil
 
 
 logger = logging.getLogger('dragoncp.frontend')
@@ -48,6 +51,25 @@ def serve_frontend(frontend_path: str, dist_dir: Path = FRONTEND_DIST_DIR):
             if frontend_path.startswith('assets/') or Path(frontend_path).suffix:
                 raise
 
-    response = send_from_directory(dist_dir, 'index.html')
+    response = current_app.response_class(
+        _shell_with_config(dist_dir / 'index.html'), mimetype='text/html')
     response.cache_control.no_cache = True
     return response
+
+
+CONFIG_ELEMENT_ID = 'dragoncp-config'
+
+
+def _shell_with_config(index_path: Path) -> str:
+    """The SPA shell with the server's display rule placed inside it.
+
+    A JSON data block, not a script that runs: the page reads it before its
+    first render, so every time on screen follows the rule the backend
+    declares (timeutil.DISPLAY_RULE) without a request or a copy of its own.
+    """
+    html = index_path.read_text(encoding='utf-8')
+    payload = json.dumps({'time_rule': timeutil.display_rule()}).replace('<', '\\u003c')
+    block = f'<script type="application/json" id="{CONFIG_ELEMENT_ID}">{payload}</script>'
+    if '</head>' in html:
+        return html.replace('</head>', f'{block}</head>', 1)
+    return block + html

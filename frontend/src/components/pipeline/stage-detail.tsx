@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
-import { clockText, formatSpan, stageAnchor } from "@/lib/pipeline";
+import { formatSpan, stageAnchor } from "@/lib/pipeline";
 import type { RunDetail, RunEvent, StageDetail } from "@/lib/sync-types";
 import { useTransferLogs } from "@/hooks/useTransfers";
 import { formatBytes, formatEta, formatSpeed } from "@/lib/transfer-progress";
@@ -14,6 +14,7 @@ import {
 import { TransferLogConsole } from "@/components/transfers/transfer-logs";
 import { StatusBadge } from "@/components/webhooks/webhook-bits";
 import { IconInfoCircle, IconX } from "@tabler/icons-react";
+import { stamp, toMs } from "@/lib/time";
 
 /**
  * One stage of a sync, opened from its card in the flow above: what it
@@ -77,8 +78,19 @@ export function StagePanel({
         <div className="flex shrink-0 flex-col items-end gap-1">
           <StageStatusBadge status={stage.status} />
           {(stage.started_at || took) && (
-            <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
-              {clockText(stage.started_at)}
+            // A finished step shows when it ended, so the last step's time is
+            // when the sync ended; a step still working shows when it began.
+            <span
+              className="font-mono text-[10.5px] text-muted-foreground tabular-nums"
+              title={
+                stage.finished_at
+                  ? `Started ${stamp(stage.started_at, { seconds: true })}, ended ${stamp(stage.finished_at, { seconds: true })}`
+                  : undefined
+              }
+            >
+              {stage.finished_at
+                ? `ended ${stamp(stage.finished_at, { seconds: true })}`
+                : stamp(stage.started_at, { seconds: true })}
               {took && ` · ${took}`}
             </span>
           )}
@@ -211,10 +223,16 @@ function ReadyFacts({ run, detail }: { run: RunDetail; detail: Record<string, un
         <Fact label="Time left (Sonarr)" value={eta || undefined} mono />
         <Fact
           label="Fallback wait ends"
-          value={run.ready_mode === "timer" ? clockText(run.timer_due_at) : undefined}
+          value={
+            run.ready_mode === "timer" ? stamp(run.timer_due_at, { seconds: true }) : undefined
+          }
           mono
         />
-        <Fact label="Gives up waiting" value={clockText(run.ready_deadline_at)} mono />
+        <Fact
+          label="Gives up waiting"
+          value={stamp(run.ready_deadline_at, { seconds: true })}
+          mono
+        />
       </div>
       <FileList label="Downloading" items={downloading} />
       <FileList label="Stuck in Sonarr — not waited for" items={stuck} tone="warn" />
@@ -369,7 +387,7 @@ function EventLog({ events }: { events: RunEvent[] }) {
         {lines.map((event) => (
           <li key={event.id} className="flex gap-2.5">
             <span className="shrink-0 text-muted-foreground/70 tabular-nums">
-              {clockText(event.created_at)}
+              {stamp(event.created_at, { seconds: true })}
             </span>
             <span
               className={cn("min-w-0 break-words", LEVEL_TONE[event.level] ?? "text-foreground/85")}
@@ -422,6 +440,9 @@ function stringText(value: unknown): string | undefined {
 
 function durationText(started: string | null, finished: string | null): string {
   if (!started || !finished) return "";
-  const seconds = (new Date(finished).getTime() - new Date(started).getTime()) / 1000;
+  const from = toMs(started);
+  const to = toMs(finished);
+  if (from == null || to == null) return "";
+  const seconds = (to - from) / 1000;
   return seconds >= 1 ? formatSpan(seconds) : "";
 }

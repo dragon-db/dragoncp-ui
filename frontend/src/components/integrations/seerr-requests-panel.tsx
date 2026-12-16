@@ -39,6 +39,7 @@ import {
   useSeerrUsers,
 } from "@/hooks/useSeerr";
 import type { RequestSeason, RequestStep, SeerrRequest } from "@/lib/seerr-types";
+import { dateTime } from "@/lib/time";
 
 const EVERYONE = "__everyone__";
 
@@ -374,9 +375,7 @@ function RequestRow({
             {request.requested_by?.name ?? "Someone"}
           </span>
           {request.requested_at && (
-            <span title={new Date(request.requested_at).toLocaleString()}>
-              asked {since(request.requested_at)}
-            </span>
+            <span title={dateTime(request.requested_at)}>asked {since(request.requested_at)}</span>
           )}
           {decided && request.decided_by && (
             <span>

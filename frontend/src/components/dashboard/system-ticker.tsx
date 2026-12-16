@@ -2,6 +2,7 @@ import { cn } from "@/lib/utils";
 import { useActiveTransfers } from "@/hooks/useTransfers";
 import { useWebhookNotifications } from "@/hooks/useWebhooks";
 import { useDisks, diskSeverity, sevText } from "@/components/dashboard/disk-utils";
+import { clock } from "@/lib/time";
 
 function Cell({
   label,
@@ -39,12 +40,9 @@ export function SystemTicker() {
   const hooks = webhooksQuery.data?.total ?? 0;
 
   const attention = nearFull > 0;
-  const now = new Date();
-  const stamp = now.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  // When the figures on this strip last arrived, not when it last drew.
+  const updatedAt = Math.max(activeQuery.dataUpdatedAt, webhooksQuery.dataUpdatedAt);
+  const stamp = updatedAt ? clock(updatedAt, { seconds: true }) : "—";
 
   return (
     <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-card px-4 py-3">

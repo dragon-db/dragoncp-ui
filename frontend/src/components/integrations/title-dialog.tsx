@@ -46,13 +46,8 @@ import { useExploreExecute, useExplorePlan } from "@/hooks/useExplore";
 import { useSSHAutoConnect } from "@/hooks/useConfig";
 import type { ExplorePlan } from "@/lib/explore-types";
 import { EpisodeMark, TitlePoster } from "@/components/integrations/library-bits";
-import {
-  airText,
-  formatSize,
-  libraryError,
-  sinceText,
-  stampText,
-} from "@/components/integrations/library-vocab";
+import { airText, formatSize, libraryError } from "@/components/integrations/library-vocab";
+import { ago, clock, dateTime, day, isFutureDay } from "@/lib/time";
 
 /**
  * A finger-sized target on a phone (44px), the desktop size from `sm` up.
@@ -548,14 +543,12 @@ function Status({
           ))}
           {note && <p className="text-[13px] text-muted-foreground">{note}</p>}
           <p className="flex flex-wrap items-center gap-x-1.5 pt-1 text-[12px] text-muted-foreground">
-            <span title={stampText(detail.last_synced_at)}>
+            <span title={dateTime(detail.last_synced_at)}>
               {detail.last_synced_at
-                ? `Last synced ${sinceText(detail.last_synced_at)}.`
+                ? `Last synced ${ago(detail.last_synced_at)}.`
                 : "No finished sync on record."}
             </span>
-            <span title={stampText(detail.computed_at)}>
-              Checked {sinceText(detail.computed_at)}.
-            </span>
+            <span title={dateTime(detail.computed_at)}>Checked {ago(detail.computed_at)}.</span>
             <button
               type="button"
               onClick={onCheck}
@@ -1016,9 +1009,9 @@ function SeasonBlock({
           {season.last_synced_at && (
             <span
               className="block text-[12px] text-muted-foreground"
-              title={stampText(season.last_synced_at)}
+              title={dateTime(season.last_synced_at)}
             >
-              Synced {sinceText(season.last_synced_at)}
+              Synced {ago(season.last_synced_at)}
             </span>
           )}
         </span>
@@ -1313,18 +1306,7 @@ function marksFor(entries: TitleHistoryEntry[], detail: TitleDetail | undefined)
 }
 
 function dayAndTime(iso: string | null) {
-  if (!iso) return { day: "", time: "" };
-  const moment = new Date(iso);
-  if (Number.isNaN(moment.getTime())) return { day: "", time: "" };
-  const sameYear = moment.getFullYear() === new Date().getFullYear();
-  return {
-    day: moment.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      ...(sameYear ? {} : { year: "numeric" }),
-    }),
-    time: moment.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
-  };
+  return { day: day(iso, { year: "auto" }), time: clock(iso) };
 }
 
 function TitleHistoryList({
@@ -1435,7 +1417,7 @@ function TitleHistoryList({
               >
                 <span
                   className="w-16 shrink-0 pt-px text-[12px] leading-snug text-muted-foreground tabular-nums"
-                  title={stampText(entry.at)}
+                  title={dateTime(entry.at)}
                 >
                   {when.day}
                   <span className="block text-[11px] opacity-80">{when.time}</span>
@@ -1511,11 +1493,10 @@ function noBrowseSession(error: unknown) {
 /** An episode nobody has yet because it has not aired. */
 function isUpcoming(episode: TitleEpisode) {
   if (episode.state !== "not_downloaded" || !episode.air_date) return false;
-  const moment = new Date(`${episode.air_date}T12:00:00`).getTime();
-  return Number.isFinite(moment) && moment > Date.now();
+  return isFutureDay(episode.air_date);
 }
 
-/** "Oct 18, 2026", without the "airs" that `airText` adds to a future date. */
+/** "18 Oct 2026", without the "airs" that `airText` adds to a future date. */
 function dayText(date: string | null) {
   return airText(date).replace(/^airs /, "");
 }

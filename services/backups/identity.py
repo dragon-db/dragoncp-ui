@@ -235,6 +235,7 @@ def new_capture_id(source_ref: Optional[str] = None,
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     moment = moment.astimezone(timezone.utc)
+    # not-display-time: a UTC stamp inside a backup folder name
     stamp = f"{moment.strftime('%Y%m%dT%H%M%S')}.{moment.microsecond // 1000:03d}Z"
 
     ref = re.sub(r'[^A-Za-z0-9]', '', source_ref or '')[-8:] or 'manual'

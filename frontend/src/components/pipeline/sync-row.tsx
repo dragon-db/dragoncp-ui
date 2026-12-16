@@ -1,5 +1,4 @@
 import { cn } from "@/lib/utils";
-import { sinceText } from "@/lib/pipeline";
 import type { RunSummary } from "@/lib/sync-types";
 import { isLiveState, useSyncCatalogue } from "@/hooks/useSync";
 import { Button } from "@/components/ui/button";
@@ -10,6 +9,7 @@ import {
   StageStrip,
 } from "@/components/pipeline/pipeline-bits";
 import { IconChevronRight, IconPlayerPlay } from "@tabler/icons-react";
+import { ago } from "@/lib/time";
 
 /**
  * One sync that has no transfer row of its own — still waiting to start, or
@@ -86,7 +86,7 @@ export function SyncRow({
           <FactLine
             facts={[
               run.requested_by.label ? `by ${run.requested_by.label}` : null,
-              sinceText(run.created_at),
+              ago(run.created_at),
               webhooks ? `${webhooks} webhook${webhooks === 1 ? "" : "s"}` : null,
             ]}
           />

@@ -9,6 +9,7 @@
     "serve:prod": "DRAGONCP_BACKEND=prod vite build && DRAGONCP_BACKEND=prod vite preview --host 0.0.0.0 --port 5181 --strictPort",
     "build": "vite build && tsc -b",
     "lint": "eslint .",
+    "test": "TZ=America/New_York node --test src/lib/time.test.ts && TZ=Asia/Tokyo node --test src/lib/time.test.ts",
     "format": "prettier --write src",
     "format:check": "prettier --check src",
     "preview": "vite preview"

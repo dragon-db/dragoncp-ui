@@ -41,6 +41,7 @@ map; `INDEX.md` is the catalogue.
 | Deleting from the remote server: the Remote space page, its checks, the review and the run | `features/storage/remote-space.md` | `features/integrations/README.md` |
 | Leftover downloads: qBittorrent and SABnzbd, what they still hold on the remote server, removing it, where the remote space went | `features/storage/leftover-downloads.md` | `features/storage/remote-space.md` |
 | Adding or changing an HTTP endpoint | `reference/api.md` | `reference/openapi.yaml`, then the owning feature doc |
+| Showing, reading or storing a date or time anywhere (the IST 12-hour rule) | `reference/time.md` | `reference/api.md` |
 | Adding or changing a database column | `reference/database-schema.md` | The owning feature doc's `Data` section |
 | Adding or changing a Socket.IO event | `reference/realtime.md` | The owning feature doc's `API` section |
 | React UI work | `reference/frontend.md` | `reference/design-system.md` |

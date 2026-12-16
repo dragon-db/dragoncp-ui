@@ -34,7 +34,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Notice } from "@/components/integrations/library-bits";
-import { formatSize, libraryError, sinceText } from "@/components/integrations/library-vocab";
+import { formatSize, libraryError } from "@/components/integrations/library-vocab";
 import {
   CATEGORIES,
   EMPTY_FILTER,
@@ -69,6 +69,7 @@ import type {
   SearchRequest,
   SearchType,
 } from "@/lib/prowlarr-types";
+import { ago } from "@/lib/time";
 
 /** Rows drawn at first, and added by each "Show more". A thousand cards at once
  *  is what makes a phone stutter; nobody reads past the first screens anyway. */
@@ -690,7 +691,7 @@ function Progress({
               ? `${answered} of ${asked.length} indexers answered`
               : `${answered - failed} of ${asked.length} answered${
                   reused && serverStarted
-                    ? ` · from ${sinceText(serverStarted)}`
+                    ? ` · from ${ago(serverStarted)}`
                     : seconds
                       ? ` in ${seconds}s`
                       : ""

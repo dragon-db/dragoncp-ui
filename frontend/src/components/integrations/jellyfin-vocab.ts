@@ -10,6 +10,7 @@
 
 import type { PlayMethod, TrackInfo } from "@/lib/jellyfin-types";
 import type { Tone } from "@/components/integrations/library-vocab";
+import { ago } from "@/lib/time";
 
 export interface ReasonInfo {
   /** A few words, for a chip. */
@@ -304,17 +305,7 @@ export function trackText(
     .join(" ");
 }
 
-/** "3 min ago", "2 h ago", "yesterday", or the date. */
+/** "3 min ago", "2 h ago", "1 day ago", then the date. */
 export function since(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  const diff = Date.now() - date.getTime();
-  if (Number.isNaN(diff)) return "";
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins} min ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours} h ago`;
-  if (hours < 48) return "yesterday";
-  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return ago(iso, { dateAfterDays: 2 });
 }

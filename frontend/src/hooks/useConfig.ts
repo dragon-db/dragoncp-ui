@@ -4,6 +4,7 @@ import api from "@/lib/api";
 import type { ExploreSession } from "@/lib/explore-types";
 import { isOutdated } from "@/lib/version";
 import type { SettingsResponse, SSHConfig, SSHConfigResponse } from "@/lib/api-types";
+import { nowIso } from "@/lib/time";
 export type {
   SettingsResponse,
   SettingDescriptor,
@@ -84,7 +85,7 @@ function normalizeLegacyRuntimeStatus(data: LegacyDebugResponse): RuntimeStatusR
         cleanup_thread_running: Boolean(data.debug_info?.websocket_info?.cleanup_thread_running),
         runtime: data.debug_info?.websocket_info?.runtime ?? {},
       },
-      timestamp: data.debug_info?.timestamp ?? new Date().toISOString(),
+      timestamp: data.debug_info?.timestamp ?? nowIso(),
     },
   };
 }

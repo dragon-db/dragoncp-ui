@@ -59,7 +59,6 @@ import {
   itemDetail,
   mediaLabel,
   seasonBytes,
-  timeAgo,
   type WebhookItem,
 } from "@/lib/webhook-grouping";
 import { EpisodeDetailPanel, EpisodeList } from "@/components/webhooks/episode-details";
@@ -87,6 +86,7 @@ import {
 } from "@/components/layout/list-controls";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { StatTiles } from "@/components/layout/stat-tiles";
+import { ago, dateTime } from "@/lib/time";
 
 // Status / media chips and relative time come from the shared webhook helpers so
 // the page, its dialogs and the dashboard rail all present notifications alike.
@@ -95,7 +95,7 @@ function getStatusBadge(status: string) {
 }
 
 function formatAgo(value?: string) {
-  return timeAgo(value) || "Unknown";
+  return ago(value, { short: true }) || "Unknown";
 }
 
 /** Who started a rename run: Sonarr's webhook, someone in Explore, or the schedule. */
@@ -213,7 +213,7 @@ function NotificationRow({
     item.requestedBy,
     itemDetail(item),
     formatSize(seasonBytes(item.notifications)),
-    timeAgo(item.createdAt),
+    ago(item.createdAt, { short: true }),
   ].filter(Boolean) as string[];
 
   return (
@@ -507,7 +507,9 @@ export function WebhooksPage() {
       runs: renameQuery.data?.total ?? runs.length,
       renamed,
       failed,
-      lastRun: runs.length ? timeAgo(runs[0].created_at).replace(" ago", "") || "—" : "—",
+      lastRun: runs.length
+        ? ago(runs[0].created_at, { short: true }).replace(" ago", "") || "—"
+        : "—",
     };
   }, [renameQuery.data]);
 
@@ -913,11 +915,11 @@ export function WebhooksPage() {
                       <div className="flex flex-none items-center gap-1.5">
                         {notification.undone_at && (
                           <span
-                            title={new Date(notification.undone_at).toLocaleString()}
+                            title={dateTime(notification.undone_at)}
                             className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[10px] font-bold tracking-wide text-muted-foreground uppercase"
                           >
                             <IconArrowBackUp className="size-3" />
-                            Undone {timeAgo(notification.undone_at)}
+                            Undone {ago(notification.undone_at, { short: true })}
                           </span>
                         )}
                         {getStatusBadge(notification.status)}
@@ -1062,7 +1064,7 @@ export function WebhooksPage() {
                   </div>
                   <div className="mt-1 text-foreground">
                     {renameDetailsQuery.data.notification.completed_at
-                      ? new Date(renameDetailsQuery.data.notification.completed_at).toLocaleString()
+                      ? dateTime(renameDetailsQuery.data.notification.completed_at)
                       : "Not completed"}
                   </div>
                 </div>
@@ -1074,11 +1076,7 @@ export function WebhooksPage() {
                   <> · {renameDetailsQuery.data.notification.sonarr_message}</>
                 )}
                 {renameDetailsQuery.data.notification.undone_at && (
-                  <>
-                    {" "}
-                    · Undone{" "}
-                    {new Date(renameDetailsQuery.data.notification.undone_at).toLocaleString()}
-                  </>
+                  <> · Undone {dateTime(renameDetailsQuery.data.notification.undone_at)}</>
                 )}
               </p>
 

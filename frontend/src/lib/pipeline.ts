@@ -53,36 +53,6 @@ export function formatSpan(seconds: number): string {
   return rest ? `${hours} h ${rest} min` : `${hours} h`;
 }
 
-/** How long ago, in words a person uses: "just now", "5 min ago", "3 days ago". */
-export function sinceText(iso: string | null | undefined, now: number = Date.now()): string {
-  if (!iso) return "";
-  const then = new Date(iso).getTime();
-  if (!Number.isFinite(then)) return "";
-  const seconds = (now - then) / 1000;
-  if (seconds < 45) return "just now";
-  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
-  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
-  const days = Math.round(seconds / 86400);
-  return `${days} day${days === 1 ? "" : "s"} ago`;
-}
-
-/** Wall-clock time; the date too when it was not today. */
-export function clockText(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const moment = new Date(iso);
-  if (Number.isNaN(moment.getTime())) return "";
-  const today = new Date();
-  const sameDay = moment.toDateString() === today.toDateString();
-  return sameDay
-    ? moment.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : moment.toLocaleString([], {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-}
-
 export const STAGE_STATUS: Record<StageStatus, { label: string; tone: PipelineTone; icon: Icon }> =
   {
     passed: { label: "Done", tone: "ok", icon: IconCheck },

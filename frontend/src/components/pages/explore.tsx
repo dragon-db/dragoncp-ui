@@ -87,8 +87,7 @@ import { RestoreDialog } from "@/components/backups/restore-dialog";
 import { usePlanRestore, useRestoreCapture } from "@/hooks/useBackups";
 import type { RestorePlan } from "@/lib/backup-types";
 import { CountChips, NestedTag, StatusBadge, UpgradeTag } from "@/components/explore/explore-bits";
-import { formatBytes, formatWhen } from "@/lib/explore-format";
-import { clockText, sinceText } from "@/lib/pipeline";
+import { formatBytes } from "@/lib/explore-format";
 import type {
   ExploreBackupRun,
   ExploreCounts,
@@ -102,6 +101,7 @@ import type {
   ExploreTree,
   RepairDecision,
 } from "@/lib/explore-types";
+import { ago, dateTime, stamp, toMs } from "@/lib/time";
 
 const LIBRARIES = [
   { id: "movies", label: "Movies", Icon: IconMovie },
@@ -1091,7 +1091,7 @@ export function ExplorePage({
             disabled={refresh.isPending}
             title={
               tree.data?.checked_at
-                ? `Last checked ${formatWhen(tree.data.checked_at)}`
+                ? `Last checked ${dateTime(tree.data.checked_at) || "—"}`
                 : "Never checked"
             }
             onClick={recheck}
@@ -2054,7 +2054,7 @@ function Inspector({
                         </span>
                       </p>
                       <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                        {formatWhen(run.end_time ?? run.start_time)} · {run.files.length} file
+                        {dateTime(run.end_time ?? run.start_time) || "—"} · {run.files.length} file
                         {run.files.length === 1 ? "" : "s"}
                       </p>
                     </div>
@@ -2167,7 +2167,7 @@ function BackupSection({
                     </span>
                   </p>
                   <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                    {formatWhen(run.created_at)}
+                    {dateTime(run.created_at) || "—"}
                     {run.shown_count < run.file_count && ` · ${run.file_count} in the whole run`}
                   </p>
 
@@ -2377,7 +2377,7 @@ function TitlesBanner({
         )}
         {checked && status?.checked_at && (
           <span className="ml-2 font-mono text-[10.5px] text-violet-200/60">
-            checked {formatWhen(status.checked_at)}
+            checked {dateTime(status.checked_at) || "—"}
           </span>
         )}
       </span>
@@ -2662,9 +2662,9 @@ function RemoteStatus({
   return (
     <span
       className="flex-none px-1 text-[11.5px] text-muted-foreground"
-      title={`Last read the remote ${formatWhen(checkedAt)}`}
+      title={`Last read the remote ${dateTime(checkedAt) || "—"}`}
     >
-      Checked {sinceText(checkedAt, now)}
+      Checked {ago(checkedAt, { now })}
     </span>
   );
 }
@@ -2690,7 +2690,7 @@ function OfflineBanner({
 }) {
   const now = useNow(5_000);
   const waitUntil = session?.manual_retry_at ?? null;
-  const waiting = waitUntil !== null && new Date(waitUntil).getTime() > now;
+  const waiting = waitUntil !== null && (toMs(waitUntil) ?? 0) > now;
   const showConnect = session ? !session.connected : true;
   return (
     <div
@@ -2701,7 +2701,7 @@ function OfflineBanner({
       <IconPlugConnected className="size-4 flex-none text-amber-300" />
       <span className="min-w-0 flex-1">
         {message}
-        {checkedAt && <> Showing the result from {formatWhen(checkedAt)}.</>}
+        {checkedAt && <> Showing the result from {dateTime(checkedAt) || "—"}.</>}
       </span>
       {showConnect && (
         <Button
@@ -2716,7 +2716,7 @@ function OfflineBanner({
           ) : (
             <IconPlugConnected className="mr-1.5 size-3.5" />
           )}
-          {waiting ? `Connect at ${clockText(waitUntil)}` : connecting ? "Connecting…" : "Connect"}
+          {waiting ? `Connect at ${stamp(waitUntil)}` : connecting ? "Connecting…" : "Connect"}
         </Button>
       )}
     </div>

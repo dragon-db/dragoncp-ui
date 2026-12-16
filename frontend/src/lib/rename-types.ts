@@ -1,3 +1,4 @@
+import { toMs } from "@/lib/time";
 /**
  * Shapes returned by the rename endpoints (`/explore/rename`, `/explore/titles`,
  * `/explore/tmdb`). An episode still named TBA is "ready" when a real title is
@@ -250,8 +251,8 @@ export function titleCounts(
   }
   const walk = fromWalk ?? 0;
   if (!status) return { count: walk, ready: 0 };
-  const checked = status.checked_at ? Date.parse(status.checked_at) : NaN;
-  const walked = walkedAt ? Date.parse(walkedAt) : NaN;
+  const checked = toMs(status.checked_at) ?? NaN;
+  const walked = toMs(walkedAt) ?? NaN;
   const part = season ? status.seasons[season] : undefined;
   const fromCheck = season
     ? part

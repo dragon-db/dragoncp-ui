@@ -1,4 +1,5 @@
 import type { Transfer } from "@/lib/api-types";
+import { toMs } from "@/lib/time";
 
 /**
  * Formatting helpers for the structured rsync progress the backend now stores
@@ -80,21 +81,14 @@ export function formatDuration(ms?: number | null): string | null {
   return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
-/** Parses the backend's naive-local ISO timestamps ("2026-07-27T22:14:48"). */
-export function parseTimestamp(value?: string | null): number | null {
-  if (!value) return null;
-  const ms = new Date(value.replace(" ", "T")).getTime();
-  return Number.isFinite(ms) ? ms : null;
-}
-
 /**
  * How long a transfer ran: to its end time if it finished, otherwise to now.
  * Returns null when there is no start time to measure from.
  */
 export function transferElapsed(transfer: Transfer, now: number): number | null {
-  const start = parseTimestamp(transfer.start_time);
+  const start = toMs(transfer.start_time);
   if (start == null) return null;
-  const end = parseTimestamp(transfer.end_time) ?? now;
+  const end = toMs(transfer.end_time) ?? now;
   return Math.max(0, end - start);
 }
 

@@ -29,7 +29,7 @@ import { StatTiles } from "@/components/layout/stat-tiles";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTestMode } from "@/hooks/useConfig";
 import { cn } from "@/lib/utils";
-import { formatBytes, formatWhen } from "@/lib/explore-format";
+import { formatBytes } from "@/lib/explore-format";
 import {
   useBackupSlot,
   useBackupSlots,
@@ -72,6 +72,7 @@ import {
   MigrationDialog,
   RetentionDialog,
 } from "@/components/backups/housekeeping";
+import { day } from "@/lib/time";
 
 /**
  * Backups.
@@ -862,7 +863,7 @@ function SlotRow({
           </div>
         </div>
         <span className="hidden flex-none font-mono text-[10.5px] text-muted-foreground tabular-nums sm:inline">
-          {formatWhen(slot.latest_captured_at).split(",")[0]}
+          {day(slot.latest_captured_at) || "—"}
         </span>
         <IconChevronRight className="size-4 flex-none text-muted-foreground/60" />
       </button>

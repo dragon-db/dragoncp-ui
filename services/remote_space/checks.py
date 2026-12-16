@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from services import library_compare as cmp
+import timeutil
 
 CLEAR = 'clear'
 AIRING = 'airing'
@@ -59,9 +60,9 @@ def ago(then: datetime, now: datetime) -> str:
 
 
 def day_words(moment: datetime, now: datetime) -> str:
-    """"Dec 14", with the year when it is not this one."""
-    text = f"{moment.strftime('%b')} {moment.day}"
-    return text if moment.year == now.year else f"{text}, {moment.year}"
+    """"14 Dec", with the year when it is not this one."""
+    shown = timeutil.in_display_zone(moment)
+    return timeutil.day(moment, year=shown.year != timeutil.in_display_zone(now).year)
 
 
 def season_label(number: Optional[int]) -> str:

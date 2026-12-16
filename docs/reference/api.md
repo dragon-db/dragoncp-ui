@@ -98,6 +98,17 @@ Most endpoints return JSON with a `status` field:
 
 Some endpoints intentionally return raw JSON objects (without `status` wrapper), especially config endpoints and raw webhook JSON endpoints.
 
+## Times in Responses
+
+Every date and time in a JSON response, and in every Socket.IO event, is UTC
+with its zone marked: `2026-10-06T13:01:00Z` (some fields keep `+00:00`). The
+database still holds zone-less values; they are given their zone on the way
+out, in one place (`timeutil.normalise_payload`), so no client has to guess.
+Bare dates such as an air date (`2026-10-06`) and epoch numbers are sent as
+they are. Example bodies further down that show a zone-less time, such as
+`"2026-03-14T12:00:00"` or `"2026-08-17 01:20:11"`, predate this and now
+arrive with a `Z`. The rule, and how a time is shown, is in [time.md](time.md).
+
 ## Canonical Status Values
 
 Sync status values:
@@ -3317,6 +3328,38 @@ Output JSON:
 }
 ```
 
+### GET `/time-rule`
+What it does: returns how every time is shown: the display zone and the
+patterns. The React app formats with it and carries no copy of its own.
+
+Auth: none. The rule is not a secret, and the page needs it before sign-in.
+
+The page DragonCP serves already carries this rule inline, so a production
+load never calls this. A page served by something else (the Vite dev server,
+the Docker frontend image) asks once before its first render. See
+[time.md](time.md).
+
+Output JSON:
+```json
+{
+  "status": "success",
+  "time_rule": {
+    "zone": "Asia/Kolkata",
+    "zone_label": "IST",
+    "patterns": {
+      "clock": "h:mm A",
+      "clock_seconds": "h:mm:ss A",
+      "day": "D MMM YYYY",
+      "day_short": "D MMM",
+      "date_time": "D MMM YYYY, h:mm A",
+      "date_time_short": "D MMM, h:mm A"
+    },
+    "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    "server_offset_minutes": 330
+  }
+}
+```
+
 ### GET `/websocket/status`
 What it does: reports the live (WebSocket) connections, one row each, most
 recently used first, and how the Socket.IO server is running. Read every 5
@@ -5528,6 +5571,7 @@ This document covers these `/api/*` routes from the backend Python route decorat
 - 7 auth endpoints
 - 3 activity endpoints
 - 8 config/SSH endpoints
+- 1 display rule endpoint (`/time-rule`, in `app.py`, no auth)
 - 2 media endpoints (`/media-types` and `/media/dry-run`; the rest were retired
   with Browse Media)
 - 13 transfer endpoints (including `pause`, `resume` and `bulk-delete`)

@@ -24,6 +24,7 @@ import {
   IconStar,
   IconTrash,
 } from "@tabler/icons-react";
+import { dateTime } from "@/lib/time";
 
 /**
  * The destinations a connector can send to.
@@ -161,7 +162,7 @@ function TargetRow({ connector, target }: { connector: Connector; target: Connec
         <div className="mt-0.5 text-xs text-muted-foreground">
           {target.last_send_at ? (
             target.last_send_ok ? (
-              <>Last message delivered {new Date(target.last_send_at + "Z").toLocaleString()}</>
+              <>Last message delivered {dateTime(target.last_send_at)}</>
             ) : (
               <span className="text-destructive">
                 Last message failed: {target.last_send_error}

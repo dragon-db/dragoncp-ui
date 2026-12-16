@@ -29,6 +29,7 @@ import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
+import timeutil
 
 log = logging.getLogger('dragoncp.scheduler')
 
@@ -276,12 +277,6 @@ class SchedulerService:
 
 
 def _epoch(value: Optional[str]) -> Optional[float]:
-    if not value:
-        return None
-    try:
-        moment = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        return moment.timestamp()
-    except (TypeError, ValueError):
-        return None
+    # The scheduler writes UTC with its zone; the file scan writes the same
+    # table in server local time with none. timeutil tells the two apart.
+    return timeutil.epoch(value)

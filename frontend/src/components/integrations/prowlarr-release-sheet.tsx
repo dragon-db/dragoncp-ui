@@ -20,12 +20,13 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { ConfirmDialog } from "@/components/transfers/confirm-dialog";
-import { formatSize, libraryError, stampText } from "@/components/integrations/library-vocab";
+import { formatSize, libraryError } from "@/components/integrations/library-vocab";
 import { ageText, flagLabel, qualityTokens } from "@/components/integrations/prowlarr-vocab";
 import { QualityChips, ProtocolMark } from "@/components/integrations/prowlarr-bits";
 import { ImportCheck } from "@/components/integrations/prowlarr-import-check";
 import { copyMagnet, copyText, downloadReleaseFile, useGrabRelease } from "@/hooks/useProwlarr";
 import type { ProwlarrClient, ProwlarrRelease } from "@/lib/prowlarr-types";
+import { dateTime } from "@/lib/time";
 
 /**
  * One release, from below on a phone: its whole name, the facts, and what can
@@ -145,7 +146,7 @@ function ReleaseBody({
     ["Size", formatSize(release.size)],
     [
       "Age",
-      release.published ? `${ageText(release.published)} · ${stampText(release.published)}` : "—",
+      release.published ? `${ageText(release.published)} · ${dateTime(release.published)}` : "—",
     ],
     ...(release.protocol === "torrent"
       ? ([["Peers", `${release.seeders ?? "?"} seeding · ${release.leechers ?? "?"} leeching`]] as [

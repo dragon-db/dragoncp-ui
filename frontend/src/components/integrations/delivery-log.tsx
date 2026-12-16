@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
 import { useDeliveries } from "@/hooks/useConnectors";
 import { IconHistory, IconRefresh } from "@tabler/icons-react";
+import { dateTime } from "@/lib/time";
 
 /**
  * What was actually sent, and what happened to it.
@@ -59,11 +60,11 @@ export function DeliveryLog({ connectorId }: { connectorId: string }) {
                   }`}
               </div>
               <div className="mt-1 text-xs text-muted-foreground tabular-nums sm:hidden">
-                {new Date(row.created_at + "Z").toLocaleString()}
+                {dateTime(row.created_at)}
               </div>
             </div>
             <div className="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:block">
-              {new Date(row.created_at + "Z").toLocaleString()}
+              {dateTime(row.created_at)}
             </div>
           </div>
         ))

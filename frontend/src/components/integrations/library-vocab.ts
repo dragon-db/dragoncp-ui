@@ -37,6 +37,7 @@ import type {
   LibraryItem,
   LibraryState,
 } from "@/hooks/useMediaLibrary";
+import { ago, day, isFutureDay } from "@/lib/time";
 
 type Icon = ComponentType<{ className?: string }>;
 
@@ -227,44 +228,12 @@ export function formatSize(bytes?: number | null): string {
   return `${value >= 100 || unit < 2 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
-/** "just now", "5 min ago", "3 h ago", "2 days ago". */
-export function sinceText(iso: string | null | undefined, now: number = Date.now()): string {
-  if (!iso) return "";
-  const then = new Date(iso).getTime();
-  if (!Number.isFinite(then)) return "";
-  const seconds = (now - then) / 1000;
-  if (seconds < 45) return "just now";
-  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
-  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
-  const days = Math.round(seconds / 86400);
-  return `${days} day${days === 1 ? "" : "s"} ago`;
-}
-
-/** Date and time in the reader's own locale, for a tooltip beside `sinceText`. */
-export function stampText(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const moment = new Date(iso);
-  if (Number.isNaN(moment.getTime())) return "";
-  return moment.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-/** An air date: "Oct 4, 2026", or "airs Oct 12" when it is still to come. */
+/** An air date: "4 Oct 2026", or "airs 12 Oct 2026" when it is still to come. */
 export function airText(date: string | null | undefined): string {
   if (!date) return "";
-  const moment = new Date(`${date}T12:00:00`);
-  if (Number.isNaN(moment.getTime())) return date;
-  const words = moment.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  return moment.getTime() > Date.now() ? `airs ${words}` : words;
+  const words = day(date);
+  if (!words) return date;
+  return isFutureDay(date) ? `airs ${words}` : words;
 }
 
 /** "12 s", "4 min", "2 h 10 min" — a download's time left. */
@@ -291,7 +260,7 @@ function codes(list: string[] | undefined, limit = 3) {
 
 /** One reason a title is out of sync, in a sentence. */
 export function attentionText(entry: LibraryAttention, service: string): string {
-  const when = sinceText(entry.imported_at);
+  const when = ago(entry.imported_at);
   const seasonWord = entry.season_number ? `season ${entry.season_number}` : "";
   switch (entry.kind) {
     case "new_import":

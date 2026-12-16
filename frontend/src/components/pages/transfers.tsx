@@ -72,7 +72,6 @@ import {
 } from "@/lib/transfer-progress";
 // Relative times come from the shared webhook helper so "2h ago" reads the same
 // on both pages.
-import { timeAgo } from "@/lib/webhook-grouping";
 import {
   IconActivity,
   IconArrowBackUp,
@@ -84,6 +83,7 @@ import {
   IconRefresh,
   IconTrash,
 } from "@tabler/icons-react";
+import { ago } from "@/lib/time";
 
 const ACTIVE_STATUSES = new Set(["running", "pending", "queued", "paused"]);
 
@@ -173,7 +173,7 @@ function TransferRow({
     running ? formatSpeed(transfer.speed_bps) : undefined,
     eta ? `ETA ${eta}` : undefined,
     size ? `${size.value} ${size.unit}` : undefined,
-    timeAgo(transfer.start_time || transfer.created_at),
+    ago(transfer.start_time || transfer.created_at, { short: true }),
   ].filter(Boolean) as string[];
 
   return (

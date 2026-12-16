@@ -20,6 +20,7 @@ import type {
   SlotSummary,
   TitleSummary,
 } from "@/lib/backup-types";
+import { nowIso } from "@/lib/time";
 
 /**
  * Data for the Backups page.
@@ -364,7 +365,7 @@ function lastSeen(): string | null {
 
 export function markRetentionSeen() {
   try {
-    window.localStorage.setItem(SEEN_KEY, new Date().toISOString());
+    window.localStorage.setItem(SEEN_KEY, nowIso());
   } catch {
     /* nothing to do — the marker simply stays up */
   }

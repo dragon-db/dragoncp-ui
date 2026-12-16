@@ -14,7 +14,6 @@ import { useMediaTools, useMediaToolsCheck } from "@/hooks/useMediaTools";
 import { errorText } from "@/lib/api-error";
 import { formatBytes } from "@/lib/explore-format";
 import { formatDuration } from "@/lib/media-details";
-import { clockText } from "@/lib/pipeline";
 import { cn } from "@/lib/utils";
 import type {
   MediaInfo,
@@ -27,6 +26,7 @@ import type {
 } from "@/lib/media-tools-types";
 import { SettingList, SettingRow, ToneIcon } from "./settings-bits";
 import { TAP_BUTTON, TONE_CHIP, type Tone } from "./settings-model";
+import { stamp } from "@/lib/time";
 
 /**
  * Media tools: which of MKVToolNix, ffprobe and MediaInfo each server has,
@@ -215,7 +215,7 @@ function SideCard({
       const result = await check.mutateAsync({ side });
       if (result.throttled) {
         toast.info(
-          `Checked moments ago; the next check is allowed at ${clockText(result.next_check_at ?? null)}.`
+          `Checked moments ago; the next check is allowed at ${stamp(result.next_check_at ?? null)}.`
         );
       } else if (result.state === "ready") {
         toast.success(`${result.label}: every tool works`);
@@ -252,7 +252,7 @@ function SideCard({
             )}
             {status?.checked_at && (
               <p className="mt-0.5 text-[12px] text-muted-foreground/80">
-                Checked at {clockText(status.checked_at)}
+                Checked at {stamp(status.checked_at)}
               </p>
             )}
           </div>

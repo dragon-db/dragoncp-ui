@@ -16,6 +16,7 @@ from flask_socketio import SocketIO
 
 from logging_setup import configure_logging, get_log_file_path
 from frontend_serving import serve_frontend
+import timeutil
 
 # Import configuration and managers
 from config import DragonCPConfig
@@ -169,6 +170,9 @@ def _is_simple_websocket_available() -> bool:
 # app is the Vite build under frontend/dist; the retired client happened to use
 # a directory named static and must not remain reachable by accident.
 app = Flask(__name__, static_folder=None)
+# Every jsonify response and every Socket.IO packet goes out with its times
+# zone-marked; see timeutil.normalise_payload.
+timeutil.install_json_boundary(app)
 app.config['SECRET_KEY'] = _early_secret_key
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
 app.config['LOG_FILE_PATH'] = str(get_log_file_path())
@@ -191,6 +195,7 @@ FLASK_DEBUG_ENABLED = env_flag('FLASK_DEBUG', default=False)
 socketio = SocketIO(
     app, 
     async_mode=SOCKETIO_ASYNC_MODE,
+    json=timeutil.SocketJSON,
     cors_allowed_origins=cors_origins,
     ping_timeout=SOCKETIO_PING_TIMEOUT_SECONDS,
     ping_interval=SOCKETIO_PING_INTERVAL_SECONDS,
@@ -575,6 +580,19 @@ def after_request(response):
 def frontend_app(frontend_path):
     """Serve the built React SPA and fall client-side routes back to index.html."""
     return serve_frontend(frontend_path)
+
+
+@app.route('/api/time-rule')
+def api_time_rule():
+    """How every time is shown: zone and patterns. No sign-in needed.
+
+    The served page already carries this rule inline (frontend_serving); this
+    endpoint is for a page that something else served, the Vite dev server or
+    the Docker frontend image, which asks before it draws anything.
+    """
+    response = jsonify({'status': 'success', 'time_rule': timeutil.display_rule()})
+    response.cache_control.no_cache = True
+    return response
 
 
 @app.route('/api/config', methods=['GET', 'POST'])

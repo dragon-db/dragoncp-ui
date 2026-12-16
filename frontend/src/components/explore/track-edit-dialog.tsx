@@ -56,7 +56,7 @@ import type {
   WordSuggestion,
 } from "@/lib/media-tools-types";
 import { cn } from "@/lib/utils";
-import { timeAgo } from "@/lib/webhook-grouping";
+import { ago } from "@/lib/time";
 
 /**
  * Edit tracks: tidy track names and remove subtitle tracks, for one file, the
@@ -750,7 +750,7 @@ function LastEditStrip({
       <span className="min-w-0 flex-1 text-foreground-2">
         Last edit of this title: {job.summary ?? `${job.done} files`}{" "}
         <span className="text-foreground-3">
-          {timeAgo(job.finished_at ?? job.started_at)}
+          {ago(job.finished_at ?? job.started_at, { short: true })}
           {job.actor ? ` · ${job.actor}` : ""}
         </span>
       </span>

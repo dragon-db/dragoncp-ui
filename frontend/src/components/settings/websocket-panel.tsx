@@ -24,6 +24,7 @@ import {
   useSettingMap,
   type Tone,
 } from "./settings-model";
+import { clock } from "@/lib/time";
 
 /**
  * WebSocket diagnostics: who is getting live updates, over what, and for how
@@ -72,14 +73,6 @@ function transportName(transport?: string | null): string {
 /** The first eight characters, which is all the server hands out. */
 function shortId(id?: string | null) {
   return (id ?? "").replace(/\.+$/, "").slice(0, 8);
-}
-
-function clock(at: number) {
-  return new Date(at).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
 }
 
 function Chip({ tone, children }: { tone: Tone; children: ReactNode }) {
@@ -281,7 +274,7 @@ function ConnectionLog() {
         <span className="shrink-0">Since this page loaded</span>
         {!open && (
           <span className="min-w-0 truncate">
-            · {clock(latest.at)} {latest.text}
+            · {clock(latest.at, { seconds: true })} {latest.text}
           </span>
         )}
       </Button>
@@ -290,7 +283,7 @@ function ConnectionLog() {
           {events.map((event, index) => (
             <li key={`${event.at}-${index}`} className="flex items-baseline gap-2.5 text-[12.5px]">
               <span className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                {clock(event.at)}
+                {clock(event.at, { seconds: true })}
               </span>
               <span
                 className={cn(
@@ -329,7 +322,13 @@ function ThisBrowserRow({ row }: { row?: LiveConnection }) {
             <TransportChip transport={transport ?? row?.transport} />
           </>
         }
-        detail={row ? usage(row) : connectedAt ? `Connected at ${clock(connectedAt)}` : "Connected"}
+        detail={
+          row
+            ? usage(row)
+            : connectedAt
+              ? `Connected at ${clock(connectedAt, { seconds: true })}`
+              : "Connected"
+        }
         aside={
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-4">
             {time && <IdleMeter left={time.left} timeout={time.timeout} />}

@@ -3777,6 +3777,33 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /time-rule:
+    get:
+      tags: [Debug]
+      summary: Return the display zone and time patterns the interface formats every time with
+      security: []
+      responses:
+        '200':
+          description: The display rule
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  time_rule:
+                    type: object
+                    additionalProperties: true
+                    properties:
+                      zone:
+                        type: string
+                        description: IANA zone every time is shown in.
+                      patterns:
+                        type: object
+                        additionalProperties:
+                          type: string
+
   /debug:
     get:
       tags: [Debug]
