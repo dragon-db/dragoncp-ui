@@ -224,41 +224,6 @@ class SettingsService:
             described['is_default'] = self.settings.get(setting.key) is None
         return described
 
-    def flat(self, include_env: bool = True) -> Dict[str, str]:
-        """
-        Every visible setting as a plain key -> value map.
-
-        Deprecated compatibility shape retained for a browser-only rollback
-        during the React cutover. Sensitive values are redacted; env secrets
-        marked hidden are omitted entirely, as they are in `describe`.
-        """
-        values: Dict[str, str] = {}
-        for setting in registry.SETTINGS:
-            if setting.store == ENV:
-                if setting.hidden:
-                    continue
-                if not include_env:
-                    continue
-            value = self.get(setting.key)
-            values[setting.key] = REDACTED if (setting.sensitive and value) else value
-        return values
-
-    def env_only(self) -> Dict[str, str]:
-        """
-        What the environment file holds, for the retired UI's comparison column.
-
-        It used to contrast the env file against a per-browser overlay. There is
-        no overlay any more, so this is simply the env-backed settings — which
-        is also exactly what that column was trying to show.
-        """
-        values: Dict[str, str] = {}
-        for setting in registry.SETTINGS:
-            if setting.store != ENV or setting.hidden:
-                continue
-            value = self.get(setting.key)
-            values[setting.key] = REDACTED if (setting.sensitive and value) else value
-        return values
-
     # ---- one-time adoption ------------------------------------------------
 
     def adopt_env_defaults(self) -> List[str]:

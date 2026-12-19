@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
+import { applyLabel } from "@/lib/rename-types";
 import type { RenameAllPlan } from "@/lib/rename-types";
 
 /**
@@ -60,10 +61,10 @@ export function RenameAllDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      <DialogContent className="ex-dialog max-h-[88vh] gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="border-b border-border px-5 py-4">
-          <DialogTitle className="text-[15px]">Rename every ready episode</DialogTitle>
-          <DialogDescription className="text-[12.5px]">
+          <DialogTitle className="text-[15px]">Apply every ready title</DialogTitle>
+          <DialogDescription className="text-[0.8125rem]">
             One series at a time, in the background. Sonarr renames its own copy where it still
             holds one. Each series is its own run in Webhooks → Renames, with its own Undo.
           </DialogDescription>
@@ -71,19 +72,19 @@ export function RenameAllDialog({
 
         <div className="max-h-[58vh] overflow-y-auto px-5 py-4">
           {loading ? (
-            <p className="text-[12.5px] text-muted-foreground">Reading the last title check…</p>
+            <p className="text-[0.8125rem] text-muted-foreground">Reading the last title check…</p>
           ) : error ? (
-            <p className="rounded-md border border-rose-500/40 bg-rose-500/8 p-2.5 text-[12.5px] text-rose-100">
+            <p className="rounded-md border border-rose-500/40 bg-rose-500/8 p-2.5 text-[0.8125rem] text-rose-100">
               {error}
             </p>
           ) : series.length === 0 ? (
-            <p className="text-[12.5px] text-muted-foreground">
-              Nothing is ready to rename. Check titles finds out whether any have arrived.
+            <p className="text-[0.8125rem] text-muted-foreground">
+              No titles are ready. Check titles finds out whether any have arrived.
             </p>
           ) : (
             <div className="flex flex-col gap-2">
               {plan?.test_mode && (
-                <p className="flex items-center gap-2 rounded-md border border-sky-500/40 bg-sky-500/8 p-2.5 text-[12.5px] text-sky-100">
+                <p className="flex items-center gap-2 rounded-md border border-sky-500/40 bg-sky-500/8 p-2.5 text-[0.8125rem] text-sky-100">
                   <IconTestPipe className="size-4 flex-none" />
                   Test mode: this is a rehearsal. Nothing is renamed here or in Sonarr.
                 </p>
@@ -117,10 +118,10 @@ export function RenameAllDialog({
                               isOpen && "rotate-90"
                             )}
                           />
-                          <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">
+                          <span className="min-w-0 flex-1 truncate text-sm text-foreground">
                             {entry.folder}
                           </span>
-                          <span className="flex-none font-mono text-[11px] text-foreground-3">
+                          <span className="flex-none font-mono text-[0.8125rem] text-foreground-3">
                             {entry.items.length} file{entry.items.length === 1 ? "" : "s"}
                           </span>
                         </button>
@@ -130,7 +131,7 @@ export function RenameAllDialog({
                           {entry.items.map((item) => (
                             <li
                               key={item.old_name}
-                              className="font-mono text-[11px] break-all text-emerald-200/90"
+                              className="font-mono text-[0.8125rem] break-all text-emerald-200/90"
                             >
                               <span className="text-brand-hover">{item.code}</span> →{" "}
                               {item.new_name}
@@ -147,7 +148,7 @@ export function RenameAllDialog({
         </div>
 
         <DialogFooter className="mx-0 mb-0 items-center gap-2 border-t border-border px-5 py-3 sm:justify-between">
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="font-mono text-[0.8125rem] text-muted-foreground tabular-nums">
             {picked.length > 0 &&
               `${files} file${files === 1 ? "" : "s"} in ${picked.length} series`}
           </span>
@@ -164,7 +165,9 @@ export function RenameAllDialog({
                 ? "Already running"
                 : submitting
                   ? "Starting…"
-                  : `${plan?.test_mode ? "Rehearse" : "Rename"} ${files || ""}`.trim()}
+                  : plan?.test_mode
+                    ? `Rehearse ${files || ""}`.trim()
+                    : applyLabel(files)}
             </Button>
           </div>
         </DialogFooter>

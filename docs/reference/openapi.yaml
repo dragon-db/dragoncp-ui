@@ -341,6 +341,46 @@ components:
           type: string
         monitored:
           type: boolean
+    FileManagerRequest:
+      type: object
+      description: >-
+        One file manager action. A place is a library and a path inside it;
+        an absolute path is never sent.
+      required: [action, library]
+      properties:
+        action:
+          type: string
+          enum: [rename, move, copy, merge, mkdir, delete]
+        library:
+          type: string
+          enum: [movies, tvshows, anime]
+        item:
+          type: string
+          description: rename - the file or folder to rename
+        path:
+          type: string
+          description: mkdir - the folder to make the new one in
+        new_name:
+          type: string
+          description: rename and mkdir
+        items:
+          type: array
+          maxItems: 500
+          description: move, copy, merge and delete - the files and folders
+          items:
+            type: string
+        for_good:
+          type: boolean
+          description: >-
+            delete - true removes the files for good. Left out, they are kept
+            in Backups. Only the JSON value true counts.
+        to_library:
+          type: string
+          enum: [movies, tvshows, anime]
+          description: move, copy and merge
+        to_path:
+          type: string
+          description: move, copy and merge - the folder to move, copy or merge into
     RemoteCleanupJob:
       type: object
       properties:
@@ -426,7 +466,10 @@ components:
                 video: { type: string, enum: [keep, clean, clear] }
                 audio: { type: string, enum: [keep, clean, rewrite, clear] }
                 subtitles: { type: string, enum: [keep, clean, rewrite, clear] }
-            title: { type: string, enum: [keep, clear] }
+            title:
+              type: string
+              enum: [keep, clean, clear]
+              description: The title stored inside the file. clean clears a release name and keeps a plain name.
             channels: { type: boolean, description: Rewritten audio names say the channels }
             words: { type: array, items: { type: string } }
             replace:
@@ -648,11 +691,8 @@ components:
     ConfigObject:
       type: object
       description: |
-        Settings, in two shapes at once.
-
-        `groups` is the data shaped for the React Settings screen, with the
-        store and editability of each setting attached. Top-level flat keys are
-        a deprecated compatibility shape retained through the cutover soak.
+        `groups` is the data shaped for the Settings screen, with the store
+        and editability of each setting attached.
 
         Environment secrets are omitted entirely rather than redacted — there is
         nothing a reader could do with a redacted value they cannot change.
@@ -1477,33 +1517,6 @@ paths:
                 $ref: '#/components/schemas/ConfigSaveResult'
         '400':
           $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /config/reset:
-    post:
-      tags: [Configuration]
-      summary: >-
-        Deprecated cutover compatibility endpoint. There is no per-browser override
-        layer left to clear, so this reports success and changes nothing
-      responses:
-        '200':
-          $ref: '#/components/responses/Success'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /config/env-only:
-    get:
-      tags: [Configuration]
-      summary: >-
-        Deprecated cutover compatibility endpoint returning environment-backed settings
-      responses:
-        '200':
-          description: Configuration object
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConfigObject'
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -3155,7 +3168,6 @@ paths:
                   disk: { type: object, nullable: true }
                   retention: { type: object }
                   libraries: { type: array, items: { type: object } }
-                  legacy_folders: { type: integer }
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -3572,182 +3584,6 @@ paths:
       responses:
         '200':
           description: What was deleted
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/migration/plan:
-    post:
-      tags: [Backups]
-      summary: Preview adopting the old per-transfer folders. Moves nothing
-      responses:
-        '200':
-          description: >-
-            Planned moves, unidentified files and empty folders. `blocked` is set
-            when a transfer is still running, because migration moves files
-            across the whole backup disk.
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/migration/apply:
-    post:
-      tags: [Backups]
-      summary: Carry out the migration and rebuild the index over the result
-      description: >-
-        Re-walks the disk and derives its own plan rather than redeeming the one
-        `/migration/plan` returned, so a folder that appeared or changed since
-        the preview is handled as it is now. Safe here in a way it would not be
-        for a deletion: migration only moves legacy folders into the tree and
-        removes ones it has emptied, so a drifted plan costs accuracy, not files.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [confirm]
-              properties:
-                confirm: { type: boolean }
-      responses:
-        '200':
-          description: What moved and what was removed
-        '400':
-          description: Not confirmed
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '409':
-          description: >-
-            Refused. A transfer is active, or whether one is active could not be
-            determined. The body carries `applied: false` and the reason in
-            `message`.
-
-  # ---- Deprecated backup compatibility endpoints -------------------------
-  # Retained for one React cutover soak. Backed by the same store, with a
-  # capture id in place of the old backup id.
-
-  /backups:
-    get:
-      tags: [Backups]
-      summary: (Legacy) Versions newest first, in the old record shape
-      parameters:
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            default: 100
-      responses:
-        '200':
-          description: Backup list
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/{backup_id}:
-    get:
-      tags: [Backups]
-      summary: (Legacy) One version in the old record shape
-      parameters:
-        - name: backup_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: Backup record
-        '404':
-          description: Not found
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/{backup_id}/files:
-    get:
-      tags: [Backups]
-      summary: (Legacy) The files inside one version
-      parameters:
-        - name: backup_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: Files
-        '404':
-          description: Not found
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/{backup_id}/plan:
-    post:
-      tags: [Backups]
-      summary: (Legacy) Restore preview in the old plan shape
-      description: >-
-        Here an empty `files` list means EVERYTHING, which is what the old page
-        sends. The current API rejects it instead.
-      parameters:
-        - name: backup_id
-          in: path
-          required: true
-          schema: { type: string }
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                files:
-                  type: array
-                  items: { type: string }
-                  description: >-
-                    Relative paths inside the capture. Omitted, null or empty
-                    all mean every file — the current API rejects an empty list
-                    instead.
-      responses:
-        '200':
-          description: Plan
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/{backup_id}/restore:
-    post:
-      tags: [Backups]
-      summary: (Legacy) Start a restore
-      parameters:
-        - name: backup_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: Accepted
-        '400':
-          description: Blocked or refused
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/{backup_id}/delete:
-    post:
-      tags: [Backups]
-      summary: (Legacy) Remove a version. Files and entry go together
-      parameters:
-        - name: backup_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: Deleted
-        '400':
-          description: Not found
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /backups/reindex:
-    post:
-      tags: [Backups]
-      summary: (Legacy) The index rebuild under its old name
-      responses:
-        '200':
-          description: Import summary
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -4420,6 +4256,176 @@ paths:
 
   # ==================== SERVER LOGS ====================
 
+  /file-manager:
+    get:
+      tags: [Storage]
+      summary: What is in one folder of a library on the media server
+      description: >-
+        Reads that folder and nothing below it. Never asks the remote server.
+        See docs/features/storage/file-manager.md.
+      parameters:
+        - name: library
+          in: query
+          schema:
+            type: string
+            enum: [movies, tvshows, anime]
+        - name: path
+          in: query
+          description: Folder inside the library, with / between names
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The folder's entries, the libraries and the newest run
+        '400':
+          description: A path that cannot be read, or one that goes through a link
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Unknown library, or the folder is gone (code GONE)
+        '409':
+          description: The library has no folder set, or it cannot be read
+
+  /file-manager/facts:
+    get:
+      tags: [Storage]
+      summary: What the Local view shows beside each title of a library
+      description: >-
+        Per title folder: whether the remote server has it (from Explore's
+        saved comparison; true, false or null for not known), how many video
+        files sit in a nested folder and how many episodes are still named
+        TBA (both counted from the disk). Never asks the remote server.
+        See docs/features/storage/file-manager.md.
+      parameters:
+        - name: library
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [movies, tvshows, anime]
+      responses:
+        '200':
+          description: The facts by title folder, and how old the comparison is
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Unknown library
+        '409':
+          description: The library has no folder set, or it cannot be read
+
+  /file-manager/review:
+    post:
+      tags: [Storage]
+      summary: Work out what a file manager action would do
+      description: Changes nothing. Returns the plan, step by step.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileManagerRequest'
+      responses:
+        '200':
+          description: The plan
+        '400':
+          description: A body, action, path or name that cannot be used
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Unknown library
+        '409':
+          description: The disk could not be read
+
+  /file-manager/run:
+    post:
+      tags: [Storage]
+      summary: Start the reviewed file manager run
+      description: >-
+        Runs in the background. The plan is built again first and must be the
+        one reviewed. A delete is kept in Backups unless `for_good` is true;
+        either way it needs the signed-in admin's password again. In test
+        mode the run is a rehearsal and changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/FileManagerRequest'
+                - type: object
+                  required: [seen]
+                  properties:
+                    seen:
+                      type: string
+                      description: The plan's `seen` from the review
+                    typed:
+                      type: string
+                      description: For a delete for good, the plan's `confirm.typed` as typed
+                    password:
+                      type: string
+                      description: For a delete
+      responses:
+        '200':
+          description: The run that started
+        '400':
+          description: PASSWORD_NEEDED, CONFIRM_NEEDED, or a body that is not a JSON object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: INVALID_CREDENTIALS. The password was wrong; nothing was deleted
+        '409':
+          description: >-
+            REVIEW_CHANGED when the plan is not the one reviewed, a run is
+            already going, or no step can run now
+        '429':
+          description: TOO_MANY_ATTEMPTS
+
+  /file-manager/jobs/latest:
+    get:
+      tags: [Storage]
+      summary: The newest file manager run
+      responses:
+        '200':
+          description: The run, or null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /file-manager/jobs/{job_id}:
+    get:
+      tags: [Storage]
+      summary: One file manager run and its steps
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The run
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No such run
+
+  /file-manager/jobs/{job_id}/stop:
+    post:
+      tags: [Storage]
+      summary: Stop a file manager run after the file it is on
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The run
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No such run
+
   /logs:
     get:
       tags: [Logs]
@@ -5008,7 +5014,7 @@ paths:
   /explore/title-jobs:
     get:
       tags: [Explore]
-      summary: The title check and Rename all, running or done; polled while one runs
+      summary: The title check and Apply all ready, running or done; polled while one runs
       responses:
         '200':
           description: '`checking`, `checks_finished`, and per library `rename_all` (`running`, `run_id`, `done`, `total`, `finished`)'
@@ -5056,7 +5062,7 @@ paths:
   /explore/rename-all/{media_type}:
     get:
       tags: [Explore]
-      summary: What Rename all ready would rename across one library, from the last check
+      summary: What Apply all ready would rename across one library, from the last check
       parameters:
         - name: media_type
           in: path

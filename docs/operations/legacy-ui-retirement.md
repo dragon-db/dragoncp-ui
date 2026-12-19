@@ -77,13 +77,15 @@ but it is no longer required to make React the production UI.
 ## Compatibility retained for the soak period
 
 Removing a browser does not require deleting its backend contracts in the same
-release. The following are deprecated but retained for one production soak:
+release. These were kept for one production soak and **removed in 2.4.3**:
 
 - the flat keys alongside the grouped `GET /api/config` response;
 - `POST /api/config/reset` and `GET /api/config/env-only`;
-- the old media-browse endpoints superseded by Explore;
-- the old `/api/backups/<id>` compatibility endpoints backed by the current
-  capture store.
+- the old `/api/backups/<id>` compatibility endpoints.
+
+Still retained:
+
+- the old media-browse endpoints superseded by Explore.
 
 Keeping them does not expose the retired HTML/JavaScript and makes rollback of
 the browser layer possible without rolling back the additive account/activity

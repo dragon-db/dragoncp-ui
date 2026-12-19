@@ -223,6 +223,21 @@ class StoreTests(_Base):
         self.assertEqual((event['kind'], event['path_before'], event['path_after']),
                          (KIND_RENAMED, EP1, EP1_NEW))
 
+    def test_a_file_moved_to_another_library_keeps_its_row(self):
+        path = self.put('tvshows', EP1)
+        file_id = self.service.arrived(path, actor=ADMIN)
+        new = os.path.join(self.roots['anime'], *EP1.split('/'))
+        os.makedirs(os.path.dirname(new))
+        os.rename(path, new)
+        self.assertEqual(self.service.renamed(path, new, actor=ADMIN), file_id)
+        row = self.store.get(file_id)
+        self.assertEqual((row['media_type'], row['rel_path']), ('anime', EP1))
+        self.assertIsNone(self.store.get_by_path('tvshows', EP1))
+        self.assertEqual(self.kinds(file_id), ['arrived', KIND_RENAMED])
+        detail = self.store.events(file_id)[0]['detail']
+        self.assertEqual((detail['library_before'], detail['library_after']),
+                         ('tvshows', 'anime'))
+
     def test_a_removed_file_coming_back_keeps_its_history(self):
         path = self.put('tvshows', EP1)
         file_id = self.service.arrived(path, actor=ADMIN)

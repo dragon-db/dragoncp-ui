@@ -55,6 +55,14 @@ ACTIONS = {
     'storage.remote_delete_rehearsal': 'Rehearsed a remote delete in test mode',
     'storage.download_remove': 'Removed a download from the remote server',
     'storage.download_remove_rehearsal': 'Rehearsed removing a download in test mode',
+    # the file manager: files and folders changed on the media server
+    'files.rename': 'Renamed something on the media server',
+    'files.move': 'Moved files on the media server',
+    'files.copy': 'Copied files on the media server',
+    'files.merge': 'Merged folders on the media server',
+    'files.mkdir': 'Made a folder on the media server',
+    'files.delete': 'Deleted from the media server',
+    'files.rehearsal': 'Rehearsed a file manager run in test mode',
     # backups
     'backup.capture': 'Kept files a sync was about to replace',
     'backup.restore': 'Restored a backup',

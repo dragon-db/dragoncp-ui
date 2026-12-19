@@ -11,8 +11,8 @@ Values from the environment file are shown with a lock and cannot be changed
 here; values in the database have a control and save from this screen.
 
 The retired UI's flat `GET /api/config` shape, `/api/config/env-only`, and
-`/api/config/reset` remain as deprecated compatibility contracts for one React
-cutover soak. New clients use only the grouped configuration payload.
+`/api/config/reset` were removed in 2.4.3. `GET /api/config` returns only the
+grouped configuration payload.
 
 ## Purpose
 

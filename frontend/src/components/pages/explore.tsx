@@ -1,39 +1,31 @@
+import { Action, Facts } from "@/components/explore/inspector-bits";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  IconAdjustmentsHorizontal,
   IconAlertTriangle,
   IconArchive,
   IconArrowLeft,
-  IconArrowsSort,
   IconChevronRight,
-  IconDeviceTv,
   IconDots,
   IconDownload,
   IconExchange,
-  IconFolderExclamation,
+  IconFolder,
   IconHistory,
   IconInfoCircle,
-  IconLayoutList,
-  IconArrowsDiff,
-  IconBadgeHd,
   IconList,
-  IconMovie,
   IconPlayerPlay,
   IconLoader2,
   IconPlugConnected,
-  IconRefresh,
   IconRestore,
-  IconSearch,
+  IconServer2,
   IconTag,
   IconTestPipe,
   IconTool,
   IconX,
 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -48,8 +40,6 @@ import {
   useExploreLibraries,
   useExplorePlan,
   useExploreRefresh,
-  useExploreRepair,
-  useExploreRepairPlan,
   useExploreSeason,
   useExploreTree,
   type PlanRequest,
@@ -59,34 +49,26 @@ import {
   EpisodeRows,
   SeasonRows,
   TableShell,
+  ViewModes,
   type ViewMode,
 } from "@/components/explore/contents-table";
 import { PlanDialog } from "@/components/explore/plan-dialog";
-import { RepairDialog } from "@/components/explore/repair-dialog";
-import { RenameDialog } from "@/components/explore/rename-dialog";
-import { RenameAllDialog } from "@/components/explore/rename-all-dialog";
-import { TmdbLinkDialog } from "@/components/explore/tmdb-link-dialog";
+import { RowMenus, type MenuEntry, type MenuSpec } from "@/components/explore/row-menu";
 import { FileDetailsDialog } from "@/components/explore/file-details-dialog";
-import { TrackEditDialog, type TrackEditScope } from "@/components/explore/track-edit-dialog";
-import { useEditJob } from "@/hooks/useMediaTools";
-import {
-  hasTitles,
-  useCheckTitles,
-  useRefreshTitles,
-  useRename,
-  useRenameAll,
-  useRenameAllPlan,
-  useRenamePlan,
-  useSeasonTitles,
-  useTitleEvents,
-  useTitleStatus,
-  useTmdbLink,
-} from "@/hooks/useRenames";
+import { NestedBanner, TitlesBanner, TitlesLibraryStrip } from "@/components/explore/tool-banners";
+import { useTitleRenames } from "@/components/explore/use-title-renames";
+import { hasTitles, useSeasonTitles } from "@/hooks/useRenames";
 import { namedFor, titleCounts, type NamedTba, type TitleStatus } from "@/lib/rename-types";
 import { RestoreDialog } from "@/components/backups/restore-dialog";
 import { usePlanRestore, useRestoreCapture } from "@/hooks/useBackups";
 import type { RestorePlan } from "@/lib/backup-types";
-import { CountChips, NestedTag, StatusBadge, UpgradeTag } from "@/components/explore/explore-bits";
+import {
+  CountChips,
+  NestedTag,
+  StatusBadge,
+  TitlesTag,
+  UpgradeTag,
+} from "@/components/explore/explore-bits";
 import { formatBytes } from "@/lib/explore-format";
 import type {
   ExploreBackupRun,
@@ -99,15 +81,13 @@ import type {
   ExploreSession,
   ExploreStatus,
   ExploreTree,
-  RepairDecision,
 } from "@/lib/explore-types";
 import { ago, dateTime, stamp, toMs } from "@/lib/time";
-
-const LIBRARIES = [
-  { id: "movies", label: "Movies", Icon: IconMovie },
-  { id: "tvshows", label: "TV Shows", Icon: IconDeviceTv },
-  { id: "anime", label: "Anime", Icon: IconLayoutList },
-] as const;
+import {
+  ActionsDialog,
+  ExploreToolbar,
+  type ExploreFilter,
+} from "@/components/explore/view-switch";
 
 // "Upgrade" and "Nested" are not statuses: each picks every title with at
 // least one such file, whatever else is going on with it. "Nested" covers
@@ -115,15 +95,14 @@ const LIBRARIES = [
 // "Needs titles" is the same kind: every series with an episode still named TBA.
 type StatusFilter = "all" | "UPGRADE" | "NESTED" | "TITLES" | ExploreStatus;
 
-const STATUS_FILTERS: Array<{ id: StatusFilter; label: string }> = [
+const STATUS_FILTERS: ExploreFilter<StatusFilter>[] = [
   { id: "all", label: "All" },
-  { id: "OUT_OF_SYNC", label: "Out of sync" },
-  { id: "PARTIAL_SYNC", label: "Partial" },
-  { id: "UPGRADE", label: "Upgrade" },
-  { id: "NESTED", label: "Nested" },
-  { id: "TITLES", label: "Needs titles" },
+  { id: "OUT_OF_SYNC", issue: "missing", label: "Out of sync" },
+  { id: "PARTIAL_SYNC", issue: "partial", label: "Partial" },
+  { id: "UPGRADE", issue: "upgrade", label: "Upgrade" },
+  { id: "NESTED", issue: "repair", label: "Nested" },
+  { id: "TITLES", issue: "titles", label: "Needs titles" },
   { id: "SYNCED", label: "Synced" },
-  { id: "NO_INFO", label: "Not on remote" },
 ];
 
 function matchesFilter(
@@ -178,26 +157,32 @@ function isInteractive(element: HTMLElement | null): boolean {
   if (element.closest("[role=dialog]")) return true;
   return Boolean(
     element.closest(
-      'button, a[href], select, [contenteditable=""], [contenteditable="true"], ' +
+      'button, summary, a[href], select, [contenteditable=""], [contenteditable="true"], ' +
         '[role="button"], [role="link"], [role="checkbox"], [role="switch"], ' +
         '[role="tab"], [role="menuitem"], [role="option"]'
     )
   );
 }
 
-export function ExplorePage({
-  mediaType,
-  initialSeries,
-  initialSeason,
-  initialFilter,
-}: {
+interface ExplorePageProps {
   mediaType: string;
   /** Open on this series (and season) — a link from a Sonarr or Radarr title. */
   initialSeries?: string;
   initialSeason?: string;
   /** `titles`: open on Needs titles — a link from the titles-ready alert. */
   initialFilter?: string;
-}) {
+}
+
+/** The Remote view, inside the one right-click menu its rows share. */
+export function ExplorePage(props: ExplorePageProps) {
+  return (
+    <RowMenus>
+      <RemoteView {...props} />
+    </RowMenus>
+  );
+}
+
+function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: ExplorePageProps) {
   const navigate = useNavigate();
   // A movie folder holds files, not seasons — the season layer is skipped
   // entirely rather than shown as one nameless row.
@@ -247,44 +232,13 @@ export function ExplorePage({
     setDetails(episode);
     setDetailsOpen(true);
   }, []);
-  // Edit tracks: the files it opened on (held, like Repair's scope, so the
-  // window keeps describing them if the selection moves behind it), and the
-  // job this page follows after the window closes.
-  const [editScope, setEditScope] = useState<TrackEditScope | null>(null);
-  const [editOpen, setEditOpen] = useState(false);
-  const [editKey, setEditKey] = useState(0);
-  const [editJobId, setEditJobId] = useState<string | null>(null);
-  const openEditTracks = useCallback((scope: TrackEditScope) => {
-    setEditScope(scope);
-    setEditKey((key) => key + 1);
-    setEditOpen(true);
-  }, []);
   const [restorePlan, setRestorePlan] = useState<RestorePlan | null>(null);
   const restoreRequest = useRef<string | null>(null);
-
-  // The scope a repair was asked for: null means "not asked", a string or the
-  // whole series otherwise. Held rather than derived from the selection so the
-  // dialog keeps describing what it opened on if the selection moves behind it.
-  const [repairScope, setRepairScope] = useState<{ folder: string; season: string | null } | null>(
-    null
-  );
-  // Which copy to keep, for the files whose place is already taken. Keyed by
-  // the stranded file's path and cleared with the dialog, so a choice made in
-  // one scope cannot leak into the next one.
-  const [repairChoices, setRepairChoices] = useState<Record<string, RepairDecision>>({});
-
-  // Renames work the way Repair does: a scope held while its review is open,
-  // a TMDB search for a series Sonarr does not have, and the library-wide run.
-  const [renameScope, setRenameScope] = useState<{ folder: string; season: string | null } | null>(
-    null
-  );
-  const [tmdbFolder, setTmdbFolder] = useState<string | null>(null);
-  const [renameAllOpen, setRenameAllOpen] = useState(false);
 
   const isMobile = useIsMobile();
   // The actions panel is pinned open on a wide screen; below that it is a
   // sheet, so anything that wants to show actions has to open it first.
-  const inspectorPinned = useMediaQuery("(min-width: 1280px)");
+  const inspectorPinned = useMediaQuery("(min-width: 96rem)");
   const libraries = useExploreLibraries();
   const tree = useExploreTree(mediaType);
   const { mutateAsync: checkNow, isPending: checking } = useExploreCheck(mediaType);
@@ -355,43 +309,28 @@ export function ExplorePage({
    */
   const backupsQuery = useExploreBackups(mediaType, selectedSeries, selectedSeason);
 
-  /*
-   * Quality is read out of file names, so it has nothing to say about a list of
-   * season folders. Rather than leave the switch showing a selected option that
-   * renders nothing, the season list falls back to List and says so by which
-   * segment is lit.
-   */
-  const effectiveView: ViewMode = view === "quality" && !selectedSeason ? "list" : view;
   const planMutation = useExplorePlan();
   const dryRunMutation = useExploreDryRun();
   const execute = useExploreExecute(mediaType);
   const planRestore = usePlanRestore();
   const restore = useRestoreCapture();
-  const repairPlan = useExploreRepairPlan(
-    mediaType,
-    repairScope?.folder ?? null,
-    repairScope?.season
-  );
-  const repair = useExploreRepair(mediaType);
-  const titleStatus = useTitleStatus(mediaType);
-  const titles = titleStatus.data?.status;
-  const named = titleStatus.data?.named;
+  // Episode titles for files still named TBA. The Local view has the same
+  // tool for every title; here it covers the titles this view lists.
+  const titleTools = useTitleRenames(mediaType);
+  const titles = titleTools.status;
+  const named = titleTools.named;
   const walkedAt = tree.data?.checked_at ?? null;
-  const renamePlan = useRenamePlan(
-    mediaType,
-    renameScope?.folder ?? null,
-    renameScope?.season ?? null,
-    Boolean(renameScope)
-  );
-  const rename = useRename(mediaType);
-  const refreshTitles = useRefreshTitles(mediaType);
-  const checkTitles = useCheckTitles(mediaType);
-  const renameAllPlan = useRenameAllPlan(mediaType, renameAllOpen);
-  const renameAll = useRenameAll(mediaType);
-  const tmdbLink = useTmdbLink(mediaType);
-  const titleEvents = useTitleEvents(mediaType);
 
-  const series = useMemo(() => tree.data?.series ?? [], [tree.data]);
+  /*
+   * Only what the remote server has (operator, 2026-12-17). A title that is
+   * only on the media server has nothing to compare or sync, so it is listed
+   * in the Local view, where its files can be managed.
+   */
+  const everySeries = useMemo(() => tree.data?.series ?? [], [tree.data]);
+  const series = useMemo(
+    () => everySeries.filter((entry) => entry.status !== "NO_INFO"),
+    [everySeries]
+  );
   const library = libraries.data?.find((entry) => entry.id === mediaType);
 
   const visible = useMemo(() => {
@@ -416,19 +355,6 @@ export function ExplorePage({
     }
     return base;
   }, [series, titles, named, walkedAt]);
-
-  /** Every ready episode in the library, for Rename all ready. */
-  const readyTotals = useMemo(() => {
-    let files = 0;
-    let seriesCount = 0;
-    for (const status of Object.values(titles ?? {})) {
-      if (status.ready > 0) {
-        files += status.ready;
-        seriesCount += 1;
-      }
-    }
-    return { files, series: seriesCount };
-  }, [titles]);
 
   const activeSeries = useMemo(
     () => series.find((entry) => entry.name === selectedSeries),
@@ -487,45 +413,46 @@ export function ExplorePage({
     () => episodes.filter((e) => picked.has(e.code)),
     [episodes, picked]
   );
-  // What Edit tracks works on: the picked files, else the open season (or
-  // movie). Only files the media server has; the remote is never edited.
-  const trackScope = useMemo<TrackEditScope | null>(() => {
-    if (!activeSeries || !selectedSeason) return null;
-    const pool = (pickedEpisodes.length ? pickedEpisodes : episodes).filter((e) => e.local_path);
-    if (!pool.length) return null;
-    const label = pickedEpisodes.length
-      ? `${pool.length} picked file${pool.length === 1 ? "" : "s"}`
-      : isMovies
-        ? pool.length === 1
-          ? "Movie file"
-          : `${pool.length} files`
-        : selectedSeason;
-    return {
-      title: activeSeries.name,
-      label,
-      paths: pool.map((e) => e.local_path as string),
-      codes: Object.fromEntries(pool.map((e) => [e.local_path as string, e.code])),
-    };
-  }, [activeSeries, selectedSeason, pickedEpisodes, episodes, isMovies]);
+  /*
+   * Repair and Edit tracks change files on the media server, so they are in
+   * the Local view. This opens it on the folder in question.
+   */
+  const openLocal = useCallback(
+    (folder: string, seasonFolder?: string | null) =>
+      navigate({
+        to: "/media/$type",
+        params: { type: mediaType },
+        search: {
+          view: "local",
+          path: seasonFolder && !isMovies ? `${folder}/${seasonFolder}` : folder,
+        },
+      }),
+    [navigate, mediaType, isMovies]
+  );
 
-  // A track edit carries on after its window closes: say when it ends, and
-  // read the season again so edited files show as such.
-  const queryClient = useQueryClient();
-  const editJob = useEditJob(editJobId);
-  const editRunning = editJob.data?.status === "running" ? editJobId : null;
-  const editAnnounced = useRef<string | null>(null);
+  const openLocalAt = useCallback(
+    (folder: string, season: string | null) => {
+      const row = season
+        ? everySeries
+            .find((entry) => entry.name === folder)
+            ?.seasons?.find((s) => s.name === season)
+        : undefined;
+      openLocal(folder, season ? (row?.local_folder ?? season) : null);
+    },
+    [everySeries, openLocal]
+  );
+
+  // A link to a title the remote server does not have (from a Sonarr or Radarr
+  // title, or an alert) lands on it in the Local view instead of on nothing.
+  const redirected = useRef(false);
   useEffect(() => {
-    const job = editJob.data;
-    if (!job || job.status === "running" || editAnnounced.current === job.id) return;
-    editAnnounced.current = job.id;
-    if (!editOpen) {
-      const say = job.status === "done" ? toast.success : toast.warning;
-      say(job.summary ?? "Track edit finished", { description: job.folder });
+    if (redirected.current || !initialSeries || !tree.data) return;
+    const found = everySeries.find((entry) => entry.name === initialSeries);
+    if (found && found.status === "NO_INFO") {
+      redirected.current = true;
+      openLocal(initialSeries);
     }
-    void queryClient.invalidateQueries({ queryKey: ["explore", "season", mediaType] });
-    void queryClient.invalidateQueries({ queryKey: ["explore", "tree", mediaType] });
-    void queryClient.invalidateQueries({ queryKey: ["media-tools", "edit-history"] });
-  }, [editJob.data, editOpen, mediaType, queryClient]);
+  }, [initialSeries, tree.data, everySeries, openLocal]);
 
   // --- selection ----------------------------------------------------------
 
@@ -558,6 +485,7 @@ export function ExplorePage({
     setSelectedSeries(seriesName);
     setSelectedSeason(seasonName);
     setPicked(new Set());
+    setPickedSeasons(new Set());
     setShowHistory(false);
     setPane("table");
     setExpanded((current) => new Set(current).add(seriesName));
@@ -745,125 +673,6 @@ export function ExplorePage({
     );
   }, [restore, restoreTarget]);
 
-  const confirmRepair = useCallback(() => {
-    if (!repairScope) return;
-    repair.mutate(
-      { folder: repairScope.folder, season: repairScope.season, decisions: repairChoices },
-      {
-        onSuccess: (result) => {
-          const parts = [];
-          if (result.moved_count) parts.push(`moved ${result.moved_count} back into place`);
-          if (result.deleted_count)
-            parts.push(
-              `removed ${result.deleted_count} redundant (${formatBytes(result.freed_size)} freed)`
-            );
-          if (result.replaced_count) parts.push(`replaced ${result.replaced_count}`);
-          // Test mode rehearses a repair: the same report, nothing moved.
-          const rehearsal = result.dry_run ? "Test mode — nothing was moved. Would have: " : "";
-          toast.success(
-            rehearsal +
-              (parts.join(", ") || "Nothing needed doing") +
-              (result.failed_count ? ` — ${result.failed_count} could not be done` : "")
-          );
-          if (result.failed_count) {
-            for (const failure of result.failed) {
-              toast.error(`${failure.relative_path.split("/").pop()} — ${failure.error}`);
-            }
-          }
-          setRepairScope(null);
-          setRepairChoices({});
-        },
-        onError: (error: unknown) => {
-          toast.error(messageFrom(error, "The repair could not be run."));
-        },
-      }
-    );
-  }, [repair, repairScope, repairChoices]);
-
-  const confirmRename = useCallback(
-    (picks: Array<{ path: string; new_name: string }>) => {
-      if (!renameScope) return;
-      rename.mutate(
-        { folder: renameScope.folder, season: renameScope.season, picks },
-        {
-          onSuccess: (result) => {
-            const text = [result.message, result.sonarr.message].filter(Boolean).join(". ");
-            if (result.dry_run || result.failed_count) toast.warning(text);
-            else toast.success(text);
-            for (const file of result.renamed_files.filter((f) => f.status === "failed")) {
-              toast.error(`${file.previous_name} — ${file.message}`);
-            }
-            setRenameScope(null);
-          },
-          onError: (error: unknown) => {
-            toast.error(messageFrom(error, "The rename could not be run."));
-          },
-        }
-      );
-    },
-    [rename, renameScope]
-  );
-
-  const refreshTitlesOf = useCallback(
-    (folder: string) =>
-      refreshTitles.mutate(folder, {
-        onSuccess: (result) => toast.success(result.message),
-        onError: (error: unknown) =>
-          toast.error(messageFrom(error, "Could not refresh the titles.")),
-      }),
-    [refreshTitles]
-  );
-
-  const checkTitlesOf = useCallback(
-    (folder?: string) =>
-      checkTitles.mutate(folder, {
-        onSuccess: () =>
-          toast.success(
-            folder
-              ? "Titles checked"
-              : "Checking titles for TV shows and anime. The tags update when it is done."
-          ),
-        onError: (error: unknown) => toast.error(messageFrom(error, "Could not check titles.")),
-      }),
-    [checkTitles]
-  );
-
-  const linkTmdb = useCallback(
-    (tmdbId: number | null) => {
-      if (!tmdbFolder) return;
-      tmdbLink.mutate(
-        { folder: tmdbFolder, tmdbId },
-        {
-          onSuccess: () => {
-            toast.success(
-              tmdbId === null
-                ? "TMDB link removed"
-                : "Linked. Its episodes now get titles from TMDB."
-            );
-            setTmdbFolder(null);
-            // Linked from inside the review: show it again with TMDB's titles.
-            if (renameScope) renamePlan.refetch();
-          },
-          onError: (error: unknown) => toast.error(messageFrom(error, "Could not link it.")),
-        }
-      );
-    },
-    [tmdbFolder, tmdbLink, renamePlan, renameScope]
-  );
-
-  const startRenameAll = useCallback(
-    (folders: string[]) =>
-      renameAll.mutate(folders, {
-        onSuccess: (result) => {
-          toast.success(`Renaming ${result.total} series in the background`);
-          setRenameAllOpen(false);
-        },
-        onError: (error: unknown) =>
-          toast.error(messageFrom(error, "Rename all could not be started.")),
-      }),
-    [renameAll]
-  );
-
   const primaryAction = useCallback(() => {
     if (!selectedSeries) return;
     if (pickedEpisodes.length && selectedSeason) {
@@ -893,6 +702,213 @@ export function ExplorePage({
     });
   }, [mediaType, openPlan, pickedEpisodes, pickedSeasons, selectedSeason, selectedSeries]);
 
+  // --- right click ---------------------------------------------------------
+  // The actions panel's operations, for the row under the pointer. A right
+  // click selects nothing: opening a season asks the remote server about it.
+
+  const syncEntries = (request: PlanRequest, label: string): MenuEntry[] => [
+    { key: "sync", label, Icon: IconPlayerPlay, onClick: () => openPlan(request) },
+    {
+      key: "dry-run",
+      label: "Dry run",
+      Icon: IconTestPipe,
+      onClick: () => openPlan(request, true),
+    },
+  ];
+  const titlesEntry = (
+    folder: string,
+    seasonKey: string | null,
+    tba: { count: number; ready: number }
+  ): MenuEntry[] =>
+    hasTitles(mediaType) && tba.count + tba.ready > 0
+      ? [
+          {
+            key: "titles",
+            label: "Episode titles",
+            Icon: IconTag,
+            onClick: () => titleTools.review(folder, seasonKey),
+          },
+        ]
+      : [];
+  const localEntry = (folder: string, season: string | null, there: boolean): MenuEntry[] =>
+    there
+      ? [
+          {
+            key: "local",
+            label: "Open in Local",
+            Icon: IconServer2,
+            onClick: () => openLocalAt(folder, season),
+          },
+        ]
+      : [];
+  const clearEntry = (onClick: () => void): MenuEntry[] => [
+    { key: "clear", label: "Clear selection", Icon: IconX, onClick },
+  ];
+
+  /** Open a title without closing it again when it is already open. */
+  const showSeries = (name: string) => {
+    if (isMovies) return selectSeries(name);
+    setSelectedSeries(name);
+    setSelectedSeason(null);
+    setPicked(new Set());
+    setPickedSeasons(new Set());
+    setShowHistory(false);
+    setPane("tree");
+    setExpanded((current) => new Set(current).add(name));
+  };
+
+  const seriesMenu = (entry: ExploreSeriesSummary): MenuSpec => {
+    // A movie's files sit one level down, in what the tree calls a season.
+    const movieFolder = isMovies ? (entry.seasons?.[0]?.name ?? null) : null;
+    const tba = titleCounts(
+      entry.placeholders,
+      titles?.[entry.name],
+      walkedAt,
+      undefined,
+      namedFor(named, entry.name)
+    );
+    return {
+      groups: [
+        [{ key: "open", label: "Open", Icon: IconFolder, onClick: () => showSeries(entry.name) }],
+        syncEntries(
+          movieFolder
+            ? {
+                media_type: mediaType,
+                operation: "sync_season",
+                folder: entry.name,
+                season: movieFolder,
+              }
+            : { media_type: mediaType, operation: "sync_series", folder: entry.name },
+          isMovies ? "Sync this movie" : "Sync the whole series"
+        ),
+        [
+          ...titlesEntry(entry.name, null, tba),
+          ...localEntry(entry.name, null, entry.exists_locally),
+        ],
+      ],
+    };
+  };
+
+  const seasonMenu = (entry: ExploreSeriesSummary, season: ExploreSeason): MenuSpec => {
+    const seasonKey = season.local_folder ?? season.name;
+    const tba = titleCounts(
+      season.placeholders,
+      titles?.[entry.name],
+      walkedAt,
+      seasonKey,
+      namedFor(named, entry.name)
+    );
+    return {
+      groups: [
+        [
+          {
+            key: "open",
+            label: "Open",
+            Icon: IconFolder,
+            onClick: () => selectSeason(entry.name, season.name),
+          },
+        ],
+        syncEntries(
+          {
+            media_type: mediaType,
+            operation: "sync_season",
+            folder: entry.name,
+            season: season.name,
+          },
+          "Sync this season"
+        ),
+        [
+          ...titlesEntry(entry.name, seasonKey, tba),
+          ...localEntry(entry.name, season.name, season.local_folder !== null),
+        ],
+      ],
+    };
+  };
+
+  /** A season in the list: the ticked ones together when it is one of several. */
+  const seasonRowMenu = (season: ExploreSeason): MenuSpec | null => {
+    if (!activeSeries) return null;
+    if (pickedSeasons.size < 2 || !pickedSeasons.has(season.name)) {
+      return seasonMenu(activeSeries, season);
+    }
+    return {
+      groups: [
+        syncEntries(
+          {
+            media_type: mediaType,
+            operation: "sync_seasons",
+            folder: activeSeries.name,
+            seasons: [...pickedSeasons],
+          },
+          `Sync ${pickedSeasons.size} seasons`
+        ),
+        clearEntry(() => setPickedSeasons(new Set())),
+      ],
+    };
+  };
+
+  /** A file in the list: the ticked ones together when it is one of several. */
+  const episodeMenu = (episode: ExploreEpisode): MenuSpec | null => {
+    if (!selectedSeries || !selectedSeason) return null;
+    const many = pickedEpisodes.length > 1 && picked.has(episode.code);
+    const files = many ? pickedEpisodes : [episode];
+    const request = (operation: "download" | "replace"): PlanRequest => ({
+      media_type: mediaType,
+      operation,
+      folder: selectedSeries,
+      season: selectedSeason,
+      codes: files.map((file) => file.code),
+    });
+    const words = many ? ` ${files.length} files` : "";
+    // Nothing can be fetched for a file the remote server does not hold.
+    const off = files.every((file) => !file.remote_name);
+    return {
+      note: off
+        ? many
+          ? "The remote server holds none of these files."
+          : "The remote server does not hold this file."
+        : undefined,
+      groups: [
+        many
+          ? []
+          : [
+              {
+                key: "inside",
+                label: "What’s inside",
+                Icon: IconInfoCircle,
+                onClick: () => openDetails(episode),
+              },
+            ],
+        [
+          {
+            key: "download",
+            label: `Download${words}`,
+            Icon: IconDownload,
+            onClick: () => openPlan(request("download")),
+            off,
+          },
+          {
+            key: "replace",
+            label: `Replace${words}`,
+            Icon: IconExchange,
+            onClick: () => openPlan(request("replace")),
+            off,
+          },
+          {
+            key: "dry-run",
+            label: "Dry run",
+            Icon: IconTestPipe,
+            onClick: () => openPlan(request("replace"), true),
+            off,
+          },
+        ],
+        many
+          ? clearEntry(() => setPicked(new Set()))
+          : localEntry(selectedSeries, selectedSeason, Boolean(episode.local_name)),
+      ],
+    };
+  };
+
   // --- keyboard: the point of a three-pane console -------------------------
 
   const treeOrder = useMemo(() => {
@@ -909,26 +925,22 @@ export function ExplorePage({
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA"].includes(target.tagName)) return;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      // An open menu has the arrows and Enter; they must not also move the page.
+      if (target?.closest?.('[role="menu"]')) return;
       // Space and Enter belong to whatever is focused. Swallowing them here
       // meant tabbing to a button and pressing Enter moved the page's cursor
       // instead of pressing the button.
       if ((event.key === " " || event.key === "Enter") && isInteractive(target)) return;
-      // The actions sheet covers the console below xl; the shortcuts underneath
+      // The actions sheet covers the console below 2xl; the shortcuts underneath
       // it are not what the keyboard is aimed at while it is open.
-      if (planOpen || inspectorOpen || detailsOpen || editOpen || isMobile) return;
+      if (planOpen || inspectorOpen || detailsOpen || restoreTarget || titleTools.busy || isMobile)
+        return;
       if (event.key === "i" && !event.metaKey && !event.ctrlKey && !event.altKey) {
         const row = pane === "table" && selectedSeason ? episodes[cursor] : undefined;
         if (row) {
           event.preventDefault();
           openDetails(row);
-        }
-        return;
-      }
-      if (event.key === "t" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        if (trackScope) {
-          event.preventDefault();
-          openEditTracks(trackScope);
         }
         return;
       }
@@ -946,6 +958,7 @@ export function ExplorePage({
         if (next) {
           if (next[1]) selectSeason(next[0], next[1]);
           else {
+            setPickedSeasons(new Set());
             setSelectedSeries(next[0]);
             setSelectedSeason(null);
             setPicked(new Set());
@@ -974,6 +987,7 @@ export function ExplorePage({
     episodes,
     pane,
     planOpen,
+    restoreTarget,
     primaryAction,
     rowCount,
     selectSeason,
@@ -986,9 +1000,7 @@ export function ExplorePage({
     inspectorOpen,
     detailsOpen,
     openDetails,
-    editOpen,
-    trackScope,
-    openEditTracks,
+    titleTools.busy,
   ]);
 
   // --- the live remote path ------------------------------------------------
@@ -1006,11 +1018,17 @@ export function ExplorePage({
   }, [library, selectedSeries, activeSeason, selectedSeason, pane, episodes, cursor]);
 
   const treeError = tree.isError ? messageFrom(tree.error, "Could not read the library.") : null;
-  const tally = selectedSeason
-    ? `${episodes.length} items · ${formatBytes(activeSeason?.remote_bytes)}`
-    : activeSeries
-      ? `${seasons.length} seasons · ${formatBytes(activeSeries.remote_bytes)}`
-      : "";
+  const comparison = selectedSeason ? activeSeason : activeSeries;
+  const tally =
+    view === "compare" && comparison
+      ? `Local ${formatBytes(comparison.local_bytes)} · Remote ${formatBytes(comparison.remote_bytes)}`
+      : selectedSeason
+        ? activeSeason
+          ? `${episodes.length} item${episodes.length === 1 ? "" : "s"} · ${formatBytes(activeSeason.remote_bytes)}`
+          : ""
+        : activeSeries
+          ? `${seasons.length} season${seasons.length === 1 ? "" : "s"} · ${formatBytes(activeSeries.remote_bytes)}`
+          : "";
 
   // A file the remote no longer has still has a size worth showing — its own.
   const pickedBytes = pickedEpisodes.reduce(
@@ -1019,89 +1037,36 @@ export function ExplorePage({
   );
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
-      {/* ---- toolbar ----
-          Scrolls sideways on a phone. On a wider screen it wraps instead, so a
-          desktop too narrow for every filter puts Recent and Re-check sync on a
-          second line rather than cutting them off. */}
-      <div className="flex flex-none items-center gap-2.5 overflow-x-auto border-b border-border px-4 py-[11px] [scrollbar-width:none] lg:flex-wrap lg:overflow-visible [&::-webkit-scrollbar]:hidden">
-        <div className="inline-flex flex-none gap-0.5 rounded-[10px] border border-border bg-well p-[3px]">
-          {LIBRARIES.map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => navigate({ to: "/media/$type", params: { type: id } })}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-[7px] px-[11px] py-[5px] text-[12.5px] font-semibold",
-                id === mediaType
-                  ? "bg-brand/15 text-brand-foreground shadow-[inset_0_0_0_1px_var(--brand)]"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Icon className="size-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex w-[250px] min-w-[120px] shrink items-center gap-2 rounded-[10px] border border-border bg-well px-[11px] py-1.5">
-          <IconSearch className="size-3.5 flex-none text-muted-foreground" />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter series"
-            className="w-full min-w-0 bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground"
-          />
-        </div>
-
-        {STATUS_FILTERS.filter((f) => f.id !== "TITLES" || hasTitles(mediaType)).map((filter) => (
-          <button
-            key={filter.id}
-            type="button"
-            onClick={() => setStatusFilter(filter.id)}
-            className={cn(
-              "inline-flex flex-none items-center gap-1.5 rounded-full border px-2.5 py-[5px] text-[11.5px] font-semibold",
-              statusFilter === filter.id
-                ? "border-brand bg-brand/15 text-brand-foreground"
-                : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
-            )}
-          >
-            {filter.label}
-            <span className="font-mono text-[10px] opacity-75">{counts[filter.id] ?? 0}</span>
-          </button>
-        ))}
-
-        <div className="ml-auto flex flex-none items-center gap-1">
+    <div
+      className="explore relative flex h-full min-h-0 flex-col"
+      data-open={Boolean(selectedSeries)}
+    >
+      <ExploreToolbar
+        query={query}
+        sort={sort}
+        onSort={setSort}
+        library={mediaType}
+        view="remote"
+        filters={STATUS_FILTERS.filter((f) => f.id !== "TITLES" || hasTitles(mediaType))}
+        active={statusFilter}
+        counts={counts}
+        onQuery={setQuery}
+        onFilter={setStatusFilter}
+        refreshing={refresh.isPending}
+        onRefresh={recheck}
+        refreshTitle={
+          tree.data?.checked_at
+            ? `Last checked ${dateTime(tree.data.checked_at) || "—"}`
+            : "Never checked"
+        }
+        status={
           <RemoteStatus
             checking={checking || refresh.isPending || connect.isPending}
             offline={offline !== null}
             checkedAt={tree.data?.checked_at ?? null}
           />
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setSort(sort === "recent" ? "name" : "recent")}
-          >
-            <IconArrowsSort className="mr-2 size-4" />
-            {sort === "recent" ? "Recent" : "A–Z"}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={refresh.isPending}
-            title={
-              tree.data?.checked_at
-                ? `Last checked ${dateTime(tree.data.checked_at) || "—"}`
-                : "Never checked"
-            }
-            onClick={recheck}
-          >
-            <IconRefresh className={cn("mr-2 size-4", refresh.isPending && "animate-spin")} />
-            Re-check sync
-          </Button>
-        </div>
-      </div>
-
+        }
+      />
       {offline && (
         <OfflineBanner
           message={offline.message}
@@ -1114,17 +1079,17 @@ export function ExplorePage({
 
       {statusFilter === "TITLES" && hasTitles(mediaType) && (
         <TitlesLibraryStrip
-          files={readyTotals.files}
-          series={readyTotals.series}
-          progress={titleEvents.progress}
-          checking={checkTitles.isPending}
-          onRenameAll={() => setRenameAllOpen(true)}
-          onCheck={() => checkTitlesOf()}
+          files={titleTools.readyTotals.files}
+          series={titleTools.readyTotals.series}
+          progress={titleTools.progress}
+          checking={titleTools.checking}
+          onRenameAll={titleTools.reviewAll}
+          onCheck={() => titleTools.checkTitlesOf()}
         />
       )}
 
       {/* ---- panes: three side by side, one at a time on a narrow screen ---- */}
-      <div className="flex min-h-0 flex-1">
+      <div className="ex-work flex min-h-0 flex-1">
         <LibraryTree
           flat={isMovies}
           className={cn(selectedSeries && "hidden lg:flex")}
@@ -1144,24 +1109,56 @@ export function ExplorePage({
             )
           }
           emptyMessage={
-            treeError ?? (query ? `No series match “${query}”.` : "This library is empty.")
+            offline && !tree.data?.checked_at ? (
+              <>
+                <strong>No saved comparison</strong>
+                <span>You can still browse files on the media server.</span>
+                <Button size="sm" variant="outline" onClick={() => openLocal("")}>
+                  Open Local
+                </Button>
+              </>
+            ) : (
+              (treeError ??
+              (query || statusFilter !== "all" ? (
+                <>
+                  {query ? `No titles match “${query}”.` : "No titles match this filter."}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setStatusFilter("all");
+                      setQuery("");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <strong>No remote titles</strong>
+                  {everySeries.length > 0 && (
+                    <span>
+                      {everySeries.length} {everySeries.length === 1 ? "title is" : "titles are"} in
+                      Local.
+                    </span>
+                  )}
+                  <Button size="sm" variant="outline" onClick={() => openLocal("")}>
+                    Open Local
+                  </Button>
+                </>
+              )))
+            )
           }
           titles={titles}
           named={named}
           walkedAt={walkedAt}
+          seriesMenu={seriesMenu}
+          seasonMenu={seasonMenu}
         />
 
-        <div
-          className={cn(
-            "flex min-h-0 min-w-0 flex-1 flex-col",
-            !selectedSeries && "hidden lg:flex"
-          )}
-        >
-          {/* Back, path, tally, actions and the view switch all on one 34px strip is
-              fine at desktop widths and unreadable on a phone, so below `sm`
-              the path gets the strip to itself and the rest sits under it. */}
-          <div className="flex flex-none flex-col border-b border-border bg-well sm:h-[34px] sm:flex-row sm:items-center sm:gap-2.5 sm:px-3">
-            <div className="flex h-[34px] flex-none items-center gap-2.5 px-3 sm:h-auto sm:min-w-0 sm:flex-1 sm:px-0">
+        <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", !selectedSeries && "hidden")}>
+          <div className="ex-path">
+            <div className="flex min-w-0 items-center gap-2">
               {selectedSeries && (
                 <button
                   type="button"
@@ -1169,39 +1166,49 @@ export function ExplorePage({
                   onClick={() => {
                     setSelectedSeason(null);
                     setSelectedSeries(null);
+                    setPicked(new Set());
+                    setPickedSeasons(new Set());
+                    setPane("tree");
                   }}
-                  className="grid size-6 flex-none place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground lg:hidden"
+                  className="ex-back"
                 >
                   <IconArrowLeft className="size-4" />
                 </button>
               )}
-              {/* A long series name used to end in an ellipsis with no way to
-                read the rest, so the crumb scrolls sideways instead. */}
+
               <nav
-                className={cn(
-                  "flex min-w-0 items-center gap-[5px] text-[11.5px] text-foreground-3",
-                  SCROLL_X
-                )}
+                aria-label="Where you are"
+                className="flex min-w-0 items-center gap-1 text-foreground-2"
               >
                 {selectedSeries ? (
                   <>
                     <button
                       type="button"
-                      onClick={() => setSelectedSeason(null)}
+                      onClick={() => {
+                        if (!isMovies) {
+                          setSelectedSeason(null);
+                          setPicked(new Set());
+                        }
+                      }}
+                      disabled={isMovies || !selectedSeason}
+                      data-here={!selectedSeason || isMovies || undefined}
+                      title={selectedSeries}
                       className={cn(
-                        "flex-none hover:text-foreground hover:underline",
-                        !selectedSeason && "font-semibold text-foreground"
+                        "ex-crumb flex-none hover:text-foreground hover:underline",
+                        !selectedSeason && "font-medium text-foreground"
                       )}
                     >
-                      {selectedSeries}
+                      <span>{selectedSeries}</span>
                     </button>
                     {selectedSeason && !isMovies && (
-                      <>
+                      <span
+                        className="ex-crumb flex flex-none items-center gap-1"
+                        data-here
+                        title={selectedSeason}
+                      >
                         <IconChevronRight className="size-3 flex-none opacity-50" />
-                        <span className="flex-none font-semibold text-foreground">
-                          {selectedSeason}
-                        </span>
-                      </>
+                        <span className="font-medium text-foreground">{selectedSeason}</span>
+                      </span>
                     )}
                   </>
                 ) : (
@@ -1210,110 +1217,68 @@ export function ExplorePage({
               </nav>
             </div>
 
-            <div className="flex h-[30px] flex-none items-center gap-2.5 border-t border-border px-3 sm:h-auto sm:gap-2.5 sm:border-0 sm:px-0">
-              <span className="flex-none font-mono text-[10.5px] text-foreground-3 sm:ml-auto">
+            <div className="flex items-center">
+              <span className="flex-none font-mono text-[0.8125rem] text-foreground-3 sm:ml-auto">
                 {tally}
               </span>
               {selectedSeries && (
                 <Button
                   size="sm"
                   variant="outline"
-                  className="ml-auto h-6 flex-none px-2 text-[11px] sm:ml-0 xl:hidden"
+                  className="ml-auto h-6 flex-none px-2 text-[0.8125rem] sm:ml-0 2xl:hidden"
                   onClick={() => setInspectorOpen(true)}
                 >
                   Actions
                 </Button>
               )}
-              {/*
-                Three views, not two row heights. Each answers a different
-                question, so the switch changes what a row tells you rather
-                than how tall it is. Labelled from `md` up, because "Compare"
-                and "Quality" are not guessable from a glyph the way a
-                row-height control was; the icon alone carries it below that.
-
-                Quality is disabled on the season list: it is read out of file
-                names and a season is a folder, so the option would be there and
-                do nothing. Disabled with a reason beats silently inert.
-              */}
-              <div className="hidden gap-0.5 rounded-md border border-border bg-elevated p-0.5 sm:inline-flex">
-                {(
-                  [
-                    ["list", IconList, "List", "One line per file"],
-                    ["compare", IconArrowsDiff, "Compare", "Local and remote side by side"],
-                    [
-                      "quality",
-                      IconBadgeHd,
-                      "Quality",
-                      "What a sync would change: resolution, source and size",
-                    ],
-                  ] as const
-                ).map(([value, Icon, label, title]) => {
-                  const unavailable = value === "quality" && !selectedSeason;
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      disabled={unavailable}
-                      title={
-                        unavailable
-                          ? `${label} — open a ${isMovies ? "folder" : "season"}; quality is read from the file names`
-                          : `${label} — ${title}`
-                      }
-                      aria-pressed={effectiveView === value}
-                      onClick={() => setView(value)}
-                      className={cn(
-                        "flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] font-medium",
-                        unavailable
-                          ? "cursor-not-allowed text-muted-foreground/40"
-                          : effectiveView === value
-                            ? "bg-brand/15 text-brand-foreground"
-                            : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      <Icon className="size-3.5" />
-                      <span className="hidden md:inline">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <ViewModes view={view} onChange={setView} />
             </div>
           </div>
 
-          {activeSeries && (
-            <NestedBanner
-              count={
-                selectedSeason
-                  ? (activeSeries.seasons?.find((s) => s.name === selectedSeason)?.misplaced
-                      .length ?? 0)
-                  : activeSeries.misplaced_count
-              }
-              scope={
-                selectedSeason ? (isMovies ? "folder" : "season") : isMovies ? "movie" : "series"
-              }
-              onRepair={() =>
-                setRepairScope({ folder: activeSeries.name, season: selectedSeason ?? null })
-              }
-            />
-          )}
-
-          {activeSeries && hasTitles(mediaType) && (
-            <TitlesBanner
-              tba={activeTba}
-              status={activeTitles}
-              season={selectedSeason ? activeSeasonKey : undefined}
-              scope={selectedSeason ? "season" : "series"}
-              refreshing={refreshTitles.isPending}
-              checking={checkTitles.isPending}
-              onRename={() =>
-                setRenameScope({ folder: activeSeries.name, season: activeSeasonKey ?? null })
-              }
-              onRefresh={() => refreshTitlesOf(activeSeries.name)}
-              onCheck={() => checkTitlesOf(activeSeries.name)}
-              onFindOnTmdb={() => setTmdbFolder(activeSeries.name)}
-            />
-          )}
-
           <TableShell
+            key={nodeKey}
+            notices={
+              <>
+                {" "}
+                {activeSeries && (
+                  <NestedBanner
+                    count={
+                      selectedSeason
+                        ? (activeSeries.seasons?.find((s) => s.name === selectedSeason)?.misplaced
+                            .length ?? 0)
+                        : activeSeries.misplaced_count
+                    }
+                    scope={
+                      selectedSeason
+                        ? isMovies
+                          ? "folder"
+                          : "season"
+                        : isMovies
+                          ? "movie"
+                          : "series"
+                    }
+                    action="Repair in Local"
+                    onRepair={() =>
+                      openLocal(activeSeries.name, selectedSeason ? activeSeasonKey : null)
+                    }
+                  />
+                )}
+                {activeSeries && hasTitles(mediaType) && (
+                  <TitlesBanner
+                    tba={activeTba}
+                    status={activeTitles}
+                    season={selectedSeason ? activeSeasonKey : undefined}
+                    scope={selectedSeason ? "season" : "series"}
+                    refreshing={titleTools.refreshing}
+                    checking={titleTools.checking}
+                    onRename={() => titleTools.review(activeSeries.name, activeSeasonKey ?? null)}
+                    onRefresh={() => titleTools.refreshTitlesOf(activeSeries.name)}
+                    onCheck={() => titleTools.checkTitlesOf(activeSeries.name)}
+                    onFindOnTmdb={() => titleTools.findOnTmdb(activeSeries.name)}
+                  />
+                )}
+              </>
+            }
             loading={seasonQuery.isLoading}
             empty={
               !selectedSeries
@@ -1331,25 +1296,27 @@ export function ExplorePage({
               <EpisodeRows
                 episodes={episodes}
                 selected={picked}
-                view={effectiveView}
+                view={view}
                 cursor={cursor}
                 focused={pane === "table"}
                 onToggle={togglePick}
                 onToggleAll={toggleAll}
                 titles={seasonTitles.data}
                 onDetails={openDetails}
+                menuFor={episodeMenu}
               />
             ) : activeSeries && !isMovies ? (
               <SeasonRows
                 seasons={seasons}
                 selected={pickedSeasons}
-                view={effectiveView}
+                view={view}
                 cursor={cursor}
                 focused={pane === "table"}
                 onOpen={(season) => selectSeason(activeSeries.name, season)}
                 onToggle={toggleSeasonPick}
                 onToggleAll={toggleAllSeasons}
                 seasonTitles={seasonTitleCounts}
+                menuFor={seasonRowMenu}
                 onSync={(season) =>
                   openPlan({
                     media_type: mediaType,
@@ -1363,49 +1330,50 @@ export function ExplorePage({
           </TableShell>
         </div>
 
-        <aside className="hidden w-[336px] flex-none flex-col border-l border-border bg-sidebar xl:flex">
-          <Inspector
-            isMovies={isMovies}
-            mediaType={mediaType}
-            series={activeSeries}
-            season={activeSeason}
-            picked={pickedEpisodes}
-            pickedSeasons={selectedSeason ? [] : [...pickedSeasons]}
-            onClearSeasons={() => setPickedSeasons(new Set())}
-            totalEpisodes={episodes.length}
-            showHistory={showHistory}
-            onToggleHistory={() => setShowHistory((value) => !value)}
-            history={historyQuery.data}
-            showBackups={showBackups}
-            onToggleBackups={() => setShowBackups((value) => !value)}
-            backups={backupsQuery.data}
-            backupsLoading={backupsQuery.isLoading}
-            onRestore={openRestore}
-            restoringId={restore.isPending ? (restoreTarget?.backup_id ?? null) : null}
-            onRepair={(folder, season) => setRepairScope({ folder, season })}
-            onClearPick={() => setPicked(new Set())}
-            onFocusTable={() => setPane("table")}
-            onPlan={openPlan}
-            onDetails={
-              pickedEpisodes.length === 1 ? () => openDetails(pickedEpisodes[0]) : undefined
-            }
-            onEditTracks={trackScope ? () => openEditTracks(trackScope) : undefined}
-            editTracksFiles={trackScope?.paths.length ?? 0}
-          />
-        </aside>
+        {selectedSeries && (
+          <aside className="ex-actions hidden flex-none flex-col border-l border-border bg-sidebar 2xl:flex">
+            <Inspector
+              isMovies={isMovies}
+              mediaType={mediaType}
+              series={activeSeries}
+              season={activeSeason ?? activeSeasonRow}
+              tba={activeTba}
+              picked={pickedEpisodes}
+              pickedSeasons={selectedSeason ? [] : [...pickedSeasons]}
+              onClearSeasons={() => setPickedSeasons(new Set())}
+              totalEpisodes={episodes.length}
+              showHistory={showHistory}
+              onToggleHistory={() => setShowHistory((value) => !value)}
+              history={historyQuery.data}
+              showBackups={showBackups}
+              onToggleBackups={() => setShowBackups((value) => !value)}
+              backups={backupsQuery.data}
+              backupsLoading={backupsQuery.isLoading}
+              onRestore={openRestore}
+              restoringId={restore.isPending ? (restoreTarget?.backup_id ?? null) : null}
+              onRepair={openLocalAt}
+              onClearPick={() => setPicked(new Set())}
+              onFocusTable={() => setPane("table")}
+              onPlan={openPlan}
+              onDetails={
+                pickedEpisodes.length === 1 ? () => openDetails(pickedEpisodes[0]) : undefined
+              }
+            />
+          </aside>
+        )}
       </div>
 
       {/* ---- what you picked, and what you can do with it ----
-           The actions panel is off screen below xl, so the picks would
+           The actions panel is off screen below 2xl, so the picks would
            otherwise have nowhere to go. This rides above the status bar. */}
       {(pickedEpisodes.length > 0 || (!selectedSeason && pickedSeasons.size > 0)) && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-11 z-20 flex justify-center px-3 xl:hidden">
+        <div className="ex-picks flex justify-center 2xl:hidden">
           <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-border bg-elevated/95 py-1.5 pr-1.5 pl-3.5 shadow-[0_18px_40px_-16px_rgba(0,0,0,0.85)] backdrop-blur">
-            <span className="min-w-0 truncate text-[12px] font-medium text-foreground">
+            <span className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground">
               {pickedEpisodes.length ? (
                 <>
                   {pickedEpisodes.length} picked
-                  <span className="ml-1.5 font-mono text-[10.5px] text-foreground-3">
+                  <span className="ml-1.5 font-mono text-[0.8125rem] text-foreground-3">
                     {formatBytes(pickedBytes)}
                   </span>
                 </>
@@ -1454,72 +1422,60 @@ export function ExplorePage({
           md up. The navbar at the top needs no equivalent: it is transparent,
           so the shell's own background shows through its corners, while this
           bar is filled and would otherwise paint square over them. */}
-      <div className="flex h-8 flex-none items-center gap-3 border-t border-border bg-well px-3.5 font-mono text-[11px] text-foreground-3 md:rounded-b-xl">
+      <div className="ex-footer flex h-8 flex-none items-center gap-3 border-t border-border bg-well px-3.5 font-mono text-[0.8125rem] text-foreground-3 md:rounded-b-xl">
         {/* the whole path is readable by dragging it, not just its tail */}
         <span className={cn("min-w-0 flex-1", SCROLL_X)}>
-          {remotePath ? <RemotePath path={remotePath} /> : "No library selected"}
+          {remotePath ? <RemotePath path={remotePath} /> : "Remote library"}
         </span>
         <span className="hidden flex-none items-center gap-2.5 lg:flex">
           <Hint keys={["↑", "↓"]} label="move" />
           <Hint keys={["←", "→"]} label="pane" />
           <Hint keys={["space"]} label="pick" />
           <Hint keys={["i"]} label="inside" />
-          <Hint keys={["t"]} label="tracks" />
           <Hint keys={["⏎"]} label="transfer" />
         </span>
       </div>
 
-      <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
-        <SheetContent side="right" className="flex w-[92vw] max-w-[380px] flex-col p-0">
-          <SheetTitle className="sr-only">Transfer actions</SheetTitle>
-          <Inspector
-            isMovies={isMovies}
-            mediaType={mediaType}
-            series={activeSeries}
-            season={activeSeason}
-            picked={pickedEpisodes}
-            pickedSeasons={selectedSeason ? [] : [...pickedSeasons]}
-            onClearSeasons={() => setPickedSeasons(new Set())}
-            totalEpisodes={episodes.length}
-            showHistory={showHistory}
-            onToggleHistory={() => setShowHistory((value) => !value)}
-            history={historyQuery.data}
-            showBackups={showBackups}
-            onToggleBackups={() => setShowBackups((value) => !value)}
-            backups={backupsQuery.data}
-            backupsLoading={backupsQuery.isLoading}
-            onRestore={openRestore}
-            restoringId={restore.isPending ? (restoreTarget?.backup_id ?? null) : null}
-            onRepair={(folder, season) => setRepairScope({ folder, season })}
-            onClearPick={() => setPicked(new Set())}
-            onFocusTable={() => {
-              setPane("table");
-              setInspectorOpen(false);
-            }}
-            onPlan={(request, rehearse) => {
-              setInspectorOpen(false);
-              openPlan(request, rehearse);
-            }}
-            onDetails={
-              pickedEpisodes.length === 1
-                ? () => {
-                    setInspectorOpen(false);
-                    openDetails(pickedEpisodes[0]);
-                  }
-                : undefined
-            }
-            onEditTracks={
-              trackScope
-                ? () => {
-                    setInspectorOpen(false);
-                    openEditTracks(trackScope);
-                  }
-                : undefined
-            }
-            editTracksFiles={trackScope?.paths.length ?? 0}
-          />
-        </SheetContent>
-      </Sheet>
+      <ActionsDialog title="Transfer actions" open={inspectorOpen} onOpenChange={setInspectorOpen}>
+        <Inspector
+          isMovies={isMovies}
+          mediaType={mediaType}
+          series={activeSeries}
+          season={activeSeason ?? activeSeasonRow}
+          tba={activeTba}
+          picked={pickedEpisodes}
+          pickedSeasons={selectedSeason ? [] : [...pickedSeasons]}
+          onClearSeasons={() => setPickedSeasons(new Set())}
+          totalEpisodes={episodes.length}
+          showHistory={showHistory}
+          onToggleHistory={() => setShowHistory((value) => !value)}
+          history={historyQuery.data}
+          showBackups={showBackups}
+          onToggleBackups={() => setShowBackups((value) => !value)}
+          backups={backupsQuery.data}
+          backupsLoading={backupsQuery.isLoading}
+          onRestore={openRestore}
+          restoringId={restore.isPending ? (restoreTarget?.backup_id ?? null) : null}
+          onRepair={openLocalAt}
+          onClearPick={() => setPicked(new Set())}
+          onFocusTable={() => {
+            setPane("table");
+            setInspectorOpen(false);
+          }}
+          onPlan={(request, rehearse) => {
+            setInspectorOpen(false);
+            openPlan(request, rehearse);
+          }}
+          onDetails={
+            pickedEpisodes.length === 1
+              ? () => {
+                  setInspectorOpen(false);
+                  openDetails(pickedEpisodes[0]);
+                }
+              : undefined
+          }
+        />
+      </ActionsDialog>
 
       <FileDetailsDialog
         open={detailsOpen}
@@ -1527,30 +1483,6 @@ export function ExplorePage({
         mediaType={mediaType}
         title={activeSeries?.name ?? selectedSeries ?? ""}
         episode={details}
-        onEditTracks={
-          details?.local_path
-            ? () => {
-                const path = details.local_path as string;
-                setDetailsOpen(false);
-                openEditTracks({
-                  title: activeSeries?.name ?? selectedSeries ?? "",
-                  label: details.episode === null ? "Movie file" : details.code,
-                  paths: [path],
-                  codes: { [path]: details.code },
-                });
-              }
-            : undefined
-        }
-      />
-
-      <TrackEditDialog
-        key={editKey}
-        open={editOpen}
-        onOpenChange={setEditOpen}
-        mediaType={mediaType}
-        scope={editScope}
-        jobId={editRunning}
-        onJobStarted={setEditJobId}
       />
 
       <PlanDialog
@@ -1568,6 +1500,7 @@ export function ExplorePage({
       />
 
       <RestoreDialog
+        className="ex-dialog"
         open={Boolean(restoreTarget)}
         plan={restorePlan}
         loading={planRestore.isPending && !restorePlan}
@@ -1581,79 +1514,7 @@ export function ExplorePage({
         onConfirm={confirmRestore}
       />
 
-      <RepairDialog
-        open={Boolean(repairScope)}
-        plan={repairPlan.data ?? null}
-        loading={repairPlan.isPending}
-        error={
-          repairPlan.isError
-            ? messageFrom(repairPlan.error, "Could not check what is out of place here.")
-            : null
-        }
-        submitting={repair.isPending}
-        decisions={repairChoices}
-        onDecide={(path, choice) =>
-          setRepairChoices((current) => {
-            const next = { ...current };
-            // The rival the preview displayed travels with the choice: the
-            // server rebuilds the plan from disk and refuses if that copy has
-            // changed, so a decision can never land on a file nobody saw.
-            const rival = repairPlan.data?.actions.find((a) => a.relative_path === path)?.rival
-              ?.relative_path;
-            if (choice && rival) next[path] = { choice, rival };
-            else delete next[path];
-            return next;
-          })
-        }
-        onOpenChange={(open) => {
-          if (open) return;
-          setRepairScope(null);
-          setRepairChoices({});
-        }}
-        onConfirm={confirmRepair}
-      />
-
-      <RenameDialog
-        open={Boolean(renameScope)}
-        plan={renamePlan.data ?? null}
-        loading={renamePlan.isPending}
-        error={
-          renamePlan.isError
-            ? messageFrom(renamePlan.error, "Could not work out the new names.")
-            : null
-        }
-        submitting={rename.isPending}
-        onOpenChange={(open) => {
-          if (!open) setRenameScope(null);
-        }}
-        onConfirm={confirmRename}
-        onFindOnTmdb={() => renameScope && setTmdbFolder(renameScope.folder)}
-      />
-
-      <TmdbLinkDialog
-        open={Boolean(tmdbFolder)}
-        mediaType={mediaType}
-        folder={tmdbFolder}
-        linking={tmdbLink.isPending}
-        onOpenChange={(open) => {
-          if (!open) setTmdbFolder(null);
-        }}
-        onLink={linkTmdb}
-      />
-
-      <RenameAllDialog
-        open={renameAllOpen}
-        plan={renameAllPlan.data ?? null}
-        loading={renameAllPlan.isPending}
-        error={
-          renameAllPlan.isError
-            ? messageFrom(renameAllPlan.error, "Could not read the last title check.")
-            : null
-        }
-        submitting={renameAll.isPending}
-        onOpenChange={setRenameAllOpen}
-        onConfirm={startRenameAll}
-      />
+      {titleTools.dialogs}
     </div>
   );
 }
@@ -1675,7 +1536,7 @@ function Hint({ keys, label }: { keys: string[]; label: string }) {
       {keys.map((key) => (
         <kbd
           key={key}
-          className="rounded border border-border bg-card px-[5px] py-px text-[10px] leading-[13px] text-foreground-2"
+          className="rounded border border-border bg-card px-[5px] py-px text-[0.8125rem] leading-[13px] text-foreground-2"
         >
           {key}
         </kbd>
@@ -1692,6 +1553,7 @@ interface InspectorProps {
   mediaType: string;
   series?: ExploreSeriesSummary;
   season?: ExploreSeason;
+  tba: ReturnType<typeof titleCounts>;
   picked: Array<{ code: string; label: string; remote_size: number | null }>;
   /** Seasons ticked in the list, when the season list is what is showing. */
   pickedSeasons: string[];
@@ -1702,6 +1564,7 @@ interface InspectorProps {
   showBackups: boolean;
   onRestore: (run: ExploreBackupRun) => void;
   restoringId: string | null;
+  /** Repair is in the Local view: open it on this series or season. */
   onRepair: (folder: string, season: string | null) => void;
   backups?: ExploreBackupRun[];
   backupsLoading?: boolean;
@@ -1712,9 +1575,6 @@ interface InspectorProps {
   onPlan: (request: PlanRequest, rehearse?: boolean) => void;
   /** Exactly one file picked: open what it holds. */
   onDetails?: () => void;
-  /** Tidy names / remove subtitles in the picked files, else the season. */
-  onEditTracks?: () => void;
-  editTracksFiles?: number;
 }
 
 function Inspector({
@@ -1722,6 +1582,7 @@ function Inspector({
   mediaType,
   series,
   season,
+  tba,
   picked,
   pickedSeasons,
   totalEpisodes,
@@ -1740,12 +1601,10 @@ function Inspector({
   onFocusTable,
   onPlan,
   onDetails,
-  onEditTracks,
-  editTracksFiles = 0,
 }: InspectorProps) {
   if (!series) {
     return (
-      <p className="p-5 text-[12.5px] text-muted-foreground">
+      <p className="p-5 text-[0.8125rem] text-muted-foreground">
         Nothing selected. Pick a series to see how it compares with the remote.
       </p>
     );
@@ -1802,16 +1661,14 @@ function Inspector({
 
   return (
     <>
-      <div className="flex-none border-b border-border px-4.5 py-4">
-        <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
-          {kind}
-        </p>
-        <h2 className="mt-1.5 font-display text-[17px] leading-tight font-semibold text-foreground">
+      <div className="ex-subject flex-none border-b border-border px-4.5 py-4">
+        <p className="text-[0.8125rem] font-medium text-foreground-2">{kind}</p>
+        <h2 className="mt-1.5 font-display text-[17px] leading-tight font-medium text-foreground">
           {title}
         </h2>
         <div className="mt-2.5">
           {picked.length || seasonsPicked ? (
-            <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10.5px] text-foreground-3">
+            <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[0.8125rem] text-foreground-3">
               {series.name}
               {picked.length && season ? ` · ${season.name}` : ""}
             </span>
@@ -1822,6 +1679,7 @@ function Inspector({
                 count={season ? season.misplaced.length : series.misplaced_count}
                 status={scope.status}
               />
+              <TitlesTag {...tba} />
               <UpgradeTag count={scope.counts.upgraded} />
             </span>
           )}
@@ -1829,7 +1687,7 @@ function Inspector({
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-4 px-4.5 py-3.5 pb-5">
+        <div className="ex-inspector">
           {picked.length ? (
             <Facts
               items={[
@@ -1861,12 +1719,10 @@ function Inspector({
                   items={[
                     [isMovies ? "Files" : "Episodes", `${scope.counts.remote_total}`],
                     ["Size", formatBytes(scope.remote_bytes)],
-                    ["Missing", `${scope.counts.missing}`],
-                    ["Upgraded", `${scope.counts.upgraded}`],
                   ]}
                 />
               )}
-              <CountChips counts={scope.counts} className="flex-wrap" />
+              <CountChips counts={scope.counts} className="ex-breakdown" />
             </>
           )}
 
@@ -1892,9 +1748,7 @@ function Inspector({
 
           {onDetails && (
             <section className="flex flex-col gap-2">
-              <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
-                File
-              </p>
+              <p className="text-[0.8125rem] font-medium text-foreground-2">File</p>
               <Action
                 Icon={IconInfoCircle}
                 title="What’s inside"
@@ -1904,32 +1758,8 @@ function Inspector({
             </section>
           )}
 
-          {onEditTracks && (
-            <section className="flex flex-col gap-2">
-              <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
-                Tracks
-              </p>
-              <Action
-                Icon={IconAdjustmentsHorizontal}
-                title={
-                  picked.length
-                    ? `Edit tracks of ${editTracksFiles} file${editTracksFiles === 1 ? "" : "s"}`
-                    : isMovies
-                      ? "Edit this movie’s tracks"
-                      : `Edit tracks of the season`
-                }
-                detail={`Tidy names, remove subtitles. Preview first${
-                  !picked.length && !isMovies ? ` · ${editTracksFiles} files` : ""
-                }.`}
-                onClick={onEditTracks}
-              />
-            </section>
-          )}
-
           <section className="flex flex-col gap-2">
-            <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
-              Transfer
-            </p>
+            <p className="text-[0.8125rem] font-medium text-foreground-2">Transfer</p>
 
             {picked.length > 0 && season ? (
               <>
@@ -2029,8 +1859,9 @@ function Inspector({
           <section className="flex flex-col gap-2">
             <button
               type="button"
+              aria-expanded={showHistory}
               onClick={onToggleHistory}
-              className="flex items-center gap-2 font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase hover:text-foreground"
+              className="flex items-center gap-2 text-[0.8125rem] font-medium text-foreground-2 hover:text-foreground"
             >
               <IconHistory className="size-3.5" />
               History
@@ -2041,19 +1872,21 @@ function Inspector({
             {showHistory && (
               <div className="flex flex-col gap-2">
                 {!history?.length ? (
-                  <p className="text-[12px] text-muted-foreground">Nothing has run here yet.</p>
+                  <p className="text-[0.8125rem] text-muted-foreground">
+                    Nothing has run here yet.
+                  </p>
                 ) : (
                   history.map((run) => (
                     <div key={run.transfer_id} className="rounded-md border border-border p-2.5">
-                      <p className="flex items-center gap-2 text-[12px] text-foreground">
+                      <p className="flex items-center gap-2 text-[0.8125rem] text-foreground">
                         <span className="font-medium capitalize">
                           {(run.explore_mode ?? run.operation_type).replace("explore_", "")}
                         </span>
-                        <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+                        <span className="ml-auto font-mono text-[0.8125rem] text-muted-foreground">
                           {run.status}
                         </span>
                       </p>
-                      <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                      <p className="mt-0.5 font-mono text-[0.8125rem] text-muted-foreground">
                         {dateTime(run.end_time ?? run.start_time) || "—"} · {run.files.length} file
                         {run.files.length === 1 ? "" : "s"}
                       </p>
@@ -2113,8 +1946,9 @@ function BackupSection({
     <section className="flex flex-col gap-2">
       <button
         type="button"
+        aria-expanded={open}
         onClick={onToggle}
-        className="flex items-center gap-2 font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase hover:text-foreground"
+        className="flex items-center gap-2 text-[0.8125rem] font-medium text-foreground-2 hover:text-foreground"
       >
         <IconArchive className="size-3.5" />
         Backups
@@ -2123,10 +1957,12 @@ function BackupSection({
             absence during loading reads as "no backups here", which is the one
             wrong answer this badge can give. */}
         {loading ? (
-          <span className="rounded-full bg-elevated px-1.5 text-[9.5px] text-foreground-3">…</span>
+          <span className="rounded-full bg-elevated px-1.5 text-[0.8125rem] text-foreground-3">
+            …
+          </span>
         ) : (
           total > 0 && (
-            <span className="rounded-full bg-brand/15 px-1.5 text-[9.5px] text-brand-foreground">
+            <span className="rounded-full bg-brand/15 px-1.5 text-[0.8125rem] text-brand-foreground">
               {total}
             </span>
           )
@@ -2137,25 +1973,25 @@ function BackupSection({
       {open && (
         <div className="flex flex-col gap-2">
           {loading ? (
-            <p className="text-[12px] text-muted-foreground">Checking what was kept here…</p>
+            <p className="text-[0.8125rem] text-muted-foreground">Checking what was kept here…</p>
           ) : !runs?.length ? (
-            <p className="text-[12px] text-muted-foreground">
+            <p className="text-[0.8125rem] text-muted-foreground">
               Nothing has been replaced or removed in {scope}, so there is nothing to put back.
             </p>
           ) : (
             <>
               {runs.map((run) => (
                 <div key={run.backup_id} className="rounded-md border border-border p-2.5">
-                  <p className="flex items-center gap-2 text-[12px]">
+                  <p className="flex items-center gap-2 text-[0.8125rem]">
                     <span className="font-medium text-foreground">
                       {run.shown_count} file{run.shown_count === 1 ? "" : "s"}
                     </span>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-[0.8125rem] text-muted-foreground">
                       {formatBytes(run.shown_size)}
                     </span>
                     <span
                       className={cn(
-                        "ml-auto rounded-full px-1.5 py-px font-mono text-[9.5px]",
+                        "ml-auto rounded-full px-1.5 py-px font-mono text-[0.8125rem]",
                         run.status === "restored"
                           ? "bg-emerald-500/15 text-emerald-300"
                           : run.status === "files_removed"
@@ -2166,7 +2002,7 @@ function BackupSection({
                       {run.status === "files_removed" ? "files gone" : run.status}
                     </span>
                   </p>
-                  <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                  <p className="mt-0.5 font-mono text-[0.8125rem] text-muted-foreground">
                     {dateTime(run.created_at) || "—"}
                     {run.shown_count < run.file_count && ` · ${run.file_count} in the whole run`}
                   </p>
@@ -2175,30 +2011,30 @@ function BackupSection({
                     {run.files.slice(0, 6).map((file) => (
                       <li
                         key={file.relative_path}
-                        className="flex items-center gap-2 text-[11.5px]"
+                        className="flex items-center gap-2 text-[0.8125rem]"
                       >
                         {file.code && (
-                          <span className="flex-none font-mono text-[10px] font-semibold text-brand-hover">
+                          <span className="flex-none font-mono text-[0.8125rem] font-medium text-brand-hover">
                             {file.code}
                           </span>
                         )}
                         <span className="min-w-0 flex-1 truncate text-foreground-2">
                           {baseName(file.relative_path)}
                         </span>
-                        <span className="flex-none font-mono text-[10px] text-muted-foreground">
+                        <span className="flex-none font-mono text-[0.8125rem] text-muted-foreground">
                           {formatBytes(file.file_size)}
                         </span>
                       </li>
                     ))}
                     {run.files.length > 6 && (
-                      <li className="text-[11px] text-muted-foreground">
+                      <li className="text-[0.8125rem] text-muted-foreground">
                         and {run.files.length - 6} more
                       </li>
                     )}
                   </ul>
 
                   {run.status === "files_removed" ? (
-                    <p className="mt-2 text-[11px] text-muted-foreground">
+                    <p className="mt-2 text-[0.8125rem] text-muted-foreground">
                       The saved copies were deleted — only the record is left.
                     </p>
                   ) : (
@@ -2207,7 +2043,7 @@ function BackupSection({
                       size="sm"
                       disabled={Boolean(restoringId)}
                       onClick={() => onRestore(run)}
-                      className="mt-2 h-6 w-full px-2 text-[11px]"
+                      className="mt-2 h-6 w-full px-2 text-[0.8125rem]"
                     >
                       <IconRestore className="mr-1.5 size-3.5" />
                       {restoringId === run.backup_id ? "Restoring…" : "Restore this version"}
@@ -2215,7 +2051,7 @@ function BackupSection({
                   )}
                 </div>
               ))}
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-[0.8125rem] text-muted-foreground">
                 Restoring shows you the exact library file it replaces first, and saves that file
                 before overwriting it. Pinning, retention and deleting live on the{" "}
                 <Link to="/backups" className="underline underline-offset-2 hover:text-foreground">
@@ -2236,265 +2072,14 @@ function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-function Facts({ items }: { items: Array<[string, string, string?]> }) {
-  return (
-    <div className="grid grid-cols-2 gap-x-2.5 gap-y-3">
-      {items.map(([key, value, sub]) => (
-        <div key={key}>
-          <p className="font-mono text-[9.5px] tracking-[0.1em] text-foreground-3 uppercase">
-            {key}
-          </p>
-          <p className="mt-0.5 font-display text-[15px] font-semibold text-foreground">
-            {value}
-            {sub && (
-              <span className="ml-1 text-[11px] font-normal text-muted-foreground">{sub}</span>
-            )}
-          </p>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/**
- * Above the season or episode list, not only in the actions panel: that
- * panel is off screen below `xl`, and a stranded file is the first thing to
- * know about a title, before reading its rows.
- */
-function NestedBanner({
-  count,
-  scope,
-  onRepair,
-}: {
-  count: number;
-  scope: string;
-  onRepair: () => void;
-}) {
-  if (count <= 0) return null;
-  const one = count === 1;
-  return (
-    <div
-      role="status"
-      aria-label="Files in a nested folder"
-      className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-amber-500/30 bg-amber-500/8 px-4 py-2 text-[12.5px] text-amber-50/90"
-    >
-      <IconFolderExclamation className="size-4 flex-none text-amber-300" />
-      <span className="min-w-0 flex-1">
-        {count} file{one ? "" : "s"} in this {scope} {one ? "is" : "are"} inside a nested folder,
-        where your media server cannot see {one ? "it" : "them"}.
-      </span>
-      <Button
-        variant="outline"
-        size="sm"
-        className="flex-none border-amber-500/40 text-amber-100 hover:bg-amber-500/12"
-        onClick={onRepair}
-      >
-        <IconTool className="mr-1.5 size-3.5" />
-        Repair
-      </Button>
-    </div>
-  );
-}
-
-/**
- * Above the file list when episodes here are still named TBA: how many can get
- * their real titles now, how many are still waiting, and the button for each.
- * Built from the file records and the last title check, so it reads no folder
- * and asks Sonarr nothing to appear.
- *
- * The records only know what DragonCP did. When they still list an episode as
- * TBA and a check has found none on disk, the banner says so and points at
- * Check files, which is what records a file renamed outside DragonCP.
- */
-function TitlesBanner({
-  tba,
-  status,
-  season,
-  scope,
-  refreshing,
-  checking,
-  onRename,
-  onRefresh,
-  onCheck,
-  onFindOnTmdb,
-}: {
-  tba: { count: number; ready: number };
-  status?: TitleStatus;
-  /** The season folder here, when one season is open. */
-  season?: string;
-  scope: string;
-  refreshing: boolean;
-  checking: boolean;
-  onRename: () => void;
-  onRefresh: () => void;
-  onCheck: () => void;
-  onFindOnTmdb: () => void;
-}) {
-  if (tba.count <= 0 && tba.ready <= 0) return null;
-  const part = season ? status?.seasons[season] : undefined;
-  const waiting = season
-    ? (part?.waiting ?? 0) + (part?.skipped ?? 0)
-    : status
-      ? status.waiting + status.skipped
-      : 0;
-  const checked = Boolean(status && status.state !== "clear");
-  const foundNone = Boolean(status?.state === "clear" && status.checked_at && tba.count > 0);
-  const notInSonarr = status?.state === "not_in_sonarr";
-  const plural = (n: number) => (n === 1 ? "episode" : "episodes");
-
-  let text: string;
-  if (foundNone) {
-    text = `The file records list ${tba.count} ${plural(tba.count)} in this ${scope} as still named TBA, but the last check found none on disk. Check again.`;
-  } else if (!checked) {
-    text = `${tba.count} ${plural(tba.count)} in this ${scope} ${tba.count === 1 ? "is" : "are"} still named TBA. Check whether ${tba.count === 1 ? "its title exists" : "their titles exist"} yet.`;
-  } else if (tba.ready > 0) {
-    text = `${tba.ready} ${plural(tba.ready)} can get ${tba.ready === 1 ? "its" : "their"} real title${tba.ready === 1 ? "" : "s"}`;
-    if (waiting > 0) text += ` · ${waiting} still waiting`;
-  } else if (notInSonarr) {
-    text = `${tba.count} ${plural(tba.count)} still named TBA. This series is not in Sonarr.`;
-  } else {
-    text = `${waiting || tba.count} ${plural(waiting || tba.count)} still waiting for a title`;
-  }
-
-  return (
-    <div
-      role="status"
-      aria-label="Episodes still named TBA"
-      className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-violet-500/30 bg-violet-500/8 px-4 py-2 text-[12.5px] text-violet-50/90"
-    >
-      <IconTag className="size-4 flex-none text-violet-300" />
-      <span className="min-w-0 flex-1">
-        {text}
-        {foundNone && (
-          <>
-            {" "}
-            If it still finds none, a file was renamed outside DragonCP:{" "}
-            <Link to="/media-index" className="underline underline-offset-2 hover:text-violet-50">
-              Check files on Media index
-            </Link>{" "}
-            records it.
-          </>
-        )}
-        {checked && status?.checked_at && (
-          <span className="ml-2 font-mono text-[10.5px] text-violet-200/60">
-            checked {dateTime(status.checked_at) || "—"}
-          </span>
-        )}
-      </span>
-      {!checked ? (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={checking}
-          className="flex-none border-violet-500/40 text-violet-100 hover:bg-violet-500/12"
-          onClick={onCheck}
-        >
-          <IconSearch className="mr-1.5 size-3.5" />
-          {checking ? "Checking…" : "Check titles"}
-        </Button>
-      ) : (
-        <>
-          {notInSonarr && tba.ready === 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="flex-none border-violet-500/40 text-violet-100 hover:bg-violet-500/12"
-              onClick={onFindOnTmdb}
-            >
-              <IconSearch className="mr-1.5 size-3.5" />
-              Find titles on TMDB
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={refreshing}
-            className="flex-none text-violet-100 hover:bg-violet-500/12"
-            title={
-              notInSonarr
-                ? "Ask TMDB again"
-                : "Ask Sonarr to fetch fresh titles for this series, then check again"
-            }
-            onClick={onRefresh}
-          >
-            <IconRefresh className={cn("mr-1.5 size-3.5", refreshing && "animate-spin")} />
-            Refresh titles
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="flex-none border-violet-500/40 text-violet-100 hover:bg-violet-500/12"
-            onClick={onRename}
-          >
-            {tba.ready > 0 ? `Rename ${tba.ready}` : "Review"}
-          </Button>
-        </>
-      )}
-    </div>
-  );
-}
-
-/** With Needs titles on: everything ready in the library, and Rename all ready. */
-function TitlesLibraryStrip({
-  files,
-  series,
-  progress,
-  checking,
-  onRenameAll,
-  onCheck,
-}: {
-  files: number;
-  series: number;
-  progress: { done: number; total: number } | null;
-  checking: boolean;
-  onRenameAll: () => void;
-  onCheck: () => void;
-}) {
-  return (
-    <div
-      role="status"
-      aria-label="Titles ready to rename"
-      className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-violet-500/30 bg-violet-500/8 px-4 py-2 text-[12.5px] text-violet-50/90"
-    >
-      <IconTag className="size-4 flex-none text-violet-300" />
-      <span className="min-w-0 flex-1">
-        {progress
-          ? `Renaming… ${progress.done} of ${progress.total} series done`
-          : files > 0
-            ? `${files} ${files === 1 ? "file" : "files"} in ${series} series can get ${files === 1 ? "its" : "their"} real title${files === 1 ? "" : "s"}`
-            : "Nothing is ready to rename yet. Check titles asks Sonarr and TMDB again."}
-      </span>
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={checking}
-        className="flex-none text-violet-100 hover:bg-violet-500/12"
-        onClick={onCheck}
-      >
-        <IconSearch className="mr-1.5 size-3.5" />
-        {checking ? "Checking…" : "Check titles"}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={files === 0 || Boolean(progress)}
-        className="flex-none border-violet-500/40 text-violet-100 hover:bg-violet-500/12"
-        onClick={onRenameAll}
-      >
-        Rename all ready
-      </Button>
-    </div>
-  );
-}
-
 function MisplacedWarning({ count, onRepair }: { count: number; onRepair: () => void }) {
   return (
     <div className="rounded-md border border-amber-500/40 bg-amber-500/8 p-2.5">
-      <p className="flex items-center gap-2 text-[12px] font-medium text-amber-100">
+      <p className="flex items-center gap-2 text-[0.8125rem] font-medium text-amber-100">
         <IconAlertTriangle className="size-3.5 flex-none" />
         {count} file{count === 1 ? " is" : "s are"} inside a nested folder
       </p>
-      <p className="mt-1 text-[11px] text-amber-50/75">
+      <p className="mt-1 text-[0.8125rem] text-amber-50/75">
         Nested one level too deep, inside a folder named after the file, so your media server cannot
         see {count === 1 ? "it" : "them"}.
       </p>
@@ -2502,10 +2087,10 @@ function MisplacedWarning({ count, onRepair }: { count: number; onRepair: () => 
         variant="outline"
         size="sm"
         onClick={onRepair}
-        className="mt-2 h-6 w-full border-amber-500/40 px-2 text-[11px] text-amber-100 hover:bg-amber-500/12"
+        className="mt-2 h-6 w-full border-amber-500/40 px-2 text-[0.8125rem] text-amber-100 hover:bg-amber-500/12"
       >
         <IconTool className="mr-1.5 size-3.5" />
-        Repair {count === 1 ? "it" : "them"}
+        Repair in Local
       </Button>
     </div>
   );
@@ -2522,8 +2107,8 @@ function MisplacedWarning({ count, onRepair }: { count: number; onRepair: () => 
 function NotOnRemoteNote({ counts }: { counts: ExploreCounts }) {
   return (
     <div className="rounded-md border border-border bg-muted/30 p-2.5">
-      <p className="text-[12px] font-medium text-foreground">Nothing to compare</p>
-      <p className="mt-1 text-[11px] text-muted-foreground">
+      <p className="text-[0.8125rem] font-medium text-foreground">Nothing to compare</p>
+      <p className="mt-1 text-[0.8125rem] text-muted-foreground">
         {counts.local_only > 0 ? (
           <>
             The remote holds no episodes here, so there is nothing to measure your copy against. The{" "}
@@ -2551,11 +2136,11 @@ function NamingWarning({ folders, expected }: { folders?: string[]; expected: st
   if (!folders?.length) return null;
   return (
     <div className="rounded-md border border-amber-500/30 bg-amber-500/6 p-2.5">
-      <p className="flex items-center gap-2 text-[12px] font-medium text-amber-100">
+      <p className="flex items-center gap-2 text-[0.8125rem] font-medium text-amber-100">
         <IconAlertTriangle className="size-3.5 flex-none" />
         {folders.length === 1 ? "Season folder is" : "Season folders are"} named differently
       </p>
-      <p className="mt-1 text-[11px] text-amber-50/75">
+      <p className="mt-1 text-[0.8125rem] text-amber-50/75">
         <span className="font-mono">{folders.join(", ")}</span>
         {expected ? (
           <>
@@ -2566,48 +2151,6 @@ function NamingWarning({ folders, expected }: { folders?: string[]; expected: st
         Syncing works either way; new files go into the folder you already have.
       </p>
     </div>
-  );
-}
-
-function Action({
-  Icon,
-  title,
-  detail,
-  onClick,
-  primary,
-}: {
-  Icon: typeof IconDownload;
-  title: string;
-  detail: string;
-  onClick: () => void;
-  primary?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left",
-        primary
-          ? "bg-brand-gradient-x text-white shadow-[0_10px_24px_-14px_var(--brand)]"
-          : "border border-border hover:bg-accent"
-      )}
-    >
-      <Icon className={cn("size-4 flex-none", primary ? "text-white" : "text-muted-foreground")} />
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13px] font-semibold">{title}</span>
-        {detail && (
-          <span
-            className={cn(
-              "mt-px block text-[11px] leading-[15px]",
-              primary ? "text-white/70" : "text-muted-foreground"
-            )}
-          >
-            {detail}
-          </span>
-        )}
-      </span>
-    </button>
   );
 }
 
@@ -2644,7 +2187,7 @@ function RemoteStatus({
   const now = useNow(30_000);
   if (checking) {
     return (
-      <span className="inline-flex flex-none items-center gap-1.5 px-1 text-[11.5px] text-muted-foreground">
+      <span className="inline-flex flex-none items-center gap-1.5 px-1 text-[0.8125rem] text-muted-foreground">
         <IconLoader2 className="size-3.5 animate-spin" />
         Checking remote…
       </span>
@@ -2652,7 +2195,7 @@ function RemoteStatus({
   }
   if (offline) {
     return (
-      <span className="inline-flex flex-none items-center gap-1.5 px-1 text-[11.5px] font-medium text-amber-300">
+      <span className="inline-flex flex-none items-center gap-1.5 px-1 text-[0.8125rem] font-medium text-amber-300">
         <span className="size-1.5 rounded-full bg-amber-400" />
         Offline
       </span>
@@ -2661,7 +2204,7 @@ function RemoteStatus({
   if (!checkedAt) return null;
   return (
     <span
-      className="flex-none px-1 text-[11.5px] text-muted-foreground"
+      className="flex-none px-1 text-[0.8125rem] text-muted-foreground"
       title={`Last read the remote ${dateTime(checkedAt) || "—"}`}
     >
       Checked {ago(checkedAt, { now })}
@@ -2696,12 +2239,12 @@ function OfflineBanner({
     <div
       role="status"
       aria-label="Remote server connection"
-      className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-amber-500/30 bg-amber-500/8 px-4 py-2 text-[12.5px] text-amber-50/90"
+      className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-amber-500/30 bg-amber-500/8 px-4 py-2 text-[0.8125rem] text-amber-50/90"
     >
       <IconPlugConnected className="size-4 flex-none text-amber-300" />
       <span className="min-w-0 flex-1">
-        {message}
-        {checkedAt && <> Showing the result from {dateTime(checkedAt) || "—"}.</>}
+        <strong className="block font-medium">{message}</strong>
+        {checkedAt && <>Saved comparison · {dateTime(checkedAt) || "—"}</>}
       </span>
       {showConnect && (
         <Button

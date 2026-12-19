@@ -14,7 +14,7 @@ file's picture, audio and subtitles on both servers side by side, with what
 would change if the remote copy replaced yours (see
 [Explore](../explore/README.md#whats-inside-one-file)).
 
-**Edit tracks** (Explore) is the one part that writes: it tidies track names
+**Edit tracks** (Explore's Local view) is the one part that writes: it tidies track names
 and removes subtitle tracks in the media server's files, for one file, the
 picked episodes or a whole season, with a preview first and Undo after (see
 [Edit tracks](#edit-tracks) below).
@@ -24,7 +24,7 @@ come later: see the plan in `planning/media-tools-next.md` (local only) and
 Nexus project `DCP`. The remote server is only ever read. DragonCP
 never edits a file there (operator, 2026-11-14).
 
-Last updated: 2026-11-15
+Last updated: 2026-12-17
 Primary files: `services/media_tools/`, `routes/media_tools.py`, `ssh.py`
 (`run_command`), `frontend/src/components/settings/media-tools-tab.tsx`,
 `frontend/src/hooks/useMediaTools.ts`,
@@ -157,7 +157,9 @@ Releases fill track names with credits: the release group (`[GROUP]
 English`, `Signs & Songs@GROUP`), the encoder (`Encoded by …`), a site
 (`… @ example.tv`). Jellyfin shows the name as the track's title, so the junk
 lands in every player menu. Releases also carry subtitles in languages nobody
-here reads. **Edit tracks** fixes both, from Explore:
+here reads. **Edit tracks** fixes both, from Explore's Local view (since 2.4.3;
+it was in the Remote view before, see
+[File manager](../storage/file-manager.md#everything-that-changes-a-file-is-here)):
 
 - the actions panel: **Edit tracks of the season**, or **of N files** when
   episodes are picked (a movie: **Edit this movie's tracks**);
@@ -171,12 +173,21 @@ here reads. **Edit tracks** fixes both, from Explore:
 | Video names | Keep, Clean, Clear | Clear: video names are almost always encoder credits |
 | Audio names | Keep, Clean, Rewrite, Clear | Clean |
 | Subtitle names | Keep, Clean, Rewrite, Clear | Clean |
-| File title (the Matroska segment title) | Keep, Clear | Clear: usually the release name |
+| Embedded title (the title stored inside the file, the Matroska segment title; never the file's name) | Keep, Clean, Clear | Clean: cleared when it is a release name, kept when it is a plain name |
 | Words to remove | Ticked words, removed with the brackets around them | Release groups and bracketed credits, and words removed before |
 | Remove subtitles | Groups by language and kind: `French`, `English · SDH`, `English · Forced`, `English · Signs & Songs` | None |
 | Find and replace | Up to 5 rules, plain text or a pattern, run on the new names | None |
 
-- **Clean** drops the ticked words, sites (`example.tv`), a credit after an at
+- **Embedded title → Clean** (the default since 2.4.3; it was Clear) clears
+  the title only when it reads as a release name or a credit: quality, source
+  or codec words (`1080p`, `WEB-DL`, `x265`), a dotted or underscored name with
+  no spaces (`A.B.C`), square brackets, a file extension, a site, `Encoded by
+  X`, or a ticked word. A plain name (`Example Film`, `E.T.`, `Episode Name`)
+  stays, and when in doubt it stays. Some players show this title in place of
+  the file's name, and Jellyfin can be set to prefer it, so a correct one is
+  worth keeping. **Clear** removes it from every file. The file's own name is
+  never touched by Edit tracks.
+- **Clean** (track names) drops the ticked words, sites (`example.tv`), a credit after an at
   sign (`Signs & Songs@GROUP`), the uploader before `@ site`, and encoder
   credits (`Encoded by`, `Presented By`, `Remux by`, a name that is only
   `By X`). It keeps what describes the track: `SDH`, `Forced`, `Signs &

@@ -39,7 +39,6 @@ from services.backups.identity import (
 )
 from services.backups.indexer import BackupIndexer
 from services.backups.layout import BackupLayout, BackupPathNotConfigured
-from services.backups.migrate import LegacyMigration
 from services.backups.restore import RestorePlanner, RestoreRunner
 from services.backups.retention import RetentionPolicy
 from services.backups.service import BackupsService
@@ -511,8 +510,6 @@ class SorterTests(BackupsTestCase):
     def test_staging_lives_outside_the_libraries(self):
         staging = self.layout.staging_dir('transfer_14')
         self.assertIn('.staging', staging)
-        self.assertEqual(self.layout.legacy_folders(), [],
-                         'staging must not look like a legacy folder to migrate')
 
 
 # ===========================================================================
@@ -763,186 +760,51 @@ class IndexerTests(BackupsTestCase):
 
 
 # ===========================================================================
-# Phase 5 — migrating the old per-transfer folders
-# ===========================================================================
-
-class MigrationTests(BackupsTestCase):
-    def setUp(self):
-        super().setUp()
-
-        class Nothing:
-            def get(self, _identifier):
-                return None
-
-        self.migration = LegacyMigration(
-            self.config, self.layout, Nothing(), Nothing(), self.indexer,
-        )
-
-    def legacy(self, folder, relative, size=1024, aged=True):
-        """
-        A legacy folder. Aged by default, because the migration deliberately
-        skips anything touched in the last few minutes — a real legacy folder is
-        months old, and one that is not is probably being written to right now.
-        """
-        path = touch(os.path.join(self.backup_root, folder, relative), size)
-        if aged:
-            old = time.time() - 7 * 24 * 3600
-            for root, dirs, files in os.walk(os.path.join(self.backup_root, folder)):
-                for name in files:
-                    os.utime(os.path.join(root, name), (old, old))
-                for name in dirs:
-                    os.utime(os.path.join(root, name), (old, old))
-            os.utime(os.path.join(self.backup_root, folder), (old, old))
-        return path
-
-    def test_preview_moves_nothing(self):
-        self.legacy('Example_Show_transfer_1', f"Season 01/{SHOW} - S01E01 - A.mkv")
-        before = self.tree()
-
-        report = self.migration.plan()
-        self.assertFalse(report.applied)
-        self.assertEqual(self.tree(), before, 'a preview must not touch the disk')
-
-    def test_empty_folders_are_reported_and_then_removed(self):
-        old = time.time() - 7 * 24 * 3600
-        for name in ('Empty_One_transfer_1', 'Empty_Two_transfer_2'):
-            path = os.path.join(self.backup_root, name)
-            os.makedirs(path)
-            os.utime(path, (old, old))
-
-        preview = self.migration.plan()
-        self.assertEqual(len(preview.empty_folders), 2)
-        self.assertEqual(preview.removed_folders, 0)
-
-        applied = self.migration.apply()
-        self.assertEqual(applied.removed_folders, 2)
-        self.assertFalse(os.path.exists(os.path.join(self.backup_root, 'Empty_One_transfer_1')))
-
-    def test_identified_files_land_in_the_tree(self):
-        # No transfer record survives — the live disk's common case. The
-        # library still holds the title folder, and that is what names the
-        # library the backup belonged to.
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        self.legacy(
-            'Example_Show_2024_transfer_1',
-            f"Season 01/{SHOW} - S01E01 - A.mkv",
-        )
-        self.migration.apply()
-
-        placed = self.tree()
-        self.assertEqual(len(placed), 1)
-        self.assertIn(f"shows/{SHOW}/Season 01/S01E01/", placed[0])
-
-    def test_a_title_that_is_in_no_library_stays_unsorted(self):
-        self.legacy('Vanished_Show_transfer_9', 'Season 01/Vanished - S01E01 - A.mkv')
-        self.migration.apply()
-        self.assertTrue(self.tree()[0].startswith('_unsorted/'),
-                        'no library to check the guess against, so do not guess')
-
-    def test_a_title_present_in_two_libraries_is_not_guessed(self):
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        os.makedirs(os.path.join(self.anime_root, SHOW), exist_ok=True)
-        self.legacy('Example_Show_2024_transfer_8', f"Season 01/{SHOW} - S01E01 - A.mkv")
-        self.migration.apply()
-        self.assertTrue(self.tree()[0].startswith('_unsorted/'))
-
-    def test_unidentifiable_files_are_never_discarded(self):
-        self.legacy('X_transfer_2', 'mystery.dat')
-        report = self.migration.apply()
-
-        self.assertEqual(report.moved_count, 1)
-        self.assertTrue(self.tree()[0].startswith('_unsorted/'))
-        self.assertEqual(len(report.unidentified), 1)
-
-    def test_migration_leaves_the_index_matching_the_tree(self):
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        self.legacy('Example_Show_2024_transfer_3', f"Season 01/{SHOW} - S01E01 - A.mkv")
-        self.legacy('Example_Show_2024_transfer_4', f"Season 01/{SHOW} - S01E02 - B.mkv")
-        self.migration.apply()
-
-        self.assertEqual(self.captures.totals()['capture_count'], 2)
-        self.assertEqual(len(self.captures.slots()), 2)
-
-    def test_a_whole_season_in_one_legacy_folder_keeps_every_episode(self):
-        """
-        The shape that loses data if one id is reused for a whole folder.
-
-        A legacy folder often held a whole season. Each episode becomes its own
-        capture, so each needs its own id — sharing one meant every episode's
-        index row overwrote the last and only the final one stayed reachable,
-        with the rest sitting on disk unlistable.
-        """
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        for episode in (1, 2, 3):
-            self.legacy(
-                'Example_Show_2024_transfer_season',
-                f"Season 01/{SHOW} - S01E{episode:02d} - A.mkv",
-            )
-        report = self.migration.apply()
-
-        self.assertEqual(report.moved_count, 3)
-        self.assertEqual(self.captures.totals()['capture_count'], 3)
-        self.assertEqual(len(self.captures.slots()), 3)
-        self.assertEqual(len(self.tree()), 3, 'nothing was overwritten on disk either')
-
-    def test_the_preview_shows_a_separate_destination_per_episode(self):
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        for episode in (1, 2):
-            self.legacy(
-                'Example_Show_2024_transfer_preview',
-                f"Season 01/{SHOW} - S01E{episode:02d} - A.mkv",
-            )
-        report = self.migration.plan()
-
-        targets = [move.target_relative for move in report.moves]
-        self.assertEqual(len(targets), 2)
-        self.assertEqual(len(set(targets)), 2, f"the preview showed one path twice: {targets}")
-
-    def test_the_old_folder_is_removed_once_it_is_empty(self):
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        self.legacy('Example_Show_2024_transfer_5', f"Season 01/{SHOW} - S01E01 - A.mkv")
-        self.migration.apply()
-        self.assertFalse(
-            os.path.exists(os.path.join(self.backup_root, 'Example_Show_2024_transfer_5'))
-        )
-
-    def test_migration_ignores_the_tree_it_creates(self):
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        self.legacy('Example_Show_2024_transfer_6', f"Season 01/{SHOW} - S01E01 - A.mkv")
-        self.migration.apply()
-
-        second = self.migration.plan()
-        self.assertEqual(second.folders_seen, 0,
-                         'libraries and internal folders are not legacy folders')
-
-    def test_a_folder_something_is_still_writing_to_is_left_alone(self):
-        """
-        The backup disk can be shared by two instances with separate databases,
-        so the "no transfers running" guard cannot see the other one. A folder
-        touched in the last few minutes is skipped regardless.
-        """
-        self.legacy('Example_Show_2024_transfer_now', f"Season 01/{SHOW} - S01E01 - A.mkv",
-                    aged=False)
-
-        report = self.migration.apply()
-        self.assertEqual(report.moved_count, 0)
-        self.assertEqual(len(report.active_folders), 1)
-        self.assertTrue(any('left alone' in w for w in report.warnings))
-        self.assertTrue(
-            os.path.exists(os.path.join(self.backup_root, 'Example_Show_2024_transfer_now'))
-        )
-
-    def test_migration_skips_in_flight_fragments(self):
-        os.makedirs(os.path.join(self.tv_root, SHOW), exist_ok=True)
-        self.legacy('Example_Show_2024_transfer_7', '.rsync-partial/half.mkv')
-        self.legacy('Example_Show_2024_transfer_7', f"Season 01/{SHOW} - S01E01 - A.mkv")
-        report = self.migration.apply()
-        self.assertEqual(report.moved_count, 1)
-
-
-# ===========================================================================
 # Phase 6 — restore
 # ===========================================================================
+
+class KeptOnDeleteTests(BackupsTestCase):
+    """What an admin deletes in Explore's Local view is filed like any backup."""
+
+    def setUp(self):
+        super().setUp()
+        self.service = BackupsService(self.config, self.db, self.captures, _TransferSpy())
+
+    def remove(self, job_id, *relative_paths):
+        ref = self.service.removal_ref(job_id)
+        for relative_path in relative_paths:
+            self.stage(ref, relative_path)
+        return self.service.keep_removed(ref, 'tvshows', self.tv_root, 'deleted in a test')
+
+    def test_each_file_is_filed_under_the_path_it_had(self):
+        episode = f"{SHOW}/Season 01/{SHOW} - S01E01 - An Episode.mkv"
+        filed = self.remove('job1', episode, f"{SHOW}/poster.jpg")
+        self.assertEqual(filed['kinds'], {'slot': 1, 'extras': 1, 'unsorted': 0})
+        self.assertEqual(filed['skipped'], [])
+        self.assertEqual(filed['errors'], [])
+        kept_as = filed['kept'][os.path.join(self.tv_root, *episode.split('/'))]
+        row = self.captures.get(kept_as)
+        self.assertEqual((row['kind'], row['reason'], row['title']),
+                         ('slot', 'file_manager_delete', SHOW))
+        self.assertFalse(os.path.exists(self.layout.staging_dir('job1-fmremove')))
+
+    def test_the_reason_survives_a_rebuilt_index(self):
+        self.remove('job1', f"{SHOW}/Season 01/{SHOW} - S01E01 - An Episode.mkv")
+        self.indexer.rebuild()
+        self.assertEqual([c['reason'] for c in self.captures.recent()], ['file_manager_delete'])
+
+    def test_two_steps_of_one_run_do_not_take_each_others_place(self):
+        first = self.remove('job1', f"{SHOW}/Season 01/{SHOW} - S01E01 - An Episode.mkv")
+        second = self.remove('job1', f"{SHOW}/Season 01/{SHOW} - S01E01 - An Episode.mkv")
+        self.assertNotEqual(first['captures'], second['captures'])
+        self.assertEqual(len(self.captures.recent()), 2)
+        self.assertEqual(len(self.tree()), 2)
+
+    def test_keeping_never_clears_an_older_version(self):
+        for number in range(4):
+            self.remove(f'job{number}', f"{SHOW}/Season 01/{SHOW} - S01E01 - An Episode.mkv")
+        self.assertEqual(len(self.captures.recent()), 4)
+
 
 class RestoreTests(BackupsTestCase):
     def setUp(self):
@@ -1571,8 +1433,7 @@ class ActiveTransferDetectionTests(BackupsTestCase):
     What counts as "a transfer is still running".
 
     `Transfer.get_active()` used to return the entire table behind a docstring
-    promising active ones, so the migration guard read ten COMPLETED transfers
-    as ten running ones and refused to start.
+    promising active ones, so ten COMPLETED transfers read as ten running ones.
     """
 
     def setUp(self):
@@ -1601,42 +1462,6 @@ class ActiveTransferDetectionTests(BackupsTestCase):
         for index, status in enumerate(('running', 'pending', 'queued', 'paused')):
             self.add(f"a{index}", status)
         self.assertEqual(len(self.transfers.get_active()), 4)
-
-    def test_migration_is_not_blocked_by_a_history_of_completed_transfers(self):
-        """The exact reported symptom: 10 completed transfers, 0 running."""
-        for index in range(10):
-            self.add(f"done{index}", 'completed')
-        self.assertIsNone(self.service._migration_blocker())
-        self.assertIsNone(self.service.migration_plan()['blocked'])
-
-    def test_migration_is_blocked_by_a_real_one_and_names_it(self):
-        self.add('busy', 'running')
-        blocker = self.service._migration_blocker()
-        self.assertIsNotNone(blocker)
-        self.assertIn('1 transfer is still active', blocker)
-        self.assertIn(SHOW, blocker)
-
-    def test_a_queued_transfer_also_blocks(self):
-        """It is not writing yet, but it can start at any moment."""
-        self.add('waiting', 'queued')
-        self.assertIsNotNone(self.service._migration_blocker())
-
-    def test_not_being_able_to_check_also_blocks(self):
-        """
-        This guard stands in front of an operation that moves files across the
-        whole backup disk. "The database did not answer" has to mean wait, not
-        go ahead — it used to mean go ahead.
-        """
-        class Unavailable:
-            def get_active(self):
-                raise RuntimeError('database is locked')
-
-        self.service.transfer_model = Unavailable()
-        blocker = self.service._migration_blocker()
-
-        self.assertIsNotNone(blocker)
-        self.assertIn('Could not check', blocker)
-        self.assertFalse(self.service.migration_apply()['applied'])
 
 
 class BulkDeleteTests(BackupsTestCase):

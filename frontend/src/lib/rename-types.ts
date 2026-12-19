@@ -156,7 +156,7 @@ export interface TmdbSearch {
   linked: TmdbLink | null;
 }
 
-/** `rename_progress` while Rename all works through a library. */
+/** `rename_progress` while Apply all ready works through a library. */
 export interface RenameProgress {
   media_type: string;
   done: number;
@@ -164,7 +164,7 @@ export interface RenameProgress {
   last: { folder: string; ok: boolean; renamed?: number; failed?: number; message?: string };
 }
 
-/** `rename_library_finished`: Rename all is done. */
+/** `rename_library_finished`: Apply all ready is done. */
 export interface RenameLibraryFinished {
   media_type: string;
   run_id?: string;
@@ -264,4 +264,10 @@ export function titleCounts(
     return { count: walk, ready: walk > 0 ? ready : 0 };
   }
   return { count: fromCheck, ready };
+}
+
+/** The button that applies real titles to TBA episodes: "Apply 3 titles". */
+export function applyLabel(count: number): string {
+  if (!count) return "Apply titles";
+  return `Apply ${count} ${count === 1 ? "title" : "titles"}`;
 }

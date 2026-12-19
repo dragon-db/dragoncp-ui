@@ -153,7 +153,7 @@ routes/
     │   └── $connector.tsx  → components/pages/integrations.tsx
     └── media/
         ├── index.tsx       # redirects to /media/movies
-        └── $type.tsx       → components/pages/explore.tsx (movies, tvshows, anime)
+        └── $type.tsx       → components/pages/explore.tsx (movies, tvshows, anime); with `?view=local` → components/explore/local-view.tsx (`?path=`)
 ```
 
 `media-index/index.tsx` is a folder index, not `media-index.tsx`: the route
@@ -182,7 +182,7 @@ around the Axios client in `lib/api.ts`.
 |---|---|
 | `useActivity.ts` | `useActivity`, `useActivityFilters`, `useActivityForTarget` |
 | `useAuth.ts` | `useLogin`, `useLogout`, `useChangePassword`, `useVerifyAuth`, `useAuthStatus` |
-| `useBackups.ts` | `useBackupsOverview`, `useBackupTitles`, `useBackupSeasons`, `useBackupSlots`, `useBackupSlot`, `useUnsortedBackups`, `usePlanRestore`, `useRestoreCapture`, `usePinCapture`, `useDeletePreview`, `useDeleteBackups`, `useSaveRetention`, `useRetentionPreview`, `useRetentionApply`, `useRebuildIndex`, `useMigrationPlan`, `useMigrationApply`, `useBackupHistory`, `useUnseenRetention` (plus the `markRetentionSeen` helper) |
+| `useBackups.ts` | `useBackupsOverview`, `useBackupTitles`, `useBackupSeasons`, `useBackupSlots`, `useBackupSlot`, `useUnsortedBackups`, `usePlanRestore`, `useRestoreCapture`, `usePinCapture`, `useDeletePreview`, `useDeleteBackups`, `useSaveRetention`, `useRetentionPreview`, `useRetentionApply`, `useRebuildIndex`, `useBackupHistory`, `useUnseenRetention` (plus the `markRetentionSeen` helper) |
 | `useConfig.ts` | `useSettings`, `useUpdateSettings`, SSH/runtime/disk diagnostic hooks, `useWebSocketStatus`, `useBackendLogs`, `useDownloadBackendLogs` |
 | `useConnectors.ts` | `useConnectors`, `useConnector`, `useSaveConnector`, `useCheckConnector`, `useNotificationCatalogue`, `useSaveRoutes`, `useAddTarget`, `useUpdateTarget`, `useDeleteTarget`, `useTestTarget`, `useDeliveries` |
 | `useExplore.ts` | `useExploreTree`, `useExploreRefresh`, `useExploreSeason`, `useExploreHistory`, `useExploreRepairPlan`, `useExploreRepair`, `useExploreBackups`, `useExplorePlan`, `useExploreDryRun`, `useExploreExecute`, `useExploreLibraries` |
@@ -350,29 +350,36 @@ nothing in the app calls them.
 
 Unlike every other page it is **full-bleed**: `AppLayout` detects a `/media/`
 route and drops the page padding and the max-width cap, because the layout is a
-three-pane console that should reach the window edges.
+library browser that uses the full window. It starts with one list. Opening a title makes room for its contents and actions.
 
 | Pane | Component | Holds |
 |---|---|---|
-| Library | `explore/library-tree.tsx` | Series with their seasons on a thread line; badges align to the right edge at every depth |
+| Library | `explore/library-tree.tsx` | Remote titles and expandable seasons. The narrow list puts counts below titles and keeps the season status beside the name |
 | Contents | `explore/contents-table.tsx` | `SeasonRows` when a series is open, `EpisodeRows` when a season is |
 | Actions | `Inspector` (in `explore.tsx`) | What is selected, what can be done to it, History and Backups |
 
-Below `lg` the panes become one at a time; below `xl` the actions pane becomes a
-`Sheet`, and a floating bar above the status line carries the current selection
-because the pane holding its actions is off screen. `useMediaQuery` is used —
-rather than CSS alone — only where behaviour differs, i.e. whether showing
-actions means opening the sheet.
+Below `lg` (64rem) the title list and contents take turns. The path wraps,
+and the back arrow returns to the list. At `2xl` (96rem) the actions sit
+beside the contents. Below that, **Actions** opens a dialog that sits at
+the bottom on phones. A selection bar reserves its own space below the
+files. The Remote view uses `useMediaQuery` to open the dialog when a
+movie file is picked and the panel is off screen.
 
 Supporting modules:
 
 | File | Purpose |
 |---|---|
+| `explore/view-switch.tsx` | Shared toolbar for library, server, search, filters, sort and refresh. Filter buttons become a menu when space runs out. Also provides Expand all for both trees |
+| `explore/inspector-bits.tsx` | Shared summary fields and action buttons for both views, including disabled reasons and destructive actions |
+| `explore/row-menu.tsx` | Right-click menus for both views. `RowMenus` wraps a view and draws its one menu; `MenuTarget` makes an element answer a right click with a `MenuSpec` read at that moment; `MenuItems` draws a spec in that menu or in a row's ⋯; `MenuScrollArea` is a list whose empty space has a menu too. `Row` and `TableShell` in `contents-table.tsx` take a `menu` |
+| `explore/use-explore-viewport.ts` | Tracks the visible area while Explore is open. Shared CSS variables size the library and its portaled dialogs above phone keyboards. After a resize, the active field scrolls into view inside its pane. |
+| `explore/explore.css` | Container queries for the toolbar, title rows and file list. Narrow file lists stack row details below names even on a wide screen. Phone dialog layout. Below `lg` the path is one line (`.ex-crumb`: the open folder whole, its parent shortened, the library hidden) and Local shows its folder search (`.ex-find`) |
 | `explore/explore-bits.tsx` | `StatusBadge`, `EpisodeLabel`, `CountChips` |
+| `explore/file-details-dialog.tsx`, `explore/file-details.css` | What’s inside. Local reads a single file. Remote lines up the two copies by language and occurrence, with sticky server headings and a shared bitrate scale. |
 | `explore/plan-dialog.tsx` | The review step, the dry-run card, the typed override |
 | `lib/explore-types.ts` | Every shape the endpoints return |
 | `lib/explore-format.ts` | `formatBytes`, `formatWhen`, `formatAge` |
-| `index.css` | `.explore-*` thread-line geometry for the tree |
+| `index.css` | `.explore-*` lines connecting Remote seasons and Local folders to their parents |
 
 The page is keyed on the media type in `routes/_authenticated/media/$type.tsx`,
 so switching library discards the open series, season, expanded rows and ticks
@@ -395,7 +402,7 @@ straight to it. Leftover downloads is
 
 | File | What it is |
 | --- | --- |
-| `components/remote-space/review-pop.tsx` | The one pop-up (Base UI Dialog; a bottom sheet under 760 px): the review, then the live run, then the result. Since 2.4.1 the Library review lists, under each item, the downloads that hold it and whether each would be removed or kept, with the **Also remove the downloads that hold it** switch (off each time the pop-up opens); the run view then shows a fifth step. It keeps the password and typed titles in its own state and drops them when it closes. A season in the `titles` state lists each old and new name with **Rename N first** (`useSpaceRename`), which runs the review again when it has renamed |
+| `components/remote-space/review-pop.tsx` | The one pop-up (Base UI Dialog; a bottom sheet under 760 px): the review, then the live run, then the result. Since 2.4.1 the Library review lists, under each item, the downloads that hold it and whether each would be removed or kept, with the **Also remove the downloads that hold it** switch (off each time the pop-up opens); the run view then shows a fifth step. It keeps the password and typed titles in its own state and drops them when it closes. A season in the `titles` state lists each old and new name with **Apply N titles first** (`useSpaceRename`), which runs the review again when it has renamed |
 | `components/remote-space/leftover-downloads.tsx` | The Leftover downloads tab: notes (no client, not measured, a client's problem, folders left out), three summary cards (what can be freed, the one-tap pick of leftovers over 90 days old, the measurement with **Measure now**), a client switch, state chips, the list and its own selection bar. A private torrent's row is greyed and has no tick box |
 | `components/remote-space/downloads-review.tsx` | The review for downloads, rendered inside `review-pop.tsx` when the pop-up is opened with `{kind: "downloads"}`: each download read again, what is left alone and why, the password, then the same live run view |
 | `hooks/useDownloads.ts` | The list (`["downloads"]`, refetched on the `downloads_changed` socket event), refresh, measure, review and remove |
@@ -404,9 +411,87 @@ straight to it. Leftover downloads is
 | `components/remote-space/remote-space.css` | Scoped to `.rs`, `.rs-pick` and `.rs-pop`, tokens `--rs-*`, same sizes as Media index |
 | `hooks/useRemoteSpace.ts` | The list (`["remote-space"]`), the seeding read, review, rename, delete, and `useSpaceJob`, which follows a run on the `remote_space_job` socket event with a 3-second poll behind it |
 
-The selection bar is portalled to `<body>` and sits above the phone navigation
-bar. A wrong password answers 403, because the API client signs the admin out
-on any 401.
+## Explore: Local View
+
+`components/explore/local-view.tsx` (2.4.3): managing the files on the media
+server, inside Explore. What it does and why is in
+`../features/storage/file-manager.md`.
+
+There is no page or sidebar entry for it. `components/explore/view-switch.tsx`
+draws a **Remote | Local** switch beside the library switch in both views, and
+`routes/_authenticated/media/$type.tsx` picks the component: `?view=local`
+renders `ExploreLocal`, anything else renders `ExplorePage`.
+`?view=local&filter=titles` opens the Local view on Needs titles.
+
+The two views split by purpose (operator, 2026-12-17). `ExplorePage` (Remote)
+lists only titles the remote server has: it filters `NO_INFO` titles out of the
+tree, has no Not on remote filter, and redirects a `?series=` link to a
+`NO_INFO` title into the Local view. Repair and Edit tracks are no longer in
+it; a nested-files strip or warning there says **Repair in Local** and
+navigates to `?view=local&path=`. `ExploreLocal` lists every folder and holds
+everything that reads or changes a local file.
+The open folder is `?path=`, so the back button walks back up the folders and
+a folder can be linked to. `ExploreLocal` is keyed on the library only, so
+opening a folder keeps the tree as it was.
+
+It is a separate component rather than a mode inside `explore.tsx` so that the
+Local view runs none of Explore's remote queries: it works with the remote
+server unreachable and never causes an SSH login.
+
+At the library root, `LocalTree` handles both opening and picking titles.
+Search and filters apply to the same rows as Select all. In an open folder,
+`TableShell` holds the tool notices and file list. A new folder path resets
+the scroll position so notices appear before the first file. The title list
+stays mounted. A file inspection in Local shows only the media server's
+copy and makes no claim about the remote copy.
+
+| File | What it is |
+| --- | --- |
+| `components/explore/local-view.tsx` | The view: tree of titles (a title opens out to its folders with one listing request each), the open folder's table with tick boxes and a ⋯ menu per row, the actions panel, the clipboard bar, and the keys (`Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `F2`, `Delete`, `Esc`). Ticks belong to one folder and are dropped when another opens |
+| `components/explore/view-switch.tsx` | Shared library and server switches, search, filters, sort, refresh and actions dialog |
+| `components/explore/use-local-tools.tsx` | `useLocalTools(library, onChanged)`: Repair, Edit tracks and What's inside for the Local view, with their pop-ups (`dialogs`), state and the follow-up of a track edit job. It builds the `ExploreEpisode` and `TrackEditScope` those pop-ups read from Local view rows (`local_path` is the row's path inside the library). `busy` is true while one is open, so the page's keys stand down |
+| `components/explore/track-edit-dialog.tsx`, `track-edit.css` | Edit tracks keeps the options and preview mounted together. On narrow screens the switch shows one at a time, with Apply on the preview. Each pane scrolls independently. |
+| `components/explore/use-title-renames.tsx` | `useTitleRenames(mediaType, onRenamed?)`: episode titles for TBA files, used by both views. The last title check, the review of one series or season folder, the TMDB link, Apply all ready, and their three pop-ups |
+| `components/explore/tool-banners.tsx` | `NestedBanner`, `TitlesBanner`, `TitlesLibraryStrip`: the strips above a file list, drawn by both views. `NestedBanner` takes the button's words (`action`), which the Remote view sets to "Repair in Local" |
+| `stores/file-clipboard.ts` | What was cut or copied (zustand, in memory). It survives a change of folder, library or view, and is gone on reload. Nothing on the disk changes until a paste is reviewed and run |
+| `components/local-files/files-pop.tsx` | The one pop-up (Base UI Dialog; a bottom sheet under 760 px), in three steps: type a name (rename, new folder), the review, the live run and its result. A paste opens straight on the review. The review is a query keyed by the request, never cached; a `REVIEW_CHANGED` refusal reads it again. It keeps the typed name and the password in its own state and drops them when it closes. A delete's review has a two-way choice, **Move to Backups** (the default) or **Delete for good**; choosing one changes the request (`for_good`), which is a new review. Warnings come in two blocks by `level`: `warn` in an amber block above the steps (red, with the typed-name box, for a delete for good), `note` in a plain "Good to know" block under them |
+| `components/local-files/vocab.ts` | `sizeText`, which shows small files too (B, KiB) |
+| `components/local-files/local-files.css` | Only what the pop-up adds, scoped to `.fm-pop` on top of `remote-space.css` |
+| `hooks/useLocalFiles.ts` | One folder (`["local-files", library, path]`, the previous folder kept on screen while the next loads), run, stop, and `useFilesJob`, which follows a run on the `local_files_job` socket event with a 2-second poll behind it. When a run ends the Local view also invalidates `["explore"]`, `["library"]`, `["backups"]` and `["storage"]` |
+| `lib/local-files-types.ts` | The shapes for a folder, a plan, a run, the request, and `FileFacts` |
+
+**What the Local view knows about a title.** `useLocalFacts(library)`
+(`["local-files", "facts", library]`, so every invalidation of `["local-files"]`
+refreshes it) reads `GET /file-manager/facts`: per title folder whether the
+remote server has it (`true`, `false`, `null` for not known), nested files and
+TBA episodes, each also per season folder. `marksAt(title, season)` in
+`local-view.tsx` turns that, the title check (`useTitleStatus`) and the file
+records' TBA counts into the markers on a row (`LocationIcon`, `NestedTag`,
+`TitlesTag`), the filter counts, the strips above the file list and the
+**Media tools** block of the panel. The cloud and disk icons appear on title
+rows and filter buttons. Titles with unknown locations have no icon. The compact filter
+menu keeps the text labels. The **On remote** and **Only here** filters
+are offered only while the saved comparison can answer (`remote.known`,
+`remote.fresh`). A rename of TBA episodes (`rename_completed`,
+`rename_library_finished`), a repair and a finished track edit invalidate
+`["local-files"]`. Keys added: `i` (What's inside, one video ticked) and `t`
+(Edit tracks).
+
+Remote and Local share the `ViewModes` control. Local offers it in folders
+containing files. Only file rows in Compare use `CopyLocations` in the Copies
+column. Remote offers **Quality from filenames** on demand for pairs with
+different names or sizes. Remote has
+both filenames on each comparison row. Local reads successful, non-invalidated
+season queries already in memory for the title. It checks the local path, size
+and modification time before reusing a result. A known local-only title also
+establishes that its videos are local only. Otherwise a question mark on the
+cloud means the remote location is unknown. This lookup makes no requests.
+
+Paste after Cut sends `action: "move"`, paste after Copy sends `"copy"`, and
+**Merge into this folder** sends `"merge"`, each with the clipboard's library
+and paths as the source and the open folder as the target. When a run starts on
+the open folder itself, the view steps out to the folder above. A wrong
+password answers 403, because the API client signs the admin out on any 401.
 
 ## Media Index Page
 
@@ -730,7 +815,7 @@ segments fit on a phone without one scrolling out of sight.
 
 ## UI Components
 
-`src/components/ui/` — 26 files, all installed through shadcn and wrapping Base
+`src/components/ui/` — 27 files, all installed through shadcn and wrapping Base
 UI where a primitive exists.
 
 | Component | Base UI primitive |
@@ -742,6 +827,7 @@ UI where a primitive exists.
 | `card` | native elements |
 | `checkbox` | `@base-ui/react/checkbox` |
 | `combobox` | `@base-ui/react` (`Combobox`) |
+| `context-menu` | `@base-ui/react/context-menu`. Trimmed to the parts in use; its trigger adds no `select-none` and no `data-slot` |
 | `dialog` | `@base-ui/react/dialog` |
 | `dropdown-menu` | `@base-ui/react/menu` |
 | `field` | native elements |

@@ -160,7 +160,7 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
               search={exploreSearch(explore)}
               className="inline-flex items-center gap-1 text-xs font-medium text-brand-hover hover:underline"
             >
-              {explore.filter === "titles" ? "Rename in Explore" : "Open in Explore"}
+              {explore.filter === "titles" ? "Episode titles in Explore" : "Open in Explore"}
               <IconArrowRight className="size-3.5" />
             </Link>
           )}

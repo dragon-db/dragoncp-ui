@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """
-DragonCP Webhook Models (v2)
+DragonCP Webhook Models
 Database models for webhook notifications (movies, series, anime, renames)
-
-Schema v2 Changes:
-- Table renames: radarr_webhook, sonarr_webhook, rename_webhook
-- Column renames: synced_at → completed_at, processed_at → completed_at
-- Added: updated_at columns
 """
 
 import json

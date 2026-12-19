@@ -400,9 +400,7 @@ and nothing edits or removes an entry.
 ## 2) Configuration and SSH Endpoints
 
 ### GET `/config`
-What it does: returns every setting, grouped for the React Settings screen. A
-deprecated flat key -> value compatibility shape is also present during the
-cutover soak.
+What it does: returns every setting, grouped for the Settings screen.
 
 Each grouped setting carries `store` (`env` or `db`) and `editable`, so a client can
 show the environment-file half read-only instead of offering a field that silently does
@@ -471,20 +469,6 @@ without a second request):
 
 Errors: `400` with `message` naming the invalid value. Nothing in the payload is
 written.
-
-### POST `/config/reset`
-What it does: deprecated cutover compatibility endpoint. There is no longer a
-per-browser override layer to clear, so it reports success and changes nothing.
-
-Auth: required.
-
-Input: none.
-
-### GET `/config/env-only`
-What it does: deprecated cutover compatibility endpoint returning the
-environment-backed settings alone. Secrets are redacted; hidden env secrets are omitted.
-
-Auth: required.
 
 ### POST `/connect`
 What it does: creates SSH connection to remote server and attaches it to active backend runtime.
@@ -2607,7 +2591,7 @@ What an edit would do. Reads every file (`mkvmerge -J`), writes nothing.
   "paths": ["Example Show (2024)/Season 01/Example Show (2024) - S01E01 - Pilot.mkv"],
   "recipe": {
     "names": {"video": "clear", "audio": "clean", "subtitles": "rewrite"},
-    "title": "clear",
+    "title": "clean",
     "channels": false,
     "words": ["GROUP"],
     "replace": [{"find": "subs", "replace": "", "regex": false}],
@@ -2981,8 +2965,8 @@ history inside each. A **capture** is one stored version. See
 `../features/backups/README.md` for the model.
 
 ### GET `/backups/overview`
-What it does: totals, backup-disk pressure, the retention rule, per-library
-counts, and how many old per-transfer folders are still awaiting migration.
+What it does: totals, backup-disk pressure, the retention rule, and
+per-library counts.
 
 Auth: required.
 
@@ -2995,8 +2979,7 @@ Output JSON:
              "pinned_count": 0, "unsorted_count": 0, "slot_count": 0},
   "disk": {"total": 0, "used": 0, "free": 0, "percent_used": 0},
   "retention": {"enabled": true, "keep": 2, "grace_hours": 24},
-  "libraries": [],
-  "legacy_folders": 0
+  "libraries": []
 }
 ```
 
@@ -3218,45 +3201,6 @@ configured rule).
 What it does: removes them, reporting what went and how much was reclaimed.
 
 Auth: required. Input: as `/preview`.
-
-### POST `/backups/migration/plan`
-What it does: previews adopting the old per-transfer folders. Moves nothing.
-
-Auth: required.
-
-Output includes `moves`, `unidentified`, `empty_folders` and `blocked` —
-the last set when a transfer is still running, because migration moves files
-across the whole backup disk.
-
-### POST `/backups/migration/apply`
-What it does: carries out the migration and rebuilds the index over the result.
-
-Auth: required. Input JSON: `confirm` must be `true`; `400` without it.
-
-**It re-derives its own plan** rather than redeeming the one `/migration/plan`
-returned, so a folder that appeared or changed since the preview is handled as
-it is now. That is safe here in a way it would not be for a deletion: migration
-only moves legacy folders into the tree and removes ones it has emptied, so a
-plan that has drifted costs accuracy, not files.
-
-Refusals come back `409` with `applied: false` and the reason in `message` — a
-transfer is active, or whether one is active could not be determined. A refusal
-is never reported as a success with a zero count.
-
-### Deprecated compatibility endpoints
-
-Retained for one React cutover soak and backed by the same store, with a capture
-id in place of the old backup id. Compatibility traffic is marked in Activity.
-
-| Endpoint | Notes |
-|---|---|
-| `GET /backups` | Versions, newest first, in the old record shape |
-| `GET /backups/{id}` | One version in the old shape |
-| `GET /backups/{id}/files` | Its files |
-| `POST /backups/{id}/plan` | Old plan shape. `"files": []` means "everything" here, unlike the current API |
-| `POST /backups/{id}/restore` | As the current restore |
-| `POST /backups/{id}/delete` | Files and entry go together |
-| `POST /backups/reindex` | The index rebuild under its old name |
 
 ---
 
@@ -3736,6 +3680,185 @@ Errors: the password errors of `POST /remote-space/delete`
 cleanup run is already going or nothing given can be removed now.
 
 ---
+
+## File manager
+
+Rename, move, copy, merge, make and delete inside the three library folders on
+the media server (2.4.3). The browser reaches these from Explore's Local view.
+Implementation: `routes/local_files.py`, `services/local_files/`. Behaviour:
+`../features/storage/file-manager.md`.
+
+Every call here reads or changes the media server's own disks. None of them
+asks the remote server anything.
+
+A place is always a library (`movies`, `tvshows`, `anime`) and a path inside
+it with `/` between folder names; `""` is the library folder. An absolute
+path is never sent or returned. A path with an empty, `.` or `..` part is a
+`400`, and so is one that goes through a link.
+
+### GET `/file-manager`
+What it does: what is in one folder. Reads that folder and nothing below it.
+
+Auth: required.
+
+Query params:
+- `library`: `movies`, `tvshows` or `anime`. Left out, the answer is only
+  `libraries`, `rehearsal` and `job`.
+- `path`: the folder inside the library. Left out: the library folder.
+
+Response: `rehearsal` (test mode), `libraries[]` (`id`, `label`,
+`configured`, `available`, `free_bytes`, `total_bytes`), `library`, `path`,
+`crumbs[]` (`name`, `path`), `busy` (a sync is using the title this folder is
+in), `job` (the newest run, or null) and `entries[]`, folders first:
+
+| Field | Meaning |
+| --- | --- |
+| `name`, `path` | The name, and the path inside the library |
+| `kind` | `folder`, `file` or `link` |
+| `size` | Bytes, for a file. Null for a folder |
+| `items` | How many things are directly inside a folder |
+| `modified` | When it last changed |
+| `video` | A video file |
+| `leftover` | A temporary copy a move to another disk left behind |
+| `busy` | At the top of a library: a sync is using this title |
+
+Errors: `404` for an unknown library or a folder that is gone (`code: GONE`),
+`409` when the library has no folder set or it cannot be read, `400` for a bad
+path.
+
+### GET `/file-manager/facts`
+What it does: what the Local view shows beside each title of one library.
+Whether the remote server has a title is read from Explore's saved comparison;
+this call never logs in to the remote server. Nested files and TBA episodes
+are counted from the disk as it is now (one walk of the library folder).
+
+Auth: required.
+
+Query params:
+- `library`: `movies`, `tvshows` or `anime`.
+
+Response:
+
+| Field | Meaning |
+| --- | --- |
+| `library` | The library asked for |
+| `read_at` | When the disk was read |
+| `remote.known` | A saved comparison exists and its read of the remote server worked |
+| `remote.fresh` | It is under a day old. Only then is "not on the remote server" trusted |
+| `remote.when` | How long ago it was saved, in words |
+| `titles{}` | One entry per title folder (links left out), by folder name |
+| `titles{}.remote` | `true`, `false`, or `null` for not known |
+| `titles{}.nested`, `.seasons{}` | Video files in a nested folder: the total, and per season folder |
+| `titles{}.tba`, `.tba_seasons{}` | Episodes still named TBA: the total, and per season folder |
+
+Errors: `404` for an unknown library, `409` when the library has no folder set
+or it cannot be read.
+
+### POST `/file-manager/review`
+What it does: works out what an action would do, step by step. Changes
+nothing.
+
+Auth: required.
+
+Body, by `action`:
+
+| `action` | Body |
+| --- | --- |
+| `rename` | `library`, `item` (path), `new_name` |
+| `mkdir` | `library`, `path` (the folder to make it in), `new_name` |
+| `move` | `library`, `items[]` (paths), `to_library`, `to_path` (the folder to move into) |
+| `copy` | `library`, `items[]` (paths), `to_library`, `to_path` (the folder the copies go into). The originals stay |
+| `merge` | `library`, `items[]` (folders), `to_library`, `to_path` (the folder to merge into) |
+| `delete` | `library`, `items[]` (paths), `for_good` (only the JSON value `true` counts). Left out, the files are kept in Backups |
+
+At most 500 `items`.
+
+Response: `plan` with `action`, `library`, `rehearsal`, `title`, `stop` (why
+none of it can run, or `""`), `warnings[]` (`kind`, `level`, `title`,
+`text`), `totals` (`ready`, `blocked`, `files`, `bytes`), `confirm` (`typed`:
+the text to type for a delete for good, else null; `password`: true for any
+delete), `seen`, and `steps[]`. A delete's plan also has `for_good` and
+`backups` (`ready`, `why`, `keep`: how many versions of one episode or film
+Backups keeps, 0 for no limit).
+
+Steps:
+
+| Field | Meaning |
+| --- | --- |
+| `key`, `label`, `kind` | The step's id, the name shown, `folder` / `file` / `link` |
+| `mode` | `rename` (a rename or a move), `duplicate` (a copy), `merge`, `create`, `backup` (a delete kept in Backups), `delete` (removed for good; also an empty folder or a half-made copy in a delete that is kept) |
+| `from`, `to` | Each `{library, path, text}`; `text` reads "TV Shows / Example Show / Season 01" |
+| `files`, `bytes` | What the step covers. For a merge: what would move |
+| `state`, `why` | `ready`, or `blocked` with the reason |
+| `notes[]` | Sentences about the step |
+| `across` | True when a move, or a delete kept in Backups, goes to another disk: copied, checked, then the original removed |
+| `kept` | Mode `backup`: `restorable` (files the Backups page can put back), `aside` (files kept in the Backups folder only), `links` (removed, not kept). On a finished run's step: `restorable` and `aside` as they were filed |
+| `companions[]` | Rename of a video: `{from, to}` for each file renamed with it |
+| `stay_count`, `stays[]`, `removes_folder` | Merge: files whose name is taken in the target (`{path, same_size}`, the first 40), and whether the folder is empty afterwards |
+
+A warning's `level` is `warn` (it costs something later: a second copy, a
+file that cannot be put back) or `note` (it only informs). `title` is its
+headline and `text` the sentences under it.
+
+| `level` | Kinds |
+| --- | --- |
+| `warn` | `delete_for_good`, `backups_aside`, `sync_brings_back`, `sync_copies_again`, `library_changed`, `title_unknown`, `remote_name` |
+| `note` | `to_backups`, `backups_keep`, `across_disks`, `copy_takes_space`, `merge_stays`, `title_followed`, `season_renamed`, `old_name_kept` |
+
+What a warning says about the remote server is read from Explore's saved
+comparison of the library. The review never opens an SSH session.
+
+Errors: `400` for a body that is not a JSON object, an unknown action, a bad
+path or a name that cannot be used; `404` for an unknown library; `409` when
+the disk cannot be read.
+
+### POST `/file-manager/run`
+What it does: starts the reviewed run in the background and returns it. In
+test mode the run is a rehearsal and changes nothing.
+
+Auth: required. For `delete`, kept in Backups or for good, the signed-in
+admin's password again in the body.
+
+Body: the same body as the review (with `for_good` exactly as reviewed), plus
+`seen` (the plan's `seen`), for a delete `password`, and for a delete for good
+`typed` (the plan's `confirm.typed`, as typed).
+
+A delete kept in Backups moves each file into the Backups staging folder and
+files it with `BackupsService.keep_removed` (reason `file_manager_delete`). No
+older backup is removed to make room. If a file cannot be moved, the files of
+that step already moved are put back.
+
+The plan is built again from the disk before anything runs. The call is
+refused when it is not the plan the review returned, so a run never does
+anything that was not on the screen.
+
+Errors, each with a `code` where one is listed:
+- `400 PASSWORD_NEEDED`, `403 INVALID_CREDENTIALS`, `429 TOO_MANY_ATTEMPTS`:
+  the password errors of `POST /remote-space/delete`, for a delete only
+- `409 REVIEW_CHANGED` when the plan is not the one reviewed. Nothing is
+  changed; review again
+- `400 CONFIRM_NEEDED` when the text for a delete for good was not typed
+- `409` when a run is already going, or no step can run now
+
+### GET `/file-manager/jobs/latest`, GET `/file-manager/jobs/{job_id}`
+What it does: a run and its steps. The run has `action`, `status`
+(`running`, `done`, `interrupted`), `rehearsal`, `title`, `message`,
+`actor_name`, `created_at`, `finished_at` and `progress` (`copy_bytes`,
+`copied_bytes` while files are copied to another disk). Each step is the
+review's step plus `status` (`waiting`, `running`, `done`, `skipped`,
+`failed`) and `message`.
+
+The `local_files_job` socket event carries the same run each time a step
+changes.
+
+Errors: `404` for a run that does not exist.
+
+### POST `/file-manager/jobs/{job_id}/stop`
+What it does: asks a running run to stop. The file being copied to another
+disk is abandoned (its half-made copy is cleared, the original stays) and the
+steps not yet reached are skipped. What is already done stays done.
+
+Auth: required.
 
 ## 10) Server Log Endpoints
 
@@ -4453,7 +4576,7 @@ or `{"status":"success","started":true,"after":4}` (`202`). `after` is
 done once that count is higher and nothing is checking.
 
 ### GET `/explore/title-jobs`
-What it does: the title check and *Rename all*, running or done. The page polls
+What it does: the title check and *Apply all ready*, running or done. The page polls
 it every 3 seconds after starting either one, so the result still lands while
 live updates are off (they close after a while idle). Asks nothing.
 
@@ -4465,7 +4588,7 @@ Output JSON:
 ```
 
 ### GET `/explore/rename-all/{media_type}`
-What it does: what *Rename all ready* would rename across one library, from the
+What it does: what *Apply all ready* would rename across one library, from the
 last title check. Asks nothing.
 
 Output JSON:
@@ -4511,7 +4634,7 @@ What it does: removes the link and checks again. Output
 
 Socket events: `titles_checked` (a check finished), `rename_completed` (a
 rename run finished — the same event Sonarr's webhook runs send),
-`rename_progress` and `rename_library_finished` (*Rename all ready*).
+`rename_progress` and `rename_library_finished` (*Apply all ready*).
 
 ### POST `/explore/plan`
 What it does: evaluates an operation against a fresh comparison, stores it, and
@@ -5588,6 +5711,7 @@ This document covers these `/api/*` routes from the backend Python route decorat
 - 13 sync engine, alert and scheduler endpoints
 - 7 media library endpoints
 - 6 media index (title) endpoints
+- 7 file manager endpoints (`/file-manager/*`, 2.4.3)
 
 Total covered: 163 method+path API endpoints (recounted 2026-10-23), plus the
 media tools and media index sections added since.

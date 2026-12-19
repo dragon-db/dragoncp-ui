@@ -27,22 +27,12 @@ place the base is resolved, and it raises rather than inventing a path.
 `tests/test_backups.py::BackupPathFailsClosedTests` fails the build if a
 fallback reappears.
 
-### ~~`migrate_v1_to_v2.py` will erase a v2 database~~ — **fixed**
+### ~~`migrate_v1_to_v2.py` will erase a v2 database~~ — **removed**
 
-The script's drop list includes `transfers` and `app_settings`, which exist in
-v2 as well, and nothing checked that the target database was actually v1. Run
-against an already-migrated install it dropped all transfer history and
-settings and left a half-empty database that still looked structurally valid.
-
-Fixed in 2.4.3. The script now reads the schema first, through a read-only
-connection, and refuses unless the database is v1: any v2-only table or v2-only
-`transfers` column stops it, and so does a database with no v1 marks at all. A
-refused run changes nothing, makes no `--backup` copy, says why, and exits `2`.
-`tests/test_migrate_v1_guard.py` fails the build if the check goes away.
-
-Still open: on a real v1 run the script exits `0` even when its own validation
-fails, and it swallows extraction errors — a `--migrate-data` run can warn,
-report success, and have carried nothing across.
+The v1 to v2 migration script dropped tables that v2 also uses and did not
+check that the database was v1. It, its schema check
+(`verify_v2_schema.py`) and its test were deleted in 2.4.3: the only
+installation has been v2 since 2.0.0 and no other one exists.
 
 ### ~~`TEST_MODE=true` runs real transfers~~ — **fixed**
 
@@ -676,8 +666,6 @@ What remains:
 - ~~**`--backup` is ignored unless `--apply` is also passed.**~~ Fixed: it now
   says so rather than passing silently. A report writes nothing, so there is
   genuinely nothing to back up.
-- **`verify_v2_schema.py` always exits 0**, even when checks print ✗, and it
-  never inspects `sonarr_webhook` or `rename_webhook`.
 - **`pytest` is not in `requirements.txt`**, so a virtualenv built by
   `start.py` cannot run the test suite.
 - **`tests/` has no `__init__.py`**, so `python -m unittest discover` fails;

@@ -703,7 +703,7 @@ function RenameButton({ explore }: { explore: ExploreTarget }) {
       )}
     >
       <IconPencil className="size-4" />
-      Rename in Explore
+      Episode titles in Explore
     </Link>
   );
 }

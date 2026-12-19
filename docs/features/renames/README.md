@@ -1,6 +1,6 @@
 # Renames
 
-Last updated: 2026-12-10
+Last updated: 2026-12-17
 
 Sonarr names an episode `TBA` while its title is still unknown, and keeps that name until someone renames it:
 
@@ -8,7 +8,7 @@ Sonarr names an episode `TBA` while its title is still unknown, and keeps that n
 
 DragonCP renames those episodes to their real titles in two ways:
 
-- **From Explore** (since 2026-10-23). Explore shows which series still have TBA episodes, what each would be called, and renames them here — and asks Sonarr to rename its own copy when it still holds one. Titles Sonarr does not have yet can come from TMDB.
+- **From Explore** (since 2026-10-23). Explore shows which series still have TBA episodes, what each would be called, and renames them here — and asks Sonarr to rename its own copy when it still holds one. Titles Sonarr does not have yet can come from TMDB. Since 2.4.3 both Explore views offer it: the **Local view** for every series on the media server, the **Remote view** for the series it lists (the ones the remote server has). Most series with TBA episodes are no longer on the remote server, so the titles-ready alert opens the Local view on **Needs titles**. The Local view calls the tool **Episode titles**, to keep it apart from its own Rename, where you type a name.
 - **Replaying Sonarr's own renames.** When Sonarr renames files on the remote server, its rename webhook arrives here and DragonCP renames the local copies to match.
 
 Both are local renames only: nothing is copied, downloaded or read from the remote server, so they work while Explore is offline and cost seconds. Every run is recorded in the Renames tab under Webhooks, with Undo.
@@ -39,14 +39,14 @@ Both are local renames only: nothing is copied, downloaded or read from the remo
 ### What you see
 
 1. **A TBA tag** on every series and season in the Explore tree that still has an episode named TBA, and a **Needs titles** filter that shows only those. The tag is counted from the file records (see [Where the count comes from](#where-the-count-comes-from)), so no folder is read to draw it.
-2. **A strip above the episode list** of such a series or season: how many episodes can get their real titles now and how many are still waiting, with **Rename** and **Refresh titles**. Each episode row shows its new name under the old one, or why it is still waiting ("Sonarr still says TBA", "Not in Sonarr").
-3. **Rename** opens a review: every file old → new in full, the subtitles, `.nfo` and artwork that move with it, which ones Sonarr will also rename, and what is left alone and why. Nothing changes until you confirm, and only the names you were shown are applied — if any one of them changed in between, nothing is renamed and you review again.
-4. **Rename all ready**, with the Needs titles filter on, does the same for every ready episode in the library, one series at a time, with progress as it goes and one Discord message at the end.
+2. **A strip above the episode list** of such a series or season: how many episodes can get their real titles now and how many are still waiting, with **Apply N titles** and **Refresh titles**. Each episode row shows its new name under the old one, or why it is still waiting ("Sonarr still says TBA", "Not in Sonarr").
+3. **Apply N titles** opens a review: every file old → new in full, the subtitles, `.nfo` and artwork that move with it, which ones Sonarr will also rename, and what is left alone and why. Nothing changes until you confirm, and only the names you were shown are applied — if any one of them changed in between, nothing is renamed and you review again.
+4. **Apply all ready**, with the Needs titles filter on, does the same for every ready episode in the library, one series at a time, with progress as it goes and one Discord message at the end.
 5. **A series Sonarr does not have** offers **Find titles on TMDB**: search by the folder's name and year, pick the right show once, and its episodes can then be renamed from TMDB's titles.
 
-The Sonarr Library pop-up of a series with TBA episodes says how many, with a **Rename in Explore** link.
+The Sonarr Library pop-up of a series with TBA episodes says how many, with an **Episode titles in Explore** link.
 
-**Remote space** runs the same rename for one season before a remote delete (**Rename N first** in its review), limited to titles that come from Sonarr; see [Remote space](../storage/remote-space.md#titles-before-a-delete).
+**Remote space** runs the same rename for one season before a remote delete (**Apply N titles first** in its review), limited to titles that come from Sonarr; see [Remote space](../storage/remote-space.md#titles-before-a-delete).
 
 ### Where the count comes from
 
@@ -235,9 +235,9 @@ Management endpoints (session auth):
 
 - `POST /api/webhook/rename/notifications/{id}/undo` — put the old names back
 
-Renames from Explore (session auth): `GET`/`POST /api/explore/rename/{media_type}/{folder}` (review / rename), `POST /api/explore/titles/refresh/{media_type}/{folder}`, `GET /api/explore/titles/{media_type}` and `…/{folder}` (the last check), `POST /api/explore/titles/check`, `GET /api/explore/title-jobs` (polled while a check or Rename all runs), `GET`/`POST /api/explore/rename-all/{media_type}`, `GET /api/explore/tmdb/search/{media_type}/{folder}`, `POST`/`DELETE /api/explore/tmdb/link/{media_type}/{folder}`. Contracts in `../../reference/api.md`, section 12.
+Renames from Explore (session auth): `GET`/`POST /api/explore/rename/{media_type}/{folder}` (review / rename), `POST /api/explore/titles/refresh/{media_type}/{folder}`, `GET /api/explore/titles/{media_type}` and `…/{folder}` (the last check), `POST /api/explore/titles/check`, `GET /api/explore/title-jobs` (polled while a check or Apply all ready runs), `GET`/`POST /api/explore/rename-all/{media_type}`, `GET /api/explore/tmdb/search/{media_type}/{folder}`, `POST`/`DELETE /api/explore/tmdb/link/{media_type}/{folder}`. Contracts in `../../reference/api.md`, section 12.
 
-Socket events: `rename_webhook_received` (before work starts), `rename_completed` (after a successfully persisted run, from the webhook or Explore), `titles_checked` (a title check finished), `rename_progress` and `rename_library_finished` (Rename all ready).
+Socket events: `rename_webhook_received` (before work starts), `rename_completed` (after a successfully persisted run, from the webhook or Explore), `titles_checked` (a title check finished), `rename_progress` and `rename_library_finished` (Apply all ready).
 
 ## Related
 

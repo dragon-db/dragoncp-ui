@@ -1,19 +1,30 @@
 import {
+  IconArrowsDiff,
+  IconList,
   IconEye,
   IconInfoCircle,
   IconPlayerPlay,
   IconStack2,
-  IconVideo,
 } from "@tabler/icons-react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { EpisodeLabel, NestedTag, StatusBadge, TitlesTag } from "./explore-bits";
+import {
+  CodeInName,
+  CopyLocations,
+  EpisodeLabel,
+  NestedTag,
+  StatusBadge,
+  TitlesTag,
+  TitleSourceTag,
+  UpgradeTag,
+} from "./explore-bits";
+import { clock, dateTime, day } from "@/lib/time";
 import { formatBytes } from "@/lib/explore-format";
-import { EPISODE_CODE, containerOf, parseFilename } from "@/lib/media-filename";
+import { parseFilename } from "@/lib/media-filename";
 import type { ExploreEpisode, ExploreSeason } from "@/lib/explore-types";
 import type { TitleProposal } from "@/lib/rename-types";
+import { MenuScrollArea, MenuTarget, type MenuSpec } from "./row-menu";
 
 /**
  * What is inside the selected node: seasons when a series is selected, episodes
@@ -24,24 +35,36 @@ import type { TitleProposal } from "@/lib/rename-types";
  * order; sorting by title would put S02E11 before S02E01.
  */
 
-/**
- * What a row is telling you.
- *
- * This replaced a comfortable/compact switch, which only changed row height —
- * the least useful axis on a screen whose whole job is comparing two copies of
- * a library. Each of these answers a different question instead:
- *
- *   list     what is in here            (one line per file, most rows on screen)
- *   compare  what is actually different (local and remote side by side)
- *   quality  what a sync would change   (resolution, source and size, both sides)
- *
- * The data for all three has always been sent; the table collapsed it with
- * `remote ?? local` and showed one value, which hid the difference the page
- * exists to reveal. Quality goes one further and reads the file names, because
- * "Upgraded" says the remote is different without saying whether that is 2160p
- * replacing 1080p or the same 1080p at twice the size.
- */
-export type ViewMode = "list" | "compare" | "quality";
+export type ViewMode = "list" | "compare";
+export function ViewModes({
+  view,
+  onChange,
+}: {
+  view: ViewMode;
+  onChange: (value: ViewMode) => void;
+}) {
+  return (
+    <div className="ex-modes" role="group" aria-label="View">
+      {(
+        [
+          ["list", IconList, "List"],
+          ["compare", IconArrowsDiff, "Compare"],
+        ] as const
+      ).map(([value, Icon, label]) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={view === value}
+          onClick={() => onChange(value)}
+          className="flex items-center gap-1 text-muted-foreground hover:text-foreground"
+        >
+          <Icon className="size-3.5" aria-hidden />
+          <span>{label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /**
  * The leading gutter that holds the tick box.
@@ -88,7 +111,7 @@ function DetailsButton({ code, onClick }: { code: string; onClick: () => void })
       className={cn(
         "grid size-7 place-items-center rounded-md text-muted-foreground transition-opacity",
         "hover:bg-accent hover:text-foreground focus-visible:opacity-100",
-        "pointer-fine:opacity-45 pointer-fine:group-hover/row:opacity-100"
+        "pointer-fine:opacity-75 pointer-fine:group-hover/row:opacity-100"
       )}
     >
       <IconInfoCircle className="size-4" />
@@ -102,7 +125,7 @@ function DetailsButton({ code, onClick }: { code: string; onClick: () => void })
  * so the guard has to wrap both elements — putting it on the tick box alone
  * looks right and does nothing.
  */
-function TickCell({
+export function TickCell({
   checked,
   indeterminate,
   label,
@@ -127,91 +150,136 @@ function TickCell({
   );
 }
 
-/**
- * One side of a comparison: what this copy of the file is.
- *
- * Absence is stated rather than left blank. A row with an empty Local column
- * and a row whose local file happens to be unnamed look identical when the
- * cell is empty, and only one of them means "you do not have this".
- */
-function SideRow({
-  side,
-  name,
-  size,
-  mtime,
-  differs,
-}: {
-  side: "Local" | "Remote";
-  name: string | null;
-  size: number | null;
-  mtime: number | null;
-  /** Highlighted because the two sides disagree on it. */
-  differs: { name: boolean; size: boolean };
-}) {
-  const missing = !name;
+// Give each row one primary reason so the counts always add up.
+// A nested local copy can have the same name, time and size as its remote copy.
+function comparisonReason(row: ExploreEpisode | ExploreSeason) {
+  if ("local_folder" in row) {
+    if (!row.local_folder) return "remote only";
+    if (!row.remote_folder) return "local only";
+    if (row.status === "NEEDS_REPAIR") return "with nested files";
+    if (row.local_folder !== row.remote_folder) return "folder name change";
+    if (localItems(row) !== row.counts.remote_total) return "item count change";
+    if (row.local_bytes !== row.remote_bytes) return "size change";
+    if (row.status !== "SYNCED") return "content change";
+  } else {
+    if (!row.local_name) return "remote only";
+    if (!row.remote_name) return "local only";
+    if (row.label === "NESTED" || row.local_nested) return "nested locally";
+    if (row.local_size !== row.remote_size) return "size change";
+    if (row.local_name !== row.remote_name) return "name change";
+    if (datesDiffer(row)) return "date change";
+  }
+  return "match";
+}
+
+function ComparisonHeading({ rows }: { rows: ExploreEpisode[] | ExploreSeason[] }) {
+  const reasons = new Map<string, number>();
+  for (const row of rows) {
+    const reason = comparisonReason(row);
+    reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  }
+  const local = rows.length - (reasons.get("remote only") ?? 0);
+  const remote = rows.length - (reasons.get("local only") ?? 0);
   return (
-    <div className="flex min-w-0 items-baseline gap-2">
-      <span
-        className={cn(
-          "w-[46px] flex-none font-mono text-[9px] tracking-[0.12em] uppercase",
-          side === "Local" ? "text-brand-hover/80" : "text-foreground-3"
-        )}
-      >
-        {side}
-      </span>
-      {missing ? (
-        <span className="text-[11.5px] text-muted-foreground/70 italic">not on this side</span>
-      ) : (
-        <>
-          <span
-            className={cn(
-              "min-w-0 flex-1 font-mono text-[11.5px] leading-[1.45] break-all",
-              differs.name ? "text-amber-300" : "text-foreground-2"
-            )}
-          >
-            {name}
-          </span>
-          <span
-            className={cn(
-              "flex-none font-mono text-[10.5px] tabular-nums",
-              differs.size ? "font-semibold text-amber-300" : "text-foreground-3"
-            )}
-          >
-            {formatBytes(size ?? 0)}
-          </span>
-          <span className="hidden flex-none text-[10.5px] text-foreground-3 sm:inline">
-            {relativeDate(mtime)}
-          </span>
-        </>
-      )}
-    </div>
+    <span className="ex-compare-heading" role="status">
+      <span className="sr-only">Name comparison</span>
+      <span className="text-emerald-300">Local {local}</span>
+      <span className="text-sky-300">Remote {remote}</span>
+      {Array.from(reasons, ([reason, count]) => (
+        <span key={reason} className={reason === "match" ? "text-emerald-300" : "text-amber-300"}>
+          {reason === "match"
+            ? count === rows.length && count > 1
+              ? `All ${count} match`
+              : `${count} match${count === 1 ? "" : "es"}`
+            : `${count} ${reason}${count > 1 && reason.endsWith("change") ? "s" : ""}`}
+        </span>
+      ))}
+    </span>
   );
 }
 
-/** Both sides of one file, with whatever disagrees picked out. */
-function CompareBlock({ episode }: { episode: ExploreEpisode }) {
-  const bothPresent = Boolean(episode.remote_name) && Boolean(episode.local_name);
-  const differs = {
-    name: bothPresent && episode.remote_name !== episode.local_name,
-    size: bothPresent && episode.remote_size !== episode.local_size,
-  };
+/** Use the same local-first order for every difference, even after a name wraps. */
+function ComparisonValue({
+  local,
+  remote,
+  names = false,
+  titles,
+}: {
+  local: string | null;
+  remote: string | null;
+  names?: boolean;
+  titles?: [string, string];
+}) {
+  if (local === null || remote === null || local === remote) {
+    return <>{local ?? remote ?? "—"}</>;
+  }
   return (
-    <div className="mt-1.5 space-y-1 border-l border-border/70 pl-2.5">
-      <SideRow
-        side="Local"
-        name={episode.local_name}
-        size={episode.local_size}
-        mtime={episode.local_mtime}
-        differs={differs}
-      />
-      <SideRow
-        side="Remote"
-        name={episode.remote_name}
-        size={episode.remote_size}
-        mtime={episode.remote_mtime}
-        differs={differs}
-      />
-    </div>
+    <span className="ex-pair">
+      {[local, remote].map((value, index) => {
+        const side = index === 0 ? "Local" : "Remote";
+        return (
+          <span key={side} title={titles ? `${side} · ${titles[index]}` : side}>
+            <span
+              className={cn(
+                names ? "ex-copy-label" : "ex-side",
+                index === 0 ? "text-emerald-300" : "text-sky-300"
+              )}
+            >
+              {names ? (
+                side
+              ) : (
+                <>
+                  <span aria-hidden>{side[0]}</span>
+                  <span className="sr-only">{side}</span>
+                </>
+              )}
+            </span>
+            <span>{value}</span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function CompareSize({ local, remote }: { local: number | null; remote: number | null }) {
+  // Rounded sizes can hide a real difference between two releases.
+  const size = (bytes: number | null) =>
+    bytes == null ? null : bytes === 0 ? "0 B" : formatBytes(bytes);
+  if (local !== null && remote !== null && local !== remote && size(local) === size(remote)) {
+    const larger = remote > local ? "Remote" : "Local";
+    return (
+      <span title={`Local: ${local} B · Remote: ${remote} B`}>
+        {size(local)}
+        <span className="ex-size-delta">
+          <span className={remote > local ? "text-sky-300" : "text-emerald-300"}>{larger}</span>
+          <span className="sr-only"> larger by </span>+{size(Math.abs(remote - local))}
+        </span>
+      </span>
+    );
+  }
+  return <ComparisonValue local={size(local)} remote={size(remote)} />;
+}
+
+function datesDiffer({ local_mtime: local, remote_mtime: remote }: ExploreEpisode) {
+  return Boolean(local && remote && Math.floor(local) !== Math.floor(remote));
+}
+
+function CompareDate({ episode }: { episode: ExploreEpisode }) {
+  const { local_mtime: local, remote_mtime: remote } = episode;
+  if (!local || !remote || !datesDiffer(episode)) {
+    const time = local || remote;
+    return <span title={dateTime(time)}>{relativeDate(time)}</span>;
+  }
+  const sameDay = day(local) === day(remote);
+  const format = (time: number) =>
+    sameDay ? clock(time, { seconds: true }) : day(time, { year: "auto" });
+  return (
+    <ComparisonValue
+      local={format(local)}
+      remote={format(remote)}
+      titles={[dateTime(local), dateTime(remote)]}
+    />
   );
 }
 
@@ -341,28 +409,28 @@ function GradeRow({
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
       <span
         className={cn(
-          "w-[46px] flex-none font-mono text-[9px] tracking-[0.12em] uppercase",
-          side === "Local" ? "text-brand-hover/80" : "text-foreground-3"
+          "w-14 flex-none text-[0.8125rem] font-medium",
+          side === "Local" ? "text-foreground" : "text-foreground-2"
         )}
       >
         {side}
       </span>
       {!value ? (
-        <span className="text-[11.5px] text-muted-foreground/70 italic">not on this side</span>
+        <span className="text-[0.8125rem] text-muted-foreground/70 italic">not on this side</span>
       ) : (
         <>
           <Chip value={value.resolution?.toUpperCase()} strong />
           <Chip value={value.source?.toUpperCase()} />
           <Chip value={value.codec?.toUpperCase()} />
           {value.group && (
-            <span className="font-mono text-[10px] text-foreground-3">{value.group}</span>
+            <span className="font-mono text-[0.8125rem] text-foreground-3">{value.group}</span>
           )}
           {!value.resolution && !value.source && !value.codec && (
-            <span className="text-[11.5px] text-muted-foreground/70 italic">
+            <span className="text-[0.8125rem] text-muted-foreground/70 italic">
               the filename does not say
             </span>
           )}
-          <span className="ml-auto flex-none font-mono text-[10.5px] text-foreground-3 tabular-nums">
+          <span className="ml-auto flex-none font-mono text-[0.8125rem] text-foreground-3 tabular-nums">
             {formatBytes(size ?? 0)}
           </span>
         </>
@@ -376,7 +444,7 @@ function Chip({ value, strong }: { value?: string | null; strong?: boolean }) {
   return (
     <span
       className={cn(
-        "flex-none rounded border px-1 py-px font-mono text-[9.5px] leading-[13px]",
+        "flex-none rounded border px-1 py-px font-mono text-[0.8125rem] leading-[13px]",
         strong
           ? "border-brand/40 bg-brand/10 text-brand-foreground"
           : "border-border/70 text-foreground-3"
@@ -432,95 +500,37 @@ function Verdict({
       : `${sizeDelta > 0 ? "+" : "−"}${formatBytes(Math.abs(sizeDelta))} on disk`;
 
   return (
-    <p className={cn("pt-0.5 text-[11px]", tone)}>
+    <p className={cn("pt-0.5 text-[0.8125rem]", tone)}>
       {text}
       {size && <span className="ml-1.5 font-mono text-foreground-3">{size}</span>}
     </p>
   );
 }
 
-/**
- * A season's two sides: how many files each holds and how much they weigh.
- *
- * Counts rather than names, because a season is a container — the question at
- * this level is "how far apart are these two folders", and the file-by-file
- * answer is one click down.
- */
-function SeasonCompareBlock({ season }: { season: ExploreSeason }) {
-  // There is no local total on the wire, so it is the labels that describe a
-  // local file: matching, present-but-outdated, and here-only. `missing` is
-  // deliberately absent — those are the ones you do not have.
-  const localCount =
-    season.counts.in_sync +
-    (season.counts.nested ?? 0) +
-    season.counts.upgraded +
-    season.counts.local_only;
-  const remoteCount = season.counts.remote_total ?? 0;
-  const differs = localCount !== remoteCount || season.local_bytes !== season.remote_bytes;
-
-  return (
-    <div className="mt-1.5 space-y-1 border-l border-border/70 pl-2.5">
-      <SeasonSide
-        side="Local"
-        count={localCount}
-        bytes={season.local_bytes}
-        folder={season.local_folder}
-        differs={differs}
-      />
-      <SeasonSide
-        side="Remote"
-        count={remoteCount}
-        bytes={season.remote_bytes}
-        folder={season.remote_folder}
-        differs={differs}
-      />
-    </div>
-  );
+function localItems({ counts }: ExploreSeason) {
+  return counts.in_sync + (counts.nested ?? 0) + counts.upgraded + counts.local_only;
 }
 
-function SeasonSide({
-  side,
-  count,
-  bytes,
-  folder,
-  differs,
-}: {
-  side: "Local" | "Remote";
-  count: number;
-  bytes: number;
-  folder: string | null;
-  differs: boolean;
-}) {
+function SeasonComparison({ season }: { season: ExploreSeason }) {
+  const { counts, local_folder: local, remote_folder: remote } = season;
   return (
-    <div className="flex min-w-0 items-baseline gap-2">
-      <span
-        className={cn(
-          "w-[46px] flex-none font-mono text-[9px] tracking-[0.12em] uppercase",
-          side === "Local" ? "text-brand-hover/80" : "text-foreground-3"
-        )}
-      >
-        {side}
-      </span>
-      {folder === null ? (
-        <span className="text-[11.5px] text-muted-foreground/70 italic">
-          no folder on this side
-        </span>
-      ) : (
-        <>
-          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-foreground-2">
-            {folder}
-          </span>
-          <span
-            className={cn(
-              "flex-none font-mono text-[10.5px] tabular-nums",
-              differs ? "text-amber-300" : "text-foreground-3"
-            )}
-          >
-            {count} file{count === 1 ? "" : "s"} · {formatBytes(bytes)}
-          </span>
-        </>
-      )}
-    </div>
+    <>
+      <Td>
+        <ComparisonValue
+          local={local ? String(localItems(season)) : null}
+          remote={remote ? String(counts.remote_total) : null}
+        />
+      </Td>
+      <Td>
+        <CompareSize
+          local={local ? season.local_bytes : null}
+          remote={remote ? season.remote_bytes : null}
+        />
+      </Td>
+      <Td>
+        <span title={dateTime(season.remote_mtime)}>{relativeDate(season.remote_mtime)}</span>
+      </Td>
+    </>
   );
 }
 
@@ -554,6 +564,8 @@ interface SeasonRowsProps {
   onToggleAll: () => void;
   /** TBA files and ready titles per season folder, from the last title check. */
   seasonTitles?: Record<string, { count: number; ready: number }>;
+  /** What a right click on a season opens. */
+  menuFor?: (season: ExploreSeason) => MenuSpec | null;
 }
 
 export function SeasonRows({
@@ -567,12 +579,18 @@ export function SeasonRows({
   onToggle,
   onToggleAll,
   seasonTitles,
+  menuFor,
 }: SeasonRowsProps) {
   const allSelected = seasons.length > 0 && seasons.every((s) => selected.has(s.name));
   const someSelected = !allSelected && seasons.some((s) => selected.has(s.name));
 
   return (
-    <table className="w-full table-fixed border-collapse">
+    <table
+      className={cn(
+        "ex-seasons w-full table-fixed border-collapse",
+        view === "compare" && "ex-compare"
+      )}
+    >
       <thead>
         <tr>
           <Th className={SELECT_COL}>
@@ -583,12 +601,16 @@ export function SeasonRows({
               aria-label="Select every season"
             />
           </Th>
-          <Th className={NAME_COL}>Name</Th>
-          <Th className="w-[60px] text-right">Items</Th>
-          <Th className="hidden w-[72px] text-right sm:table-cell">Size</Th>
-          <Th className="hidden w-[96px] md:table-cell">Modified</Th>
-          <Th className="w-[124px]">Sync</Th>
-          <Th className="hidden w-[54px] sm:table-cell" />
+          <Th className={NAME_COL}>
+            {view === "compare" ? <ComparisonHeading rows={seasons} /> : "Name"}
+          </Th>
+          <Th className="w-[60px]">Items</Th>
+          <Th className="hidden w-[98px] sm:table-cell">Size</Th>
+          <Th className="hidden w-[96px] md:table-cell">
+            {view === "compare" ? "Remote modified" : "Modified"}
+          </Th>
+          <Th className="w-[142px]">Sync</Th>
+          <Th className="hidden w-[76px] sm:table-cell" />
         </tr>
       </thead>
       <tbody>
@@ -601,6 +623,7 @@ export function SeasonRows({
               selected={isSelected}
               view={view}
               onClick={() => onOpen(season.name)}
+              menu={menuFor && (() => menuFor(season))}
             >
               <TickCell
                 checked={isSelected}
@@ -608,40 +631,47 @@ export function SeasonRows({
                 onToggle={() => onToggle(season.name)}
               />
               <Td className={cn(NAME_COL, view === "compare" && NAME_CELL)}>
-                <div className="flex min-w-0 items-center gap-2">
+                <div className={view === "compare" ? "ex-compare-title" : "ex-file"}>
                   <IconStack2
                     className={cn(
                       "size-4 flex-none",
                       isSelected ? "text-brand-hover" : "text-muted-foreground"
                     )}
                   />
-                  <span className="min-w-0 truncate font-medium text-foreground">
-                    {season.name}
-                  </span>
+                  {view === "compare" ? (
+                    <ComparisonValue
+                      names
+                      local={season.local_folder}
+                      remote={season.remote_folder}
+                    />
+                  ) : (
+                    <span className="min-w-0 font-medium text-foreground">{season.name}</span>
+                  )}
                   <NestedTag count={season.misplaced.length} status={season.status} />
                   <TitlesTag
                     count={seasonTitles?.[season.name]?.count ?? season.placeholders ?? 0}
                     ready={seasonTitles?.[season.name]?.ready ?? 0}
-                    className="hidden sm:inline-flex"
                   />
+                  <UpgradeTag count={season.counts.upgraded} />
                 </div>
-                {/* No Quality block here: a season is a folder, and quality is
-                    read out of file names. The switch disables that option
-                    while this list is showing rather than offering one that
-                    renders nothing. */}
-                {view === "compare" && <SeasonCompareBlock season={season} />}
               </Td>
-              <Td className="text-right font-mono text-[11px] text-foreground-3">
-                {season.counts.remote_total || season.counts.local_only || 0}
-              </Td>
-              <Td className="hidden text-right font-mono text-[11px] text-foreground-3 sm:table-cell">
-                {formatBytes(
-                  season.counts.remote_total > 0 ? season.remote_bytes : season.local_bytes
-                )}
-              </Td>
-              <Td className="hidden text-[11px] text-foreground-3 md:table-cell">
-                {relativeDate(season.remote_mtime)}
-              </Td>
+              {view === "compare" ? (
+                <SeasonComparison season={season} />
+              ) : (
+                <>
+                  <Td className="font-mono text-[0.8125rem] text-foreground-3">
+                    {season.counts.remote_total || season.counts.local_only || 0}
+                  </Td>
+                  <Td className="hidden font-mono text-[0.8125rem] text-foreground-3 sm:table-cell">
+                    {formatBytes(
+                      season.counts.remote_total > 0 ? season.remote_bytes : season.local_bytes
+                    )}
+                  </Td>
+                  <Td className="hidden text-[0.8125rem] text-foreground-3 md:table-cell">
+                    {relativeDate(season.remote_mtime)}
+                  </Td>
+                </>
+              )}
               <Td>
                 <StatusBadge status={season.status} />
               </Td>
@@ -673,6 +703,8 @@ interface EpisodeRowsProps {
   titles?: Record<string, TitleProposal>;
   /** Open what the file holds, read on both servers. */
   onDetails: (episode: ExploreEpisode) => void;
+  /** What a right click on a file opens. */
+  menuFor?: (episode: ExploreEpisode) => MenuSpec | null;
 }
 
 export function EpisodeRows({
@@ -685,6 +717,7 @@ export function EpisodeRows({
   onToggleAll,
   titles,
   onDetails,
+  menuFor,
 }: EpisodeRowsProps) {
   // Every file can be ticked, whether or not it is already in sync. A matching
   // file is still something you may want to rehearse, or fetch again because
@@ -694,7 +727,12 @@ export function EpisodeRows({
   const someSelected = !allSelected && episodes.some((e) => selected.has(e.code));
 
   return (
-    <table className="w-full table-fixed border-collapse">
+    <table
+      className={cn(
+        "ex-episodes w-full table-fixed border-collapse",
+        view === "compare" && "ex-compare"
+      )}
+    >
       <thead>
         <tr>
           <Th className={SELECT_COL}>
@@ -706,10 +744,13 @@ export function EpisodeRows({
               aria-label="Select every file"
             />
           </Th>
-          <Th className={NAME_COL}>Name</Th>
-          <Th className="hidden w-[72px] text-right sm:table-cell">Size</Th>
+          <Th className={NAME_COL}>
+            {view === "compare" ? <ComparisonHeading rows={episodes} /> : "Name"}
+          </Th>
+          <Th className="hidden w-[98px] sm:table-cell">Size</Th>
           <Th className="hidden w-[96px] md:table-cell">Modified</Th>
-          <Th className="w-[124px]">Sync</Th>
+          {view === "compare" && <Th>Copies</Th>}
+          <Th className="w-[142px]">Sync</Th>
           <Th className={DETAILS_COL}>
             <span className="sr-only">What’s inside</span>
           </Th>
@@ -719,6 +760,9 @@ export function EpisodeRows({
         {episodes.map((episode, index) => {
           const isSelected = selected.has(episode.code);
           const actionable = episode.label !== "IN_SYNC";
+          const proposal = episode.local_name ? titles?.[episode.local_name] : undefined;
+          const hasTitleIssue = episode.local_placeholder || proposal;
+          const compare = view === "compare";
           return (
             <Row
               key={`${episode.code}-${index}`}
@@ -729,6 +773,7 @@ export function EpisodeRows({
               onClick={(event) =>
                 onToggle(episode.code, index, (event as React.MouseEvent).shiftKey)
               }
+              menu={menuFor && (() => menuFor(episode))}
             >
               <TickCell
                 checked={isSelected}
@@ -736,26 +781,27 @@ export function EpisodeRows({
                 onToggle={() => onToggle(episode.code, index, false)}
               />
               <Td className={cn(NAME_COL, NAME_CELL)}>
-                {/* Centred, not top-aligned: the tick box in the gutter sits in
-                    the middle of the row, so an icon pinned to the first line of
-                    a wrapped name left the two visibly out of step. */}
-                <div className="flex min-w-0 items-center gap-2">
-                  <IconVideo
-                    className={cn(
-                      "size-4 flex-none",
-                      isSelected ? "text-brand-hover" : "text-muted-foreground"
-                    )}
-                  />
-                  <FileName episode={episode} view={view} />
+                <div className={view === "compare" ? "ex-compare-title" : "ex-file"}>
+                  {compare ? (
+                    episode.episode !== null &&
+                    episode.code && <span className="ex-episode-code">{episode.code}</span>
+                  ) : (
+                    <span className="min-w-0 text-foreground">
+                      <CodeInName name={episode.remote_name ?? episode.local_name ?? ""} />
+                    </span>
+                  )}
+                  {hasTitleIssue && (
+                    <TitlesTag count={1} title={!proposal ? "Title not checked yet" : undefined} />
+                  )}
                   {episode.renamed && (
-                    <span className="flex-none font-mono text-[9.5px] text-muted-foreground">
+                    <span className="flex-none font-mono text-[0.8125rem] text-muted-foreground">
                       renamed
                     </span>
                   )}
                   {episode.local_edited && (
                     <span
                       title="Its tracks were edited here: names tidied or subtitles removed"
-                      className="flex-none font-mono text-[9.5px] text-sky-300/90"
+                      className="flex-none font-mono text-[0.8125rem] text-sky-300/90"
                     >
                       tracks edited
                     </span>
@@ -763,29 +809,61 @@ export function EpisodeRows({
                   {/* An upgrade or a local-only file can be stranded too; the
                       Sync column already says so for a NESTED one. */}
                   {episode.local_nested && episode.label !== "NESTED" && (
-                    <span
-                      title={nestedWhere(episode.local_path)}
-                      className="flex-none font-mono text-[9.5px] text-amber-300"
-                    >
-                      nested folder
-                    </span>
+                    <NestedTag count={1} title={nestedWhere(episode.local_path)} />
                   )}
                 </div>
-                {(episode.local_placeholder ||
-                  (episode.local_name && titles?.[episode.local_name])) && (
-                  <NewTitleLine
-                    proposal={episode.local_name ? titles?.[episode.local_name] : undefined}
-                  />
+                {compare && (
+                  <div className="ex-compare-filename">
+                    <ComparisonValue
+                      names
+                      local={episode.local_name}
+                      remote={episode.remote_name}
+                    />
+                  </div>
                 )}
-                {view === "compare" && <CompareBlock episode={episode} />}
-                {view === "quality" && <QualityBlock episode={episode} />}
+                {proposal && <NewTitleLine proposal={proposal} />}
+                {compare &&
+                  episode.local_name &&
+                  episode.remote_name &&
+                  (episode.local_size !== episode.remote_size ||
+                    episode.local_name !== episode.remote_name) && (
+                    <details
+                      className="mt-1 cursor-auto text-[0.8125rem]"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <summary className="w-fit cursor-pointer text-foreground-2 hover:text-foreground">
+                        Quality from filenames
+                      </summary>
+                      <QualityBlock episode={episode} />
+                    </details>
+                  )}
               </Td>
-              <Td className="hidden text-right font-mono text-[11px] text-foreground-3 sm:table-cell">
-                {formatBytes(episode.remote_size ?? episode.local_size)}
-              </Td>
-              <Td className="hidden text-[11px] text-foreground-3 md:table-cell">
-                {relativeDate(episode.remote_mtime ?? episode.local_mtime)}
-              </Td>
+              {compare ? (
+                <>
+                  <Td>
+                    <CompareSize local={episode.local_size} remote={episode.remote_size} />
+                  </Td>
+                  <Td>
+                    <CompareDate episode={episode} />
+                  </Td>
+                  <Td className="ex-locations">
+                    <CopyLocations
+                      local={!!episode.local_name}
+                      remote={!!episode.remote_name}
+                      nested={episode.local_nested || episode.label === "NESTED"}
+                    />
+                  </Td>
+                </>
+              ) : (
+                <>
+                  <Td className="hidden font-mono text-[0.8125rem] text-foreground-3 sm:table-cell">
+                    {formatBytes(episode.remote_size ?? episode.local_size)}
+                  </Td>
+                  <Td className="hidden text-[0.8125rem] text-foreground-3 md:table-cell">
+                    {relativeDate(episode.remote_mtime ?? episode.local_mtime)}
+                  </Td>
+                </>
+              )}
               <Td>
                 <EpisodeLabel
                   label={episode.label}
@@ -813,36 +891,25 @@ export function EpisodeRows({
  * Under a file still named TBA: the name it would get, or why it has none yet.
  * From the last title check, so showing it asks Sonarr nothing.
  */
-function NewTitleLine({ proposal }: { proposal?: TitleProposal }) {
-  if (!proposal) {
-    return (
-      <p className="mt-1 pl-6 text-[11px] text-violet-300/80">
-        Still named TBA — not checked for a title yet
-      </p>
-    );
-  }
-  if (proposal.state === "ready" && proposal.new_name) {
-    return (
-      <p className="mt-1 flex min-w-0 items-start gap-1.5 pl-6 text-[11px]">
-        <span className="flex-none text-emerald-400">→</span>
-        <span className="min-w-0 break-words text-emerald-200" title={proposal.new_name}>
-          {proposal.new_name}
-        </span>
-        <span className="flex-none rounded border border-border/70 px-1 font-mono text-[9.5px] text-foreground-3 uppercase">
-          {proposal.source === "tmdb" ? "TMDB" : "Sonarr"}
-        </span>
-      </p>
-    );
-  }
+function NewTitleLine({ proposal }: { proposal: TitleProposal }) {
+  const newName = proposal.state === "ready" ? proposal.new_name : null;
+  const skipped = proposal.state === "skipped";
   return (
-    <p
-      className={cn(
-        "mt-1 pl-6 text-[11px]",
-        proposal.state === "skipped" ? "text-amber-300/90" : "text-violet-300/80"
+    <p className="mt-1 flex min-w-0 items-start gap-1.5 text-[0.8125rem]">
+      {newName ? (
+        <>
+          <span className="flex-none text-emerald-400">→</span>
+          <span className="min-w-0 break-words text-emerald-200" title={newName}>
+            {newName}
+          </span>
+          <TitleSourceTag source={proposal.source} />
+        </>
+      ) : (
+        <span className={skipped ? "text-amber-300" : "text-violet-200"}>
+          {skipped ? "Can’t rename — " : "Waiting for a title — "}
+          {proposal.reason}
+        </span>
       )}
-    >
-      {proposal.state === "skipped" ? "Can’t rename: " : "Waiting for a title — "}
-      {proposal.reason}
     </p>
   );
 }
@@ -853,80 +920,23 @@ function nestedWhere(path: string | null): string {
   }. Repair moves it into the season folder.`;
 }
 
-/**
- * A file's name and what it is.
- *
- * The whole filename is shown, with the episode code picked out inside it — the
- * name is the thing being looked at, and abbreviating it hid which of two
- * copies of an episode a row referred to.
- *
- * The format is pulled out into chips beside it. A Sonarr filename carries the
- * container, quality, languages and group at its very end, which is precisely
- * what a truncating cell cuts off, so the facts most needed to tell two files
- * apart were the ones guaranteed to disappear.
- */
-function FileName({ episode, view }: { episode: ExploreEpisode; view: ViewMode }) {
-  const name = episode.remote_name ?? episode.local_name ?? "";
-  const parsed = parseFilename(name, episode.episode === null);
-  const container = containerOf(name);
-  const chips = container ? [container, ...parsed.format] : parsed.format;
-
-  return (
-    <>
-      {/* These names run to a hundred characters and past two hundred at the
-          extreme, and the pane holding them is under three hundred pixels
-          wide, so the name wraps and is shown whole however many lines it
-          takes. Three lines is the ceiling: on a wide window a name fits on
-          one and rows stay at their normal height, and the cap stops a single
-          long name turning a row into a paragraph.
-
-          In the richer views this line is a heading for the two sides below
-          it, which carry the names in full and unclamped, so the clamp costs
-          nothing there. */}
-      <span className="line-clamp-3 min-w-0 flex-1 break-words text-foreground" title={name}>
-        <CodeInName name={name} />
-      </span>
-      {view !== "list" && <span className="sr-only">, shown in detail below</span>}
-      {chips.length > 0 && (
-        <span className="hidden flex-none items-center gap-1 md:inline-flex">
-          {chips.map((part) => (
-            <span
-              key={part}
-              className="rounded border border-border/70 px-1 py-px font-mono text-[9.5px] leading-[13px] text-foreground-3"
-            >
-              {part}
-            </span>
-          ))}
-        </span>
-      )}
-    </>
-  );
-}
-
-/** The filename, with `S01E02` in the accent colour so it can be found fast. */
-function CodeInName({ name }: { name: string }) {
-  const match = name.match(EPISODE_CODE);
-  if (!match || match.index === undefined) return <>{name}</>;
-  return (
-    <>
-      {name.slice(0, match.index)}
-      <span className="font-semibold text-brand-hover">{match[0]}</span>
-      {name.slice(match.index + match[0].length)}
-    </>
-  );
-}
-
 export function TableShell({
+  notices,
   loading,
   empty,
+  menu,
   children,
 }: {
   loading: boolean;
+  notices?: React.ReactNode;
   empty: string | null;
+  /** What a right click on the space around the rows opens. */
+  menu?: () => MenuSpec | null;
   children: React.ReactNode;
 }) {
-  return (
-    <ScrollArea className="min-h-0 flex-1">
+  const body = (
+    <>
+      {notices}
       {loading ? (
         <div className="flex flex-col gap-1.5 p-3">
           {[1, 2, 3, 4, 5, 6, 7].map((n) => (
@@ -938,17 +948,23 @@ export function TableShell({
       ) : (
         children
       )}
-    </ScrollArea>
+    </>
+  );
+  return (
+    <MenuScrollArea menu={menu} className="ex-table min-h-0 flex-1">
+      {body}
+    </MenuScrollArea>
   );
 }
 
-function Row({
+export function Row({
   children,
   onClick,
   cursor,
   selected,
   muted,
   view,
+  menu,
 }: {
   children: React.ReactNode;
   onClick?: (event: React.MouseEvent) => void;
@@ -956,29 +972,40 @@ function Row({
   selected?: boolean;
   muted?: boolean;
   view: ViewMode;
+  /** What a right click on the row opens. */
+  menu?: () => MenuSpec | null;
 }) {
+  const className = cn(
+    "group/row border-b border-border/60",
+    // A file that is already in sync reads as quieter, but it still answers
+    // a tap — it opens what can be done with it rather than doing nothing.
+    muted && "opacity-90",
+    onClick && "cursor-pointer hover:bg-elevated",
+    selected && "bg-brand/10 hover:bg-brand/15",
+    cursor && "shadow-[inset_0_0_0_1px_var(--brand)]",
+    // The row a menu is open for stays marked while the pointer is on the menu.
+    !selected && "data-[menu-open]:bg-elevated"
+  );
+  if (!menu) {
+    return (
+      <tr onClick={onClick} data-view={view} className={className}>
+        {children}
+      </tr>
+    );
+  }
   return (
-    <tr
-      onClick={onClick}
-      data-view={view}
-      className={cn(
-        "group/row border-b border-border/60",
-        // A file that is already in sync reads as quieter, but it still answers
-        // a tap — it opens what can be done with it rather than doing nothing.
-        muted && "opacity-70",
-        onClick && "cursor-pointer hover:bg-elevated",
-        selected && "bg-brand/10 hover:bg-brand/15",
-        cursor && "shadow-[inset_0_0_0_1px_var(--brand)]"
-      )}
+    <MenuTarget
+      menu={menu}
+      render={<tr onClick={onClick} data-view={view} className={className} />}
     >
       {children}
-    </tr>
+    </MenuTarget>
   );
 }
 
 function RowActions({ onSync }: { onSync: (event: React.MouseEvent) => void }) {
   return (
-    <div className="flex justify-end gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100">
+    <div className="flex justify-end gap-0.5 opacity-75 group-hover/row:opacity-100">
       <button
         type="button"
         title="Review and sync"
@@ -998,12 +1025,12 @@ function RowActions({ onSync }: { onSync: (event: React.MouseEvent) => void }) {
   );
 }
 
-function Th({ className, children }: { className?: string; children?: React.ReactNode }) {
+export function Th({ className, children }: { className?: string; children?: React.ReactNode }) {
   return (
     <th
       className={cn(
         "sticky top-0 z-2 h-[30px] border-b border-border bg-background pr-[11px] pl-3 text-left",
-        "font-mono text-[9.5px] font-semibold tracking-[0.1em] whitespace-nowrap text-foreground-3 uppercase",
+        "font-mono text-[0.8125rem] font-medium tracking-[0.1em] whitespace-nowrap text-foreground-3 uppercase",
         className
       )}
     >
@@ -1012,17 +1039,17 @@ function Th({ className, children }: { className?: string; children?: React.Reac
   );
 }
 
-function Td({ className, children }: { className?: string; children?: React.ReactNode }) {
+export function Td({ className, children }: { className?: string; children?: React.ReactNode }) {
   return (
     <td
       className={cn(
-        "overflow-hidden pr-[11px] pl-3 text-[12.5px] whitespace-nowrap text-foreground-2",
+        "overflow-hidden pr-[11px] pl-3 text-[0.8125rem] whitespace-nowrap text-foreground-2",
         // Fixed height in List, where every row is one line and a uniform rhythm
         // is the point. The richer views carry two sides in the name cell, so
         // the row is sized by its content and the other cells align to the top
         // rather than floating in the middle of a tall row.
-        "h-[38px] group-data-[view=compare]/row:h-auto group-data-[view=quality]/row:h-auto",
-        "group-data-[view=compare]/row:align-top group-data-[view=quality]/row:align-top",
+        "h-[38px] group-data-[view=compare]/row:h-auto",
+        "group-data-[view=compare]/row:align-top",
         className
       )}
     >

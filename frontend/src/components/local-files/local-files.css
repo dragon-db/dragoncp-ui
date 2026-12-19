@@ -1,0 +1,232 @@
+/*
+ * The review pop-up behind Explore's Local view (2.4.3).
+ *
+ * Built on the Remote space page's pop-up: the same `--rs-*` tokens, buttons
+ * and step list. Only what this pop-up adds is here, scoped to `.fm-pop`. The
+ * Local view itself is drawn with Explore's own classes, not these.
+ */
+
+.fm-pop .fm-acts {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.fm-pop a.btn {
+  text-decoration: none;
+}
+.fm-pop .fm-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.fm-pop .gate label {
+  font-weight: 500;
+  color: var(--rs-ink);
+}
+/* A list under one step of the review: companion files, files that stay. */
+.fm-pop .what .fm-wide {
+  grid-column: 1 / -1;
+  margin: 0.25rem 0 0;
+}
+/* The rows inside are not review steps: undo the step grid they inherit. */
+.fm-pop .what .fm-wide li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+  padding: 0.5rem 0.75rem;
+}
+.fm-pop .what .fm-wide .fine {
+  margin-top: 0.375rem;
+}
+.fm-pop .fm-stay {
+  color: var(--rs-warn);
+  font-family: inherit;
+}
+/*
+ * What a later sync does with this change. Shown above the steps, so it is
+ * read before the button is reached: an amber block, one headline per
+ * consequence, the detail under it.
+ */
+.fm-pop .fm-warn {
+  border-radius: var(--rs-r-sm);
+  background: var(--rs-warn-wash);
+  box-shadow:
+    inset 0 0 0 1px var(--rs-warn-line),
+    inset 0.25rem 0 0 var(--rs-warn);
+  padding: 0.875rem 1rem 0.875rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.fm-pop .fm-warn.grave {
+  background: var(--rs-bad-wash);
+  box-shadow: none;
+  padding-inline: 1rem;
+}
+.fm-pop .fm-warn h3,
+.fm-pop .fm-notes h3 {
+  margin: 0;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: var(--rs-t-sm);
+  font-weight: 500;
+}
+.fm-pop .fm-warn h3 {
+  color: var(--rs-warn);
+}
+.fm-pop .fm-warn.grave h3 {
+  color: var(--rs-bad);
+}
+.fm-pop .fm-warn ul,
+.fm-pop .fm-notes ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.fm-pop .fm-warn ul:empty {
+  display: none;
+}
+.fm-pop .fm-warn li,
+.fm-pop .fm-notes li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+}
+.fm-pop .fm-warn li b {
+  color: var(--rs-ink);
+  font-size: 1rem;
+}
+.fm-pop .fm-warn li span {
+  color: var(--rs-ink-2);
+}
+.fm-pop .fm-warn code {
+  font-family: var(--rs-mono);
+  color: var(--rs-ink);
+  overflow-wrap: anywhere;
+}
+/* What only informs: plain, after the steps. */
+.fm-pop .fm-notes {
+  border-radius: var(--rs-r-sm);
+  background: var(--rs-well);
+  box-shadow: inset 0 0 0 1px var(--rs-line-2);
+  padding: 0.875rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.fm-pop .fm-notes h3 {
+  color: var(--rs-ink-2);
+}
+.fm-pop .fm-notes li b {
+  color: var(--rs-ink);
+}
+.fm-pop .fm-notes li span {
+  color: var(--rs-ink-2);
+  font-size: var(--rs-t-sm);
+}
+
+/* A delete's one choice: kept in Backups, or gone for good. */
+.fm-pop .fm-choice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+.fm-pop .fm-choice button {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+  align-items: flex-start;
+  text-align: left;
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--rs-r-sm);
+  border: 1px solid var(--rs-line-2);
+  background: transparent;
+  color: var(--rs-ink-2);
+  cursor: pointer;
+  font: inherit;
+}
+.fm-pop .fm-choice button b {
+  color: var(--rs-ink);
+}
+.fm-pop .fm-choice button span {
+  font-size: var(--rs-t-sm);
+}
+.fm-pop .fm-choice button:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.fm-pop .fm-choice button:focus-visible {
+  outline: 2px solid var(--rs-brand-hover);
+  outline-offset: 2px;
+}
+.fm-pop .fm-choice button[aria-pressed="true"] {
+  border-color: var(--rs-brand-hover);
+  background: var(--rs-brand-soft);
+}
+.fm-pop .fm-choice button.risky[aria-pressed="true"] {
+  border-color: var(--rs-bad-line);
+  background: var(--rs-bad-wash);
+}
+.fm-pop .fm-choice button.risky[aria-pressed="true"] b {
+  color: var(--rs-bad);
+}
+
+/* ---- Phones ---- */
+@media (max-width: 860px) {
+  .fm-pop .fm-choice button {
+    padding: 0.625rem;
+    overflow-wrap: anywhere;
+  }
+  .rs-pop.fm-pop {
+    inset: auto 0 var(--ex-bottom, 0px);
+    width: 100%;
+    max-height: min(92dvh, calc(var(--ex-visible, 100dvh) - 0.75rem));
+    border-radius: 1rem 1rem 0 0;
+  }
+  .fm-pop .fm-form {
+    max-height: inherit;
+  }
+  .fm-pop .fm-form:has(#fm-name) .fine {
+    display: none;
+  }
+  .fm-pop .field {
+    font-size: 1rem;
+  }
+  .fm-pop .foot-row .fm-acts {
+    flex: 1 1 100%;
+  }
+  .fm-pop .foot-row .fm-acts .btn {
+    flex: 1;
+  }
+}
+
+@media (max-width: 23rem) {
+  .fm-pop .fm-choice {
+    grid-template-columns: 1fr;
+  }
+}
+
+:root[data-ex-short] .fm-pop .pop-body {
+  gap: 0.75rem;
+  padding: 1rem;
+}
+:root[data-ex-short] .fm-pop .pop-foot {
+  padding: 0.75rem 1rem;
+}
+:root[data-ex-short] .fm-pop .pw {
+  gap: 0.5rem;
+}
+
+@media (32rem <= width <= 760px) {
+  :root[data-ex-short] .fm-pop .pw {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  :root[data-ex-short] .fm-pop .pw > div {
+    grid-column: auto;
+  }
+}

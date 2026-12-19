@@ -1,0 +1,1741 @@
+/* Shared chrome. The app shell supplies the page title and the viewport height. */
+.explore,
+.ex-dialog {
+  --foreground-2: #b4b4be;
+  --foreground-3: var(--foreground-2);
+  --muted-foreground: var(--foreground-2);
+  --control-line: rgb(255 255 255 / 0.13);
+  --well: #121214;
+  --sidebar: #1a1a1d;
+  --elevated: #222226;
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.explore {
+  --tree-width: clamp(20rem, 27%, 32rem);
+  --actions-width: 21rem;
+  container: explore / inline-size;
+  overflow-y: auto;
+  color-scheme: dark;
+}
+:is(.explore, .ex-dialog) :is(button, [role="button"], select):focus-visible {
+  outline: 2px solid var(--brand-hover);
+  outline-offset: -2px;
+}
+:is(.explore, .ex-dialog) [data-slot="button"] {
+  font-size: 0.875rem;
+  font-weight: 500;
+  min-height: 2.125rem;
+}
+/* Keep search beside the library controls whenever the list has room.
+   The filter menu replaces the chips before they could crowd out search. */
+.ex-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  min-height: 3.375rem;
+  background: var(--sidebar);
+  align-items: center;
+  gap: 0.875rem;
+  padding-inline: 1rem;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.ex-nav,
+.ex-nav nav,
+.ex-switch,
+.ex-header button,
+.ex-filters,
+.ex-filters label,
+.ex-filters [role="group"],
+.ex-modes,
+.ex-back {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.ex-nav,
+.ex-nav nav {
+  gap: 1rem;
+}
+.ex-header button,
+.ex-header select,
+.ex-filters label,
+.ex-back {
+  height: 2.125rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--foreground-2);
+  white-space: nowrap;
+  border-radius: 0.5rem;
+  padding: 0 0.625rem;
+}
+.ex-header svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+.ex-header button:not(:disabled):hover,
+.ex-back:hover,
+.ex-modes button:not(:disabled, [aria-pressed="true"]):hover {
+  color: var(--foreground);
+  background: var(--elevated);
+}
+.ex-header button:disabled {
+  opacity: 0.6;
+}
+.ex-nav nav button {
+  height: 3.375rem;
+  padding: 0 0.125rem;
+  border-radius: 0;
+  font: 500 0.9375rem var(--font-display);
+}
+.ex-nav nav [aria-current] {
+  box-shadow: inset 0 -2px var(--brand-hover);
+  color: var(--foreground);
+}
+.ex-switch,
+.ex-modes {
+  background: var(--well);
+  border: 1px solid var(--control-line);
+  border-radius: 0.5rem;
+  padding: 0.125rem;
+  gap: 0.125rem;
+}
+.ex-switch button,
+.ex-modes button {
+  height: 1.75rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  padding-inline: 0.5rem;
+  border-radius: 0.375rem;
+}
+.ex-switch [aria-pressed="true"],
+.ex-modes [aria-pressed="true"] {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--brand) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 45%, transparent);
+}
+.ex-modes [aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brand) 32%, var(--well));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 70%, transparent);
+}
+.ex-sync {
+  display: contents;
+}
+.ex-health {
+  font-size: 0.8125rem;
+  color: var(--foreground-2);
+  white-space: nowrap;
+}
+.ex-header .ex-refresh,
+.ex-header .ex-sort,
+.ex-header select,
+.ex-filters label {
+  border: 1px solid var(--control-line);
+  background: var(--well);
+}
+.ex-header .ex-refresh,
+.ex-header .ex-sort {
+  background: var(--elevated);
+  color: var(--foreground);
+}
+.ex-header .ex-refresh:not(:disabled):hover,
+.ex-header .ex-sort:hover,
+.ex-back:hover {
+  background: #2b2b30;
+}
+.ex-header select {
+  min-width: 0;
+  color: var(--foreground);
+}
+.ex-nav select,
+.ex-filters [role="group"] {
+  display: none;
+}
+.ex-filters {
+  gap: 0.625rem;
+}
+.ex-filters label {
+  flex: 1;
+  min-width: 7rem;
+  max-width: 32rem;
+}
+.ex-filters label:focus-within {
+  border-color: var(--brand-hover);
+}
+.ex-filters input {
+  width: 100%;
+  min-width: 0;
+  outline: none;
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+.ex-filters [role="group"] {
+  gap: 0.25rem;
+  overflow-x: auto;
+}
+.ex-filters [role="group"] button {
+  gap: 0.375rem;
+  border: 1px solid transparent;
+  padding-inline: 0.5rem;
+  font-size: 0.8125rem;
+}
+.ex-filters button span {
+  min-width: 1.25rem;
+  line-height: 1.25rem;
+  border-radius: 0.3125rem;
+  padding-inline: 0.25rem;
+  font-size: 0.8125rem;
+  background: var(--well);
+  color: var(--foreground-2);
+}
+.ex-filter-menu {
+  position: relative;
+  min-width: 0;
+}
+.ex-filter-menu svg {
+  display: none;
+}
+.ex-filter-menu select {
+  width: 100%;
+}
+@container explore (width >= 57rem) {
+  .ex-filter-menu svg {
+    display: block;
+    pointer-events: none;
+    position: absolute;
+    top: 50%;
+    left: 0.625rem;
+    transform: translateY(-50%);
+    color: var(--foreground-2);
+  }
+  .ex-filter-menu select {
+    padding-left: 2rem;
+  }
+  .ex-filter-menu {
+    flex-shrink: 0;
+  }
+  .ex-filters {
+    border-left: 1px solid var(--control-line);
+    padding-left: 0.875rem;
+  }
+  .ex-health:not(:empty) {
+    border-left: 1px solid var(--control-line);
+    padding-left: 0.75rem;
+  }
+}
+.ex-filters button[aria-pressed="true"] {
+  color: var(--foreground);
+  border-color: var(--border);
+  background: var(--elevated);
+}
+@container explore (width >= 122rem) {
+  .ex-filters [role="group"] {
+    display: flex;
+  }
+  .ex-filter-menu {
+    display: none;
+  }
+}
+@container explore (width < 113rem) {
+  .ex-nav nav svg {
+    display: none;
+  }
+}
+@container explore (width < 72rem) {
+  .ex-nav nav {
+    display: none;
+  }
+  .ex-nav select {
+    display: block;
+  }
+}
+@container explore (width < 67rem) {
+  .ex-refresh span {
+    display: none;
+  }
+  .ex-header,
+  .ex-nav {
+    gap: 0.5rem;
+  }
+}
+@container explore (width < 57rem) {
+  .ex-header {
+    grid-template-columns: 1fr auto auto;
+    padding: 0.5rem 0.75rem;
+  }
+  .ex-filters {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+  .ex-filters label {
+    max-width: none;
+  }
+  .ex-nav select,
+  .ex-filters label {
+    min-width: 0;
+    flex: 1;
+  }
+  .ex-header button,
+  .ex-header select,
+  .ex-filters label {
+    height: 2.375rem;
+    padding-inline: 0.5rem;
+  }
+  .ex-switch button {
+    height: 2rem;
+  }
+  .ex-filters input {
+    font-size: 1rem;
+  }
+}
+@container explore (width < 41rem) {
+  .ex-health {
+    display: none;
+  }
+  .ex-header {
+    grid-template-columns: 1fr auto;
+  }
+  .ex-filters {
+    gap: 0.5rem;
+  }
+  .ex-header button,
+  .ex-header select,
+  .ex-filters label {
+    padding-inline: 0.375rem;
+    gap: 0.3125rem;
+  }
+  .ex-header .ex-refresh {
+    padding: 0 0.625rem;
+  }
+  .ex-filter-menu {
+    max-width: 39%;
+  }
+}
+@container explore (width < 23rem) {
+  .ex-switch svg,
+  .ex-sort svg,
+  .ex-filters label svg {
+    display: none;
+  }
+}
+
+/* A full library contracts to a navigator when a title opens. */
+.ex-work {
+  min-height: 14rem;
+}
+.ex-tree {
+  container: tree / inline-size;
+  /* The headings and every level of the tree share the same trailing columns. */
+  --remote-columns: max(16rem, 36cqi) 5.5rem 8.5rem;
+  --local-status: 12.5rem;
+  --local-meta: 11rem 6.75rem;
+  --local-gap: 1.25rem;
+  flex: 1;
+}
+.explore[data-open="true"] .ex-tree {
+  flex: 0 0 var(--tree-width);
+}
+.ex-work > .ex-actions {
+  width: var(--actions-width);
+}
+
+/* In an open library, keep the toolbar on the same boundaries as the panes.
+   Below 2xl the actions are in a dialog, so refresh only needs its own width. */
+@media (width >= 64rem) {
+  @container explore (width >= 57rem) {
+    .explore[data-open="true"] .ex-header {
+      grid-template-columns: var(--tree-width) minmax(0, 1fr) var(--sync-width, auto);
+      padding-inline: 0;
+      column-gap: 0;
+    }
+    .explore[data-open="true"] .ex-nav {
+      container: library-nav / inline-size;
+      justify-content: space-between;
+      gap: 0.5rem;
+      height: 2.125rem;
+      padding-inline: 1rem;
+      border-right: 1px solid var(--control-line);
+    }
+    .explore[data-open="true"] .ex-filters {
+      border-left: none;
+      padding-inline: 0.75rem;
+    }
+    .explore[data-open="true"] .ex-filters label {
+      min-width: 0;
+    }
+    .explore[data-open="true"] .ex-sync {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.75rem;
+      padding-inline: 1rem;
+      border-left: 1px solid var(--control-line);
+    }
+    .explore[data-open="true"] .ex-health {
+      border-left: none;
+      padding-left: 0;
+    }
+  }
+}
+@media (width >= 96rem) {
+  .explore {
+    --sync-width: var(--actions-width);
+  }
+}
+@container library-nav (width < 29rem) {
+  .ex-nav nav svg {
+    display: none;
+  }
+}
+@container library-nav (width < 25rem) {
+  .ex-nav nav {
+    display: none;
+  }
+  .ex-nav select {
+    display: block;
+  }
+}
+@container explore (57rem <= width < 61rem) {
+  /* Leave room for search while the sync check is running. */
+  .explore[data-open="true"] .ex-filters svg {
+    display: none;
+  }
+  .explore[data-open="true"] .ex-filter-menu select {
+    padding-left: 0.625rem;
+  }
+}
+.ex-treehead,
+.ex-path {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 3.125rem;
+  flex: none;
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--border);
+  padding: 0.375rem 1rem;
+}
+.ex-treehead > span,
+.ex-treehead > .ex-library-info {
+  font: 500 0.9375rem var(--font-display);
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--foreground);
+}
+.ex-treehead > span.ex-total {
+  font: 500 0.8125rem/1.375rem var(--font-sans);
+  background: var(--elevated);
+  border-radius: 0.375rem;
+  padding-inline: 0.4375rem;
+  color: var(--foreground-2);
+}
+.ex-treehead button:not([role="checkbox"], .ex-library-info) {
+  order: 2;
+  margin-left: auto;
+}
+.ex-treehead:has([data-slot="button"]) .ex-expand-all {
+  margin-left: 0;
+}
+
+.ex-columns {
+  display: none;
+}
+@container tree (width >= 72rem) {
+  .ex-columns {
+    display: grid;
+    align-items: center;
+    flex: none;
+    order: 3;
+    grid-template-columns: var(--local-status) var(--local-meta);
+    column-gap: var(--local-gap);
+    margin-left: auto;
+    margin-right: 2.6875rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--foreground-2);
+  }
+  .ex-treehead button:not([role="checkbox"], .ex-library-info) {
+    margin-left: 0.5rem;
+  }
+  .ex-remote .ex-columns {
+    grid-template-columns: var(--remote-columns);
+    column-gap: 0.625rem;
+    margin-right: 0;
+  }
+  .ex-tree:not(.ex-remote) .ex-title {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--local-status);
+  }
+  .ex-entry .ex-tags {
+    justify-content: start;
+    max-width: none;
+  }
+  .ex-meta > span:first-child > span {
+    display: none;
+  }
+}
+@container tree (width < 27rem) {
+  .ex-treehead:has([data-slot="button"]) .ex-expand-all span {
+    display: none;
+  }
+}
+@media (max-width: 63.999rem), (pointer: coarse) {
+  .ex-tree:not(.ex-remote) {
+    --thread-y: 20px;
+  }
+}
+.ex-tree:not(.ex-remote) .explore-row {
+  padding-block: 0.625rem;
+  min-height: 3.25rem;
+}
+.explore-group + .explore-group {
+  border-top: 1px solid var(--border);
+}
+.ex-entry {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 0.1875rem;
+}
+.ex-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.ex-title > span:first-child {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ex-tags {
+  display: flex;
+  gap: 0.3125rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.ex-tags:empty {
+  display: none;
+}
+.ex-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--foreground-2);
+  font-size: 0.8125rem;
+}
+.ex-meta > span:first-child {
+  white-space: normal;
+}
+.ex-toggle {
+  padding: 0.5rem;
+  margin: -0.25rem -0.5rem 0;
+}
+.ex-tick {
+  width: 2rem;
+  padding: 0.1875rem 0.375rem;
+  flex: none;
+}
+.explore[data-open="false"] .ex-tree:has(.ex-tick) .explore-group {
+  --thread-x: 77.25px;
+}
+@container tree (width <= 48rem) {
+  .ex-title {
+    flex-wrap: wrap;
+    gap: 0.125rem 0.5rem;
+  }
+  .ex-title > span:first-child {
+    flex: 1 0 auto;
+    max-width: 100%;
+  }
+}
+@container tree (width > 48rem) {
+  .ex-entry {
+    grid-template-columns: minmax(0, 1fr) var(--local-meta);
+    align-items: center;
+    gap: var(--local-gap);
+  }
+  .ex-title > span:first-child {
+    flex: 1;
+  }
+  .ex-tags {
+    justify-content: end;
+    max-width: 60%;
+  }
+  .ex-meta {
+    grid-column: 2 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    column-gap: inherit;
+    font-size: 0.875rem;
+  }
+  .ex-tree:not(.ex-remote) .explore-row {
+    align-items: center;
+    padding-inline-end: 1rem;
+  }
+  .ex-toggle,
+  .ex-tick,
+  .explore-row > svg {
+    margin-block: 0;
+    padding-block: 0;
+  }
+  .ex-toggle {
+    padding-block: 0.5rem;
+  }
+}
+/* Both trees share the folder centre and branch geometry in index.css.
+   Local adds a checkbox column at the library root. */
+.ex-branch {
+  position: relative;
+  margin-left: calc(var(--thread-x) - var(--thread-kid-x));
+}
+.explore-kid::before,
+.explore-kid::after,
+.explore-group > .explore-row::after {
+  pointer-events: none;
+}
+.explore-thread-hit {
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: 1.75rem;
+  cursor: pointer;
+}
+.ex-remote-list {
+  padding: 0.375rem;
+}
+.explore-group {
+  padding-block: 0.125rem;
+}
+.ex-treehead .ex-expand-all {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding-inline: 0.5rem;
+  height: 2rem;
+  font-size: 0.8125rem;
+  color: var(--foreground-2);
+  border-radius: 0.5rem;
+}
+.ex-expand-all svg {
+  width: 1rem;
+  height: 1rem;
+}
+.ex-expand-all:hover,
+.ex-expand:hover {
+  color: var(--foreground);
+  background: var(--elevated);
+}
+.ex-series-line {
+  position: relative;
+  display: flex;
+  padding: 0;
+}
+.ex-expand {
+  width: 29px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  color: var(--foreground-2);
+  border-radius: inherit;
+}
+.ex-remote-row {
+  display: grid;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-areas: "icon name state" ". info size";
+  align-items: start;
+  gap: 0.125rem 0.5rem;
+  text-align: left;
+  padding: 0.375rem 0.625rem 0.375rem 0;
+  color: var(--foreground-2);
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+.ex-branch .ex-remote-row,
+.ex-remote-row:first-child {
+  padding-left: 6px;
+}
+.ex-node-icon {
+  grid-area: icon;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+.ex-remote-name {
+  grid-area: name;
+  color: var(--foreground);
+  font-weight: 500;
+  font-size: 0.9375rem;
+}
+.ex-remote-info {
+  grid-area: info;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.375rem;
+}
+.ex-remote-age::before {
+  content: "·";
+  margin-right: 0.375rem;
+}
+.ex-remote-info > span {
+  white-space: nowrap;
+}
+.ex-remote-info > span[title] {
+  line-height: 1.25;
+  padding: 0 0.25rem;
+}
+.ex-remote-size {
+  grid-area: size;
+  justify-self: end;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.ex-remote-state {
+  grid-area: state;
+  justify-self: end;
+}
+.ex-remote .explore-row {
+  border-radius: 0.5rem;
+}
+.ex-remote .explore-row:hover {
+  background: var(--elevated);
+}
+.ex-remote .explore-group[data-active="true"] .ex-node-icon {
+  color: var(--brand-hover);
+}
+.ex-remote .explore-group[data-active="true"] .ex-series-line {
+  background-color: color-mix(in srgb, var(--brand) 7%, transparent);
+}
+.ex-remote .explore-group .ex-series-line:has([aria-current]),
+.ex-remote .explore-kid .explore-row[aria-current] {
+  background-color: color-mix(in srgb, var(--brand) 18%, var(--sidebar));
+  box-shadow: inset 0 0 0 1px var(--brand);
+}
+@container tree (width < 24rem) {
+  .ex-remote-row {
+    gap: 0.125rem 0.375rem;
+    padding-right: 0.375rem;
+  }
+  .ex-remote-name {
+    font-size: 0.875rem;
+  }
+  .ex-remote-state {
+    padding-inline: 0.25rem;
+  }
+  .ex-remote-info > .ex-remote-count {
+    white-space: normal;
+  }
+}
+@container tree (width >= 48rem) {
+  .ex-remote-row {
+    grid-template-columns: 16px minmax(0, 1fr) var(--remote-columns);
+    grid-template-areas: "icon name info size state";
+    column-gap: 0.625rem;
+    padding-block: 0.5rem;
+  }
+  .ex-remote-size,
+  .ex-remote-state {
+    justify-self: start;
+  }
+  .ex-remote-info {
+    gap: 0.25rem 0.625rem;
+  }
+  .explore-group {
+    --thread-y: 18px;
+  }
+  .ex-tree:not(.ex-remote) .explore-group {
+    --thread-y: 20px;
+  }
+}
+@media (pointer: coarse) {
+  .ex-expand {
+    width: 37px;
+  }
+  .ex-remote {
+    --thread-x: 44.25px;
+  }
+}
+
+.ex-path {
+  flex-wrap: wrap;
+  padding-inline: 0.75rem;
+  gap: 0.375rem;
+  max-height: 28%;
+  overflow: auto;
+}
+.ex-path > div {
+  height: auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+.ex-path > div:first-child {
+  flex: 1 1 10rem;
+}
+.ex-path > div:last-child {
+  margin-left: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.ex-path nav {
+  font-size: 0.9375rem;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ex-path nav > * {
+  max-width: 100%;
+}
+.ex-path nav button {
+  text-align: left;
+}
+.ex-back {
+  border: 1px solid var(--control-line);
+  padding: 0 0.5rem;
+  background: var(--elevated);
+  flex: none;
+}
+.ex-path > div:last-child > span {
+  font-family: var(--font-sans);
+}
+.ex-footer {
+  font-size: 0.8125rem;
+}
+.ex-footer > span:last-child {
+  font-family: var(--font-sans);
+}
+.ex-picks {
+  padding: 0.375rem;
+  flex: none;
+}
+.ex-picks button {
+  min-height: 2.25rem;
+  min-width: 2rem;
+}
+.ex-picks > div {
+  box-shadow: none;
+  border-radius: 0.75rem;
+}
+.ex-picks > div > button {
+  border-radius: 0.5rem;
+}
+.ex-actions {
+  background: var(--sidebar);
+}
+.ex-subject {
+  padding: 1rem;
+  max-height: 28%;
+  overflow: auto;
+}
+.ex-subject h2 {
+  font-size: 1.1875rem;
+}
+.ex-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+}
+.ex-dialog .ex-subject {
+  padding-right: 3rem;
+}
+.ex-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+  font-size: 0.8125rem;
+}
+.ex-facts dt,
+.ex-facts dd span {
+  color: var(--foreground-2);
+}
+.ex-facts dd {
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+.ex-facts dd span {
+  font-weight: 400;
+}
+.ex-inspector .ex-breakdown {
+  flex-wrap: wrap;
+  font-family: var(--font-sans);
+  gap: 0.375rem 0.75rem;
+}
+.ex-inspector section {
+  gap: 0.375rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+.ex-inspector section > p:first-child {
+  font: 500 0.9375rem/1.5 var(--font-display);
+  color: var(--foreground);
+  margin-bottom: 0.125rem;
+}
+.ex-action,
+.ex-inspector button[aria-expanded] {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5625rem 0.625rem;
+  width: 100%;
+  font-size: 0.875rem;
+  color: var(--foreground);
+  text-align: left;
+  border-radius: 0.5rem;
+}
+.ex-action {
+  border: 1px solid var(--border);
+  background: var(--elevated);
+}
+.ex-action > span {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.375;
+}
+.ex-action > span > span {
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 0.8125rem;
+  color: var(--foreground-2);
+}
+.ex-action svg,
+.ex-inspector button[aria-expanded] svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  color: var(--foreground-2);
+}
+.ex-action svg:last-child,
+.ex-inspector button[aria-expanded] svg:last-child {
+  margin-left: auto;
+}
+.ex-action:disabled {
+  cursor: not-allowed;
+  background: var(--well);
+  color: var(--foreground-2);
+}
+.ex-inspector button[aria-expanded]:hover,
+.ex-action:not(:disabled):hover {
+  background: #2b2b30;
+  border-color: var(--control-line);
+}
+.ex-action[data-tone="primary"] {
+  background: var(--brand);
+  color: white;
+}
+.ex-action[data-tone="primary"]:not(:disabled):hover {
+  background: var(--brand-hover);
+}
+.ex-action[data-tone="primary"] :is(svg, span) {
+  color: inherit;
+}
+.ex-action[data-tone="danger"] :is(svg:first-child, strong) {
+  color: #fda4af;
+}
+.ex-action[data-tone="danger"]:not(:disabled):hover {
+  background: rgb(251 113 133 / 0.1);
+  border-color: rgb(251 113 133 / 0.32);
+}
+.ex-state {
+  line-height: 1.125rem;
+  border-radius: 999px;
+  padding-inline: 0.5rem;
+}
+.ex-state.ex-unavailable {
+  padding-inline-start: 0;
+}
+.ex-remote-state {
+  padding-block: 0;
+}
+/* Issue colors follow a file from the filters through the tree and inspector.
+   Opaque fills keep their contrast on selected rows. */
+[data-issue="partial"] {
+  --issue-color: #ffd65c;
+  --issue-fill: #493714;
+}
+[data-issue="missing"],
+.ex-missing {
+  --issue-color: #ff99ad;
+  --issue-fill: #4b1e2b;
+}
+[data-issue="repair"] {
+  --issue-color: #ffad70;
+  --issue-fill: #492713;
+}
+[data-issue="upgrade"] {
+  --issue-color: #80d9ff;
+  --issue-fill: #11394e;
+}
+[data-issue="titles"] {
+  --issue-color: #ddbdff;
+  --issue-fill: #48256c;
+}
+:is(.explore, .ex-dialog) [data-issue] {
+  color: var(--issue-color);
+  font-weight: 400;
+  background-color: var(--issue-fill);
+  border-color: color-mix(in srgb, var(--issue-color) 62%, var(--issue-fill));
+}
+.ex-ready {
+  padding-inline: 0.25rem;
+  border-radius: 0.1875rem;
+  background: var(--issue-color);
+  color: var(--issue-fill);
+  line-height: 1rem;
+}
+.ex-breakdown [data-issue] {
+  padding-inline: 0.375rem;
+  border-radius: 0.25rem;
+  white-space: nowrap;
+}
+.ex-dialog,
+.fm-pop {
+  color-scheme: dark;
+  scrollbar-color: #585862 transparent;
+}
+.ex-dialog {
+  /* Follow the keyboard directly. Animating height leaves the field behind. */
+  transition-property: opacity, transform;
+  box-shadow: 0 1rem 4rem #0009;
+}
+.ex-dialog,
+.fm-pop .pop-body,
+.ex-dialog :is(.overflow-y-auto, .track-options, .track-preview) {
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.ex-dialog [data-slot="dialog-title"] {
+  overflow-wrap: anywhere;
+}
+.ex-dialog input {
+  min-width: 0;
+}
+@media (max-width: 63.999rem) {
+  .explore[data-open="true"] .ex-filters {
+    display: none;
+  }
+  .ex-footer {
+    display: none;
+  }
+  .ex-work {
+    min-height: 21rem;
+  }
+  .ex-path {
+    max-height: 40%;
+  }
+}
+@media (max-width: 860px) {
+  .ex-dialog {
+    top: auto;
+    bottom: var(--ex-bottom, 0px);
+    translate: -50% 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 1rem 1rem 0 0;
+    max-height: min(94dvh, calc(var(--ex-visible, 100dvh) - 0.75rem));
+    padding-bottom: env(safe-area-inset-bottom);
+    overflow-y: auto;
+  }
+  .ex-dialog input {
+    font-size: 1rem;
+  }
+  .ex-dialog:not(.ex-actions) > [data-slot="dialog-header"] {
+    padding-right: 2rem;
+  }
+  .ex-picks > div {
+    gap: 0.25rem;
+    padding-left: 0.75rem;
+  }
+  .ex-picks [data-slot="button"] {
+    padding-inline: 0.5rem;
+  }
+}
+/* Respond to space left by the navigator and actions, even on a wide monitor. */
+.ex-work > div {
+  container: files / inline-size;
+}
+.ex-table th {
+  height: 2.25rem;
+  background: var(--well);
+  font: 500 0.8125rem var(--font-sans);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.ex-table td {
+  height: 3rem;
+  font-family: var(--font-sans);
+}
+.ex-file {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.ex-file > span:first-of-type {
+  font-size: 0.9375rem;
+  flex: 1 1 min(75%, 20rem);
+  overflow-wrap: anywhere;
+}
+.ex-episodes .ex-file > span:first-of-type {
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.ex-episode-code {
+  color: color-mix(in srgb, var(--brand-hover) 32%, var(--foreground));
+  font: 500 0.8125rem var(--font-mono);
+}
+.ex-table tbody tr:hover {
+  background-color: var(--elevated);
+}
+.ex-table tbody button:not([role="checkbox"]):hover {
+  background: rgb(255 255 255 / 0.1);
+}
+.ex-table td:nth-child(2) {
+  white-space: normal;
+}
+.ex-table td:nth-child(2) > div {
+  overflow-wrap: anywhere;
+}
+@container files (width < 52rem) {
+  .ex-table :is(.ex-seasons, .ex-episodes):not(.ex-compare) :is(th, td):nth-last-child(3) {
+    display: none;
+  }
+  .ex-path > div:last-child > span {
+    display: none;
+  }
+}
+@container files (width < 42rem) {
+  .ex-table table,
+  .ex-table tbody,
+  .ex-table thead {
+    display: block;
+  }
+  .ex-table tr {
+    display: grid;
+    grid-template-columns: 2.25rem minmax(0, 1fr) auto 2.5rem;
+    align-items: center;
+    padding: 0.5rem 0;
+  }
+  .ex-table tr > * {
+    height: auto;
+    padding: 0 0.25rem;
+    font-size: 0.8125rem;
+  }
+  .ex-table tr > :first-child {
+    grid-row: 1/3;
+    justify-self: center;
+  }
+  .ex-table tr > :first-child > div {
+    padding-right: 0;
+  }
+  .ex-table tr > :nth-child(2) {
+    grid-area: 1/2/2/4;
+    padding-bottom: 0.375rem;
+  }
+  .ex-table tr > :last-child {
+    grid-column: 4;
+    grid-row: 1/3;
+    justify-self: center;
+  }
+  .ex-table tr > :nth-child(3) {
+    grid-row: 2;
+    grid-column: 2;
+    text-align: left;
+    display: block;
+  }
+  .ex-table tr > :nth-last-child(2) {
+    grid-row: 2;
+    grid-column: 3;
+    text-align: right;
+  }
+  .ex-table .ex-seasons:not(.ex-compare) tr > :nth-child(4) {
+    display: none;
+  }
+  .ex-table .ex-seasons:not(.ex-compare) tbody tr > :nth-child(3):after {
+    content: " items";
+  }
+  .ex-table thead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--well);
+  }
+  .ex-table thead tr {
+    border-bottom: 1px solid var(--border);
+  }
+  .ex-table thead tr > th {
+    border: none;
+    padding-bottom: 0;
+  }
+  .ex-table thead tr > th:nth-child(n + 3) {
+    display: none;
+  }
+  .ex-table .ex-file > span:first-of-type {
+    flex-basis: 80%;
+  }
+  .ex-table .ex-local-compare th:nth-child(2) {
+    grid-column: 2/-1;
+    white-space: normal;
+  }
+  .ex-table .ex-local-compare td:nth-child(4) {
+    display: none;
+  }
+  .ex-path > div:last-child {
+    margin: 0 0 0 auto;
+  }
+  .ex-path > div:last-child:has(.ex-modes) {
+    width: 100%;
+  }
+  .ex-path .ex-modes {
+    order: -1;
+    margin-right: auto;
+  }
+  .ex-modes svg {
+    display: none;
+  }
+  .ex-modes button {
+    height: 2rem;
+  }
+  .ex-work [role="status"]:not(.ex-compare-heading) {
+    padding: 0.5rem 0.75rem;
+    gap: 0.5rem;
+  }
+}
+
+/* Compare keeps each fact in its own column. Only differing values form pairs. */
+.ex-copies {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1.125rem);
+  align-items: center;
+  justify-items: center;
+  flex: none;
+  gap: 0.25rem;
+  color: var(--foreground-2);
+}
+.ex-copies svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.ex-locations .ex-copies {
+  vertical-align: middle;
+}
+.ex-compare-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.875rem;
+  white-space: nowrap;
+  line-height: 1.25rem;
+}
+.ex-table .ex-compare thead th {
+  height: auto;
+  min-height: 2rem;
+  padding-block: 0.375rem;
+}
+.ex-compare-title,
+.ex-size-delta,
+.ex-pair > span {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.ex-compare-title {
+  flex-wrap: wrap;
+  min-height: 1.5rem;
+  line-height: 1.125rem;
+  color: var(--foreground);
+}
+.ex-compare-title:empty {
+  display: none;
+}
+.ex-size-delta {
+  color: #ffd479;
+  line-height: 1.25rem;
+}
+.ex-compare-title .ex-episode-code {
+  color: var(--foreground);
+  font-size: 0.875rem;
+}
+.ex-compare-title:not(:empty) + .ex-compare-filename {
+  margin-top: 0.1875rem;
+}
+.ex-compare-filename {
+  line-height: 1.45;
+  color: var(--foreground-2);
+}
+.ex-copy-label {
+  flex: none;
+  width: 3rem;
+}
+.ex-pair {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+  color: #ffd479;
+}
+.ex-pair > span {
+  align-items: flex-start;
+  line-height: 1.25rem;
+  gap: 0.3125rem;
+}
+.ex-compare td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5rem;
+}
+@container files (width >= 42rem) {
+  .ex-compare,
+  .ex-compare thead,
+  .ex-compare tbody {
+    display: block;
+  }
+  .ex-compare thead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+  .ex-compare tr {
+    display: grid;
+    grid-template-columns: 2.25rem minmax(0, 1fr) 6.5rem 8rem 4.75rem 8rem 2.25rem;
+  }
+  .ex-compare.ex-seasons tr {
+    grid-template-columns: 2.25rem minmax(0, 1fr) 5rem 7rem 8rem 8.875rem 4.75rem;
+  }
+  .ex-compare tr > * {
+    width: auto;
+    min-width: 0;
+  }
+  .ex-table .ex-compare th {
+    display: flex;
+    align-items: center;
+  }
+  .ex-table .ex-compare td {
+    height: auto;
+    padding-block: 0.5rem;
+  }
+  .ex-compare td:first-child > div {
+    padding-block: 0.25rem;
+  }
+  .ex-compare td:last-child button {
+    height: 1.5rem;
+  }
+  /* Wrap each filename independently. Its size and time start on the same
+     line, even when the previous copy took several lines. */
+  .ex-episodes.ex-compare tr:has(.ex-compare-filename .ex-pair) {
+    grid-template-rows: auto auto auto auto auto;
+    grid-auto-flow: column;
+    & td {
+      grid-row: 1 / -1;
+    }
+    & td:nth-child(2),
+    & td:has(> .ex-pair),
+    & .ex-compare-filename,
+    & .ex-pair {
+      display: grid;
+      grid-template-rows: subgrid;
+    }
+    & .ex-compare-filename,
+    & td > .ex-pair {
+      grid-row: 2 / 4;
+      margin-top: 0.1875rem;
+    }
+    & .ex-compare-filename .ex-pair {
+      grid-row: 1 / -1;
+    }
+    /* Movies can lack an episode heading. Keep details below both filenames. */
+    & td > p {
+      grid-row: 4;
+    }
+    & td > details {
+      grid-row: 5;
+    }
+    /* The full server labels already identify these two lines. */
+    & td > .ex-pair .ex-side {
+      display: none;
+    }
+  }
+}
+@container files (width < 42rem) {
+  .ex-table .ex-compare thead tr {
+    padding-block: 0;
+  }
+  .ex-table .ex-compare thead th:nth-child(2) {
+    grid-column: 2 / -1;
+    padding-inline: 0 0.5rem;
+  }
+  .ex-compare-heading {
+    column-gap: 0.625rem;
+  }
+  .ex-table .ex-compare tbody tr {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem 0.75rem;
+    align-items: center;
+    padding: 0.625rem 2.5rem 0.625rem 2.25rem;
+  }
+  .ex-table .ex-compare tbody td {
+    display: block;
+    padding: 0;
+    width: auto;
+    min-width: 0;
+  }
+  .ex-table .ex-compare td:first-child,
+  .ex-table .ex-compare td:last-child {
+    position: absolute;
+    top: 0.25rem;
+  }
+  .ex-compare td:first-child {
+    left: 0.625rem;
+  }
+  .ex-compare td:last-child {
+    right: 0.25rem;
+  }
+  .ex-compare td:nth-child(2) {
+    flex-basis: 100%;
+  }
+  .ex-episodes.ex-compare td.ex-locations {
+    margin-left: auto;
+  }
+  .ex-episodes.ex-compare td:nth-last-child(2) {
+    min-width: 5.5rem;
+  }
+  .ex-compare.ex-seasons td:nth-last-child(2) {
+    margin-left: auto;
+  }
+  .ex-table .ex-compare.ex-seasons td:last-child {
+    top: 0.625rem;
+  }
+  .ex-compare.ex-seasons td:last-child button:last-child {
+    display: none;
+  }
+  .ex-compare.ex-seasons td:nth-child(3)::before {
+    content: "Items ";
+  }
+  .ex-compare.ex-seasons td:nth-last-child(3)::before {
+    content: "Remote modified";
+  }
+  .ex-compare.ex-seasons td:nth-last-child(3) {
+    margin-right: auto;
+  }
+  .ex-table .ex-compare.ex-seasons td:nth-child(3),
+  .ex-table .ex-compare.ex-seasons td:nth-last-child(3) {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+  }
+}
+@container files (width < 24rem) {
+  .ex-table .ex-episodes.ex-compare tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 2.5rem 5.5rem;
+    gap: 0.125rem 0.5rem;
+  }
+  .ex-episodes.ex-compare tbody td:nth-child(2) {
+    grid-area: 1 / 1 / 2 / -1;
+    margin-bottom: 0.25rem;
+  }
+  .ex-episodes.ex-compare tbody td:nth-child(3) {
+    grid-area: 2 / 1;
+  }
+  .ex-episodes.ex-compare tbody td:nth-child(4) {
+    grid-area: 3 / 1;
+  }
+  .ex-episodes.ex-compare tbody td.ex-locations {
+    grid-area: 2 / 2 / 4;
+  }
+  .ex-episodes.ex-compare tbody td:nth-last-child(2) {
+    grid-area: 2 / 3 / 4;
+  }
+  .ex-episodes.ex-compare tbody td:first-child,
+  .ex-episodes.ex-compare tbody td:last-child {
+    grid-area: auto;
+  }
+}
+.ex-path nav button:disabled {
+  cursor: default;
+  text-decoration: none;
+}
+
+.ex-dialog [data-slot="dialog-title"]:not(.sr-only) {
+  font: 500 1.1875rem/1.3 var(--font-display);
+}
+.ex-dialog [data-slot="dialog-header"] {
+  padding-right: 3rem;
+}
+.ex-dialog [data-slot="dialog-footer"] {
+  flex-wrap: wrap;
+}
+@container files (width < 32rem) {
+  .ex-path > div:first-child {
+    flex-basis: 100%;
+  }
+  .ex-path > div:last-child {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .ex-path > div:last-child > span {
+    display: block;
+    margin-right: auto;
+  }
+  .ex-path > div:last-child:has(.ex-modes) > span {
+    display: none;
+  }
+}
+/* One pane at a time. The path keeps to one line: the library is already named
+   in the toolbar, so only the open folder and its parent show. The open folder
+   stays whole and the parent gives way. The title list and its search are off
+   screen, so a folder gets its own. */
+@media (max-width: 63.999rem) {
+  .ex-path {
+    min-height: 0;
+  }
+  .ex-path nav {
+    flex: 1;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .ex-crumb-root,
+  .ex-crumb:not(:nth-last-child(-n + 2)),
+  .ex-crumb-root + .ex-crumb > svg,
+  .ex-crumb:nth-last-child(2) > svg {
+    display: none;
+  }
+  .ex-path nav .ex-crumb {
+    display: flex;
+    align-items: center;
+    flex: 0 1 auto;
+    min-width: 2.5rem;
+  }
+  .ex-path nav .ex-crumb[data-here] {
+    flex: none;
+    max-width: calc(100% - 3rem);
+  }
+  .ex-path nav :is(.ex-crumb-root + .ex-crumb, .ex-crumb:first-child)[data-here] {
+    max-width: 100%;
+  }
+  .ex-crumb > :last-child {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ex-find-toggle + .ex-new-folder {
+    margin-left: 0;
+  }
+  .ex-find-toggle[aria-pressed="true"] {
+    color: var(--foreground);
+    background: color-mix(in srgb, var(--brand) 32%, var(--well));
+    border-color: color-mix(in srgb, var(--brand) 70%, transparent);
+  }
+  .ex-find {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: none;
+    height: 2.5rem;
+    padding-inline: 0.875rem;
+    background: var(--well);
+    border-bottom: 1px solid var(--border);
+    color: var(--foreground-2);
+    font-size: 0.8125rem;
+  }
+  .ex-find:focus-within {
+    border-bottom-color: var(--brand-hover);
+  }
+  .ex-find svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+  .ex-find input {
+    flex: 1;
+    min-width: 0;
+    outline: none;
+    color: var(--foreground);
+    font-size: 1rem;
+  }
+  .ex-find span {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+@container files (width < 32rem) {
+  .ex-path .ex-new-folder span {
+    display: none;
+  }
+  .ex-path .ex-new-folder svg {
+    margin: 0;
+  }
+}
+@container tree (width < 24rem) {
+  .ex-treehead {
+    padding-inline: 0.75rem;
+    gap: 0.375rem;
+    flex-wrap: wrap;
+  }
+  .ex-treehead > span,
+  .ex-treehead > .ex-library-info {
+    font-size: 0.875rem;
+  }
+}
+@media (max-width: 860px) {
+  .ex-dialog [data-slot="dialog-footer"] {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    padding-bottom: calc(0.875rem + env(safe-area-inset-bottom));
+  }
+  .ex-dialog [data-slot="dialog-footer"] > span {
+    margin-right: auto;
+  }
+  .ex-dialog [data-slot="dialog-footer"] [data-slot="button"] {
+    min-height: 2.5rem;
+  }
+}
+
+.ex-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 2.5rem 1rem;
+  color: var(--foreground-2);
+  text-align: center;
+}
+.ex-empty strong {
+  font: 500 1.1875rem var(--font-display);
+  color: var(--foreground);
+}
+.ex-treehead[data-focused="true"] > .ex-total {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--brand) 16%, var(--sidebar));
+}
+.ex-missing {
+  display: none;
+}
+@container tree (width > 63rem) {
+  .ex-missing {
+    display: block;
+    color: var(--issue-color);
+    font-weight: 500;
+    font-size: 0.875rem;
+  }
+}
+.ex-library-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.375rem;
+  white-space: nowrap;
+}
+.ex-library-info:is(:hover, [aria-expanded="true"]) svg {
+  color: var(--brand-hover);
+}
+@container tree (width < 24rem) {
+  .ex-root-add span {
+    display: none;
+  }
+}
+@media (hover: none) {
+  .explore [aria-label^="Actions for"],
+  .explore [aria-label^="What’s inside"] {
+    min-height: 2.5rem;
+    width: 2.125rem;
+  }
+}
+
+/* Keep the desktop headers aligned with the toolbar and use shorter rows
+   where a pointer can target them precisely. */
+@media (min-width: 64rem) and (pointer: fine) {
+  .ex-treehead,
+  .ex-path {
+    min-height: 3rem;
+    padding-block: 0.25rem;
+  }
+  .ex-path > div:last-child > span {
+    margin-right: 0.375rem;
+  }
+  .ex-file > span:first-of-type {
+    font-size: 0.875rem;
+  }
+  .ex-table th {
+    height: 2rem;
+  }
+  @container files (width >= 42rem) {
+    .ex-table td {
+      height: 2.5rem;
+    }
+    .ex-table table:not(.ex-compare) td:nth-child(2) {
+      padding-block: 0.375rem;
+    }
+  }
+  .ex-tree:not(.ex-remote) .explore-row {
+    min-height: 2.5rem;
+    padding-block: 0.375rem;
+  }
+  @container tree (width <= 48rem) {
+    .ex-entry {
+      gap: 0.125rem;
+    }
+  }
+  .ex-subject {
+    padding-block: 0.75rem;
+  }
+  .ex-subject h2 {
+    font-size: 1.0625rem;
+  }
+}
+
+/* A keyboard may also cover a centered dialog in landscape. */
+@media (width > 860px) {
+  :root[data-ex-short] .ex-dialog {
+    top: calc(var(--ex-top) + var(--ex-visible) / 2);
+    max-height: calc(var(--ex-visible) - 1rem);
+  }
+  :root[data-ex-short] .rs-pop.fm-pop {
+    inset-block: var(--ex-top) var(--ex-bottom);
+    max-height: calc(var(--ex-visible) - 1rem);
+  }
+}
+:root[data-ex-short] .explore {
+  max-height: var(--ex-room);
+}
+:root[data-ex-short] .ex-work {
+  min-height: 9rem;
+}
+:root[data-ex-short] .ex-dialog:is(.ex-tmdb, .ex-plan) {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+:root[data-ex-short] .ex-dialog:is(.ex-tmdb, .ex-plan) > * {
+  flex: none;
+}
+:root[data-ex-short] .ex-dialog:is(.ex-tmdb, .ex-plan) .overflow-y-auto {
+  max-height: none;
+  overflow: visible;
+}
+
+@media (max-width: 63.999rem) {
+  :root[data-ex-keyboard] .explore:has(.ex-find) :is(.ex-header, .ex-path),
+  :root[data-ex-keyboard] .explore[data-open="false"] :is(.ex-nav, .ex-sync) {
+    display: none;
+  }
+  :root[data-ex-keyboard] .ex-filters {
+    grid-row: 1;
+  }
+}

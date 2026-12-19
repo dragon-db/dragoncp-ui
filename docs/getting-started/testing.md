@@ -553,8 +553,8 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_admin_accounts.py` | 47 | "Named administrator accounts, and the two properties that make them worth having." |
 | `test_auth_routes.py` | 28 | "The sign-in HTTP layer: logging in, changing your own password, and being shut out." |
 | `test_backup_preserve.py` | 14 | "Hardlink where it is safe, copy where it is not." |
-| `test_backup_routes.py` | 35 | "The Backups HTTP layer, end to end." |
-| `test_backups.py` | 139 | "Backups — slots, versions, and putting a version back." |
+| `test_backup_routes.py` | 30 | "The Backups HTTP layer, end to end." |
+| `test_backups.py` | 126 | "Backups — slots, versions, and putting a version back." |
 | `test_connector_routes.py` | 21 | "The connector HTTP layer." |
 | `test_connectors.py` | 85 | "The connector layer: one way to talk to an outside service." |
 | `test_dry_run_visibility.py` | 15 | "Saying what actually happened." |
@@ -564,10 +564,10 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_media_library_routes.py` | 27 | "The library and history HTTP layer." |
 | `test_remote_daemon.py` | 66 | "The transfer server on the remote host." |
 | `test_restore_safety.py` | 12 | "A restore must never leave a live library file welded to a stored backup." |
-| `test_settings_boundary.py` | 49 | "The settings boundary: two stores, and only two." |
+| `test_settings_boundary.py` | 51 | "The settings boundary: two stores, and only two." |
 | `test_transfer_routing.py` | 13 | "Which route a transfer takes, and what that changes about the command." |
-| `test_migrate_v1_guard.py` | 9 | "The v1 to v2 migration only ever runs on a v1 database." |
 | `test_timeutil.py` | 25 | "One time layer: one reader, one wire format, one way to print a time." Also fails the build when a source file formats a clock time outside `timeutil.py` |
+| `test_local_files.py` | 101 | "The file manager: rename, move, copy, merge, new folder and delete on the media server." Real temporary folders, a real Backups folder and index, the real media index. Nothing leaves the library, nothing is written over, a busy title is left alone, a delete goes to Backups by default and can be planned back, no older backup is cleared for it, a file that cannot be moved puts the others back, for good needs the typed name, either delete needs the password, each warning about later syncs appears when it should and the remote server is never asked, the file and title tables match the disk after every action, a copy leaves its original and is cleared away when it does not match, a move to another disk is checked before the original goes, test mode touches nothing, and what the Local view shows beside a title (on the remote server from the saved comparison, never from a login; nested files and TBA episodes from the disk) |
 | `test_version.py` | 7 | "One version, in one place." |
 
 One class in that table was added on 2026-10-05 to pin a fix, so it is named
@@ -625,7 +625,7 @@ still is not. The sync engine's and alert service's socket emits are not
 exercised: every test builds both without a socket.
 
 `services/backups/` is covered by `test_backups.py` (identity, sorting into the
-tree, the index and its rebuild, migration, restore, retention) and
+tree, the index and its rebuild, restore, retention) and
 `test_backup_routes.py` (the HTTP layer, against real files on a temp disk).
 Both use real directories and a real database; only auth and the transfer queue
 are stood in for.

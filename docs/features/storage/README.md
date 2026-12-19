@@ -157,6 +157,8 @@ a download client is connected, and the panel says how old the figure is. See
 When the remote disk is over its warning line, the alert and each reminder
 also say how much the leftover downloads would free ("Can be freed").
 
-## Not built yet
+## The media server's own files
 
-- A file manager for the media server (2.4.3).
+Since 2.4.3 the files and folders in the three libraries can be cut, copied,
+pasted, renamed, merged and deleted from Explore's **Local** view (the Remote |
+Local switch on each Explore page): [`file-manager.md`](file-manager.md).

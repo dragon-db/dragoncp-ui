@@ -51,12 +51,8 @@ and were ignored by the machinery that used them.
 `DragonCPConfig.save_config` went with it — it rewrote the whole env file from
 a dict, dropping every comment, and nothing called it.
 
-`POST /api/config/reset` and `GET /api/config/env-only` are deprecated but kept
-for one React cutover soak. They mean what is left of their former contracts:
-`env-only` returns the environment half, and `reset` answers honestly that
-there is nothing to reset. For the same rollback reason `GET /api/config`
-temporarily returns the old flat key -> value map **as well as** the grouped
-payload consumed by React.
+`POST /api/config/reset`, `GET /api/config/env-only` and the old flat key -> value
+map in `GET /api/config` were kept for the retired page and removed in 2.4.3.
 
 ### Moving a setting across
 
@@ -350,7 +346,6 @@ database settings, edited in the dashboard's Storage pop-up:
 |---|---|---|---|
 | `TEST_MODE` | Set to `1`, `true`, `yes` or `on` and rsync runs with `--dry-run`, rename webhooks report what they would rename without touching the file (`services/rename_service.py:342`), destination and backup directories are described rather than created, and config writes are skipped (`services/transfer_service.py:497`, `:555`, `:599`; `services/rename_service.py:342`; `services/backups/restore.py`; `config.py:124`). Simulations are exempt from the dry-run so they still move their own fixture bytes. Also turns on verbose Socket.IO logging and permits the unsafe Werkzeug server. | off | Left on in production, every transfer reports success while **no files are actually copied**. The startup log warns `Runtime is using development/test flags`. Path-by-path guarantees are in [test-mode.md](test-mode.md). Every reader goes through `env_flags.test_mode_enabled()`; until this was unified the banner accepted `true` while every safety gate demanded exactly `'1'`, so `TEST_MODE=true` announced test mode and copied and deleted for real. |
 | `FLASK_DEBUG` | Enables Flask debug mode on a direct `python app.py` start and permits the unsafe Werkzeug server (`app.py:510-512`). | off | Never appropriate in production; exposes the interactive debugger. Same startup warning as above. |
-| `DRAGONCP_DB` | Database path for `scripts/verify_v2_schema.py` only (`scripts/verify_v2_schema.py:6`). | `dragoncp.db` | The running application does not read this. `models/database.py:22-25` hard-codes `dragoncp.db` in the project root; there is no setting for it. |
 
 These are read by tooling around the app rather than by the backend itself:
 

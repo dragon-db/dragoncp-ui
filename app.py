@@ -43,6 +43,7 @@ from services import TransferCoordinator
 from services.rename_service import RenameService
 from services.simulation_service import SimulationService
 from services.explore.service import ExploreService
+from services.explore.store import ExploreStore
 from services.renames.service import RenamesService
 from models.title_store import TitleStore
 from models.media_title import MediaTitleStore
@@ -52,6 +53,7 @@ from routes.jellyfin import init_jellyfin_routes, jellyfin_bp
 from routes.seerr import init_seerr_routes, seerr_bp
 from routes.prowlarr import init_prowlarr_routes, prowlarr_bp
 from routes.remote_space import init_remote_space_routes, remote_space_bp
+from routes.local_files import init_local_files_routes, local_files_bp
 from routes.downloads import downloads_bp, init_downloads_routes
 from routes.storage import init_storage_routes, storage_bp
 from routes.media_tools import init_media_tools_routes, init_track_edit_routes, media_tools_bp
@@ -61,6 +63,7 @@ from services.jellyfin import JellyfinService
 from services.seerr import SeerrService
 from services.prowlarr import ProwlarrService
 from services.remote_space import RemoteSpace
+from services.local_files import LocalFiles
 from services.downloads import Downloads
 from services.storage import StorageMonitor
 from services.media_tools import MediaToolsService
@@ -71,6 +74,7 @@ from services.media_files.service import MediaFilesService
 from services.connectors import configure as configure_connectors
 from models.connector import ConnectorStore
 from models.remote_space import RemoteSpaceStore
+from models.local_files import LocalFilesStore
 from models.downloads import DownloadsStore
 from models.storage import StorageStore
 
@@ -468,6 +472,19 @@ remote_space = RemoteSpace(config, transfer_coordinator.media_index,
 remote_space.recover()
 init_remote_space_routes(remote_space)
 
+# The file manager (2.4.3): rename, move, merge, make and delete inside the
+# library folders on the media server. Local only, so it works with SSH down.
+# Nothing runs on a schedule; every run is one an admin reviewed, and a delete
+# needs their password again. A run a restart cut short is closed here and
+# never picked up again.
+local_files = LocalFiles(config, LocalFilesStore(db_manager),
+                         coordinator=transfer_coordinator,
+                         media_titles=MediaTitleStore(db_manager), socketio=socketio,
+                         backups=transfer_coordinator.backups,
+                         snapshots=ExploreStore(db_manager))
+local_files.recover()
+init_local_files_routes(local_files)
+
 # Leftover downloads (2.4.1): what qBittorrent, SABnzbd and their folders hold
 # on the remote server that no library file uses. Every 15 minutes it asks the
 # two clients whether they are well; every six hours it measures the remote
@@ -522,6 +539,7 @@ app.register_blueprint(seerr_bp, url_prefix='/api')
 app.register_blueprint(prowlarr_bp, url_prefix='/api')
 app.register_blueprint(storage_bp, url_prefix='/api')
 app.register_blueprint(remote_space_bp, url_prefix='/api')
+app.register_blueprint(local_files_bp, url_prefix='/api')
 app.register_blueprint(downloads_bp, url_prefix='/api')
 app.register_blueprint(media_tools_bp, url_prefix='/api')
 app.register_blueprint(media_titles_bp, url_prefix='/api')
@@ -611,14 +629,7 @@ def api_config():
     read.
     """
     if request.method == 'GET':
-        # The grouped payload for the React page, plus the deprecated flat
-        # key -> value compatibility shape. Keeping both during the cutover
-        # allows a browser-only rollback without changing the settings store.
-        return jsonify({
-            "status": "success",
-            **settings_service.flat(),
-            **settings_service.describe(),
-        })
+        return jsonify({"status": "success", **settings_service.describe()})
 
     data = request.json or {}
     if not isinstance(data, dict):
@@ -714,38 +725,6 @@ def api_ssh_config():
         "has_password": bool(remote_password),
     }
     return jsonify(ssh_config)
-
-
-@app.route('/api/config/env-only')
-@require_auth
-def api_env_config():
-    """
-    Deprecated compatibility endpoint returning the environment-file half.
-
-    The retired UI compared this with a per-browser overlay. There is no overlay
-    now, so this is simply the current env-backed settings.
-    """
-    return jsonify(settings_service.env_only())
-
-
-@app.route('/api/config/reset', methods=['POST'])
-@require_auth
-def api_reset_config():
-    """
-    Deprecated compatibility endpoint for the retired UI's "Reset to Env".
-
-    There is nothing left to reset: the per-browser overlay it cleared is gone,
-    so environment settings already ARE the environment values. Answering 200
-    with an honest message keeps that page working without pretending an
-    overlay was discarded.
-    """
-    return jsonify({
-        "status": "success",
-        "message": (
-            "Environment settings are read directly from the file, so there is "
-            "nothing to reset. Application settings are unchanged."
-        ),
-    })
 
 
 # ===== MAIN ENTRY POINT =====

@@ -208,8 +208,11 @@ files, each writing the file's row and one history line together:
 | A sync or an Explore download finishes (after Backups has filed what it displaced) | `arrived`, `replaced` (same name), `upgraded` (new file for the same episode: the same row moves), `removed`; files still there get the sync's time |
 | An Explore run that only removes files, and an Explore repair | `removed`, `renamed` |
 | Edit tracks, Undo | `edited`, `undone` (back to the state before that edit) |
-| Sonarr's rename webhook, Explore rename, Rename all, rename Undo | `renamed` |
+| Sonarr's rename webhook, Explore episode titles, Apply all ready, rename Undo | `renamed` |
 | Restore from Backups | `restored` (the row of the file it replaced moves to it) |
+| Explore's Local view (2.4.3): rename, cut and paste, merge | `renamed`. The row and its history follow the file, into another title or another library too (the row's library changes; the history line notes both) |
+| Explore's Local view: copy | `arrived`, for a new row |
+| Explore's Local view: delete | `removed`, with a link to the backup when it was kept |
 
 **Only what the disk shows is recorded** (2026-11-29). A sync is blamed for
 a file only when the file is on disk, its rsync log names it, and the file

@@ -5,7 +5,7 @@ difference into a plan you review before anything is written. It replaces the
 old Browse Media page, which walked the remote server and guessed at sync state
 from transfer timestamps.
 
-Last updated: 2026-11-15
+Last updated: 2026-12-17
 
 ## The idea in one paragraph
 
@@ -15,6 +15,60 @@ libraries as lists of files, gives every media file an **episode identity**
 (`S01E23`), and labels each one: in sync, nested, missing, upgraded, or
 local-only. Every badge, count and action on the page comes from those five
 labels.
+
+## Two views: Remote and Local
+
+Since 2.4.3 every Explore page has a **Remote | Local** switch, and the two
+views split by what they are for (operator, 2026-12-17):
+
+| | Remote | Local |
+| --- | --- | --- |
+| Answers | What can I get from the remote server? | What do I have? |
+| Lists | Only the titles the remote server has | Every folder on the media server |
+| Does | Compare, sync, download, replace, dry run, past runs, put a backup back | Cut, copy, paste, rename, delete, and everything that changes a file |
+| Tools | What's inside (both copies), episode titles | What's inside, Edit tracks, Repair, episode titles |
+
+Each view starts with one list. Search, filter and sort it, then open a title
+to see its contents. On a wide screen the list stays beside the files. The
+arrow above the files returns to the full list. When the remote server is
+unavailable, Explore shows the last saved comparison if there is one.
+**Open Local** on an empty Remote list takes you to the media server.
+
+On wide screens, the library, server, search and filters share one toolbar.
+When space is tight, the filters become a menu. On phones, search and filters
+sit below the library switch and disappear while you browse a folder. In
+Local, the open folder has a search of its own there.
+
+In Remote, use the arrow beside a show to see its seasons, or **Expand all**
+to see every season in the list. The lines connect each season to its show.
+The active branch turns violet. Click the line to collapse that show.
+Each season has its own sync status, even when the list sits beside the files.
+
+**Reading the markers.** Gold **Partial** means some files match and
+others are missing or have a different version on the remote server.
+Rose marks **Out of sync** and files to **Download**. Orange flags nested
+files that need repair, blue marks upgrades and lilac marks **TBA** episodes.
+For example, **TBA 2 ready** means two episodes can get their real titles now.
+A green **Synced** title can still have episodes named TBA.
+
+Until then the Remote view listed every title on either side: 311 of the 418
+titles in it were **Not on remote**, and Repair and Edit tracks, which only
+touch local files, sat in a view named after the other server.
+
+What changed in the Remote view:
+
+- A title the remote server has nothing of is no longer listed, and the **Not
+  on remote** filter is gone. Such titles are in the Local view, which has an
+  **Only here** filter. When the remote server has nothing of a whole library,
+  the list says so and how many titles are in the Local view.
+- **Repair** and **Edit tracks** moved to the Local view. A title with nested
+  files still reads Nested here; its strip and its warning say **Repair in
+  Local** and open the Local view on that folder.
+- A link to a title the remote server does not have (from a Sonarr or Radarr
+  title, or an alert) opens that title in the Local view.
+
+The rest of this document describes the Remote view. The Local view is in
+[File manager](../storage/file-manager.md).
 
 ## Where it lives
 
@@ -34,6 +88,9 @@ labels.
 | The rsync command for a plan | `services/transfer_service.py` (`_start_explore_rsync`) |
 | Page, tree, table, inspector, review dialog | `frontend/src/components/explore/`, `frontend/src/components/pages/explore.tsx` |
 | What's inside one file, and how two copies are compared | `frontend/src/components/explore/file-details-dialog.tsx`, `frontend/src/lib/media-details.ts`; reads through [media tools](../media-tools/README.md) |
+| The nested and TBA strips, drawn by both views | `frontend/src/components/explore/tool-banners.tsx` |
+| Episode titles: the review, the TMDB link, Apply all ready (both views) | `frontend/src/components/explore/use-title-renames.tsx` |
+| Repair, Edit tracks and What's inside from the Local view | `frontend/src/components/explore/use-local-tools.tsx` |
 | Thread-line geometry | `frontend/src/index.css` (`.explore-*`) |
 
 ## How the comparison works
@@ -63,10 +120,15 @@ labels.
    downloaded again — the file is here; [Repair](#repairing-misplaced-files)
    moves it. A season or series that would otherwise be Synced reads **Needs
    repair**; Partial, Out of sync and Not on remote keep their status and gain
-   an amber **Nested** tag, the way an upgrade gets its tag. See
+   an orange **Nested** tag, the way an upgrade gets its tag. See
    [Nested files on the page](#nested-files-on-the-page).
 
 ### "Not on remote" is an answer, not a gap
+
+Since 2.4.3 a whole title in this state is not listed in the Remote view at
+all (see [Two views](#two-views-remote-and-local)); it is in the Local view.
+The status still appears on a season the remote server has nothing of, inside
+a title it does have, and it is still what the comparison stores.
 
 The fourth status is the one that confuses people. It does **not** mean the
 comparison has not run — it means the comparison ran and found the remote holds
@@ -257,84 +319,64 @@ Series (2025) - S02E04 - 016 - The Title [Anime Dual-Audio WEBDL-1080p][JA+EN][G
 Title (2025) WEBDL-1080p [HI+ML] [GROUP].mkv
 ```
 
-Two things follow, and both shape how a row reads:
+### List and Compare
 
-**The whole filename is shown**, with the episode code picked out inside it.
-Abbreviating it hid which of two copies of an episode a row referred to.
+**List** shows the full filename, size, sync state and date where space permits.
+Names wrap and the episode code stands out. Format and language tags stay in
+the name. Unchecked episodes have a TBA marker. Once a title check has a
+result, its proposed name or reason appears below.
 
-**The interesting parts sit at both ends.** The container, quality, languages
-and group are at the very end, which is the first thing a truncating cell loses
-— so exactly the facts needed to tell two files apart were the ones guaranteed
-to disappear. They are lifted out into chips beside the name, where truncation
-cannot reach them.
+**Compare** shows shared values once. Where names differ, each full name appears
+beside its server label. Differences appear in amber with Local first. The
+letters L and R identify local and remote values when space is tight.
 
-Names run to 102 characters at the median and 248 at the extreme, so on a narrow
-pane one line is not enough — the episode code itself was being cut off. Rows
-wrap, up to three lines; on a wide window a name fits on one line and rows keep
-their normal height.
+On file rows in Compare, the **Copies** column sits beside Sync. A green disk
+means a local copy, a blue cloud means a remote copy, and a dash means that
+copy is absent. Both icons can appear beside **Nested**. The extra folder is
+local. Season rows keep their folder icon.
 
-### Three views, not two row heights
+Compare counts each row once in the breakdown. For example, **Local 12** and
+**Remote 1** with **1 match** and **11 local only** means the one shared file
+matches. For shared files the heading gives the first applicable reason in
+order of nesting, size, name and modification date. The row shows all the
+differences. A file can be in sync and still have a different name or timestamp.
+When browsing seasons the counts refer to folders. Open a season to compare files.
 
-The switch on the header strip used to offer comfortable and compact rows, which
-changed only how tall a row was. That is the least useful axis on a screen whose
-whole job is comparing two copies of a library — and the table was collapsing
-the comparison anyway, showing `remote ?? local` for name, size and date, so the
-one thing the page exists to reveal was the one thing it did not show. Both
-sides have always been on the wire.
+In Compare, **TBA** sits beside the episode code. A proposed title or a reason
+the rename was skipped appears below the filename. The source label is cyan
+for TMDB and blue for Sonarr. The title review also marks changes to Sonarr’s
+copy in green and replacements of earlier TMDB titles in violet.
+Size and modification time
+each have one column. When two sizes round to the same value, the larger copy
+gets a marker showing the extra bytes.
 
-Each view answers a different question:
+When both copies exist and their names or sizes differ, expand **Quality from
+filenames** in Compare. It shows resolution, source, codec, release group and
+the size difference when available. It uses the names already loaded, so
+opening it makes no request. **What’s inside** reads the actual media tracks.
 
-| View | Answers | Shows |
-| --- | --- | --- |
-| **List** | What is in here? | One line per row — name, size, date, sync state |
-| **Compare** | What is actually different? | Local and remote stacked, with the fields that disagree in amber, and `not on this side` where a copy is absent |
-| **Quality** | What would a sync change? | Resolution, source, codec and release group on both sides, the size difference, and a sentence saying which way it goes |
-
-Absence is stated rather than left blank: an empty cell and "you do not have
-this" are the same picture otherwise, and only one of them is a reason to sync.
-
-**Quality exists because the Sync column raises a question it does not answer.**
-A row labelled `Upgraded` says the remote copy is different. It does not say
-whether that is 2160p replacing 1080p, a Bluray replacing a web rip, or the same
-1080p from another group at twice the size — and those are opposite decisions.
-
-Everything in it is read out of the file name by `lib/media-filename.ts`, so
-where the name says nothing the view says nothing rather than guessing: sides
-with no parseable quality read `the filename does not say`. The source ordering
-(HDTV → WebRip → WebDL → Bluray → Remux) is acknowledged in the code as rough —
-a good web release beats a bad disc rip — and is used only to say which way a
-swap goes, never to recommend one.
+The parser in `lib/media-filename.ts` leaves missing values unknown. Its rough
+source ordering (HDTV → WebRip → WebDL → Bluray → Remux) describes the direction
+of a change. It cannot determine which copy looks better.
 
 The source is taken from the word joined to the resolution (`WEBDL-1080p`), and
 that match is deliberately not anchored to the start of the tag: quality tags
 carry other words in front of them (`Anime Dual-Audio WEBDL-1080p`), and
 anchoring dropped the source on every one of those.
 
-Quality is **disabled on the season list**, because a season is a folder and
-there is no file name to read. The switch greys it out with the reason rather
-than offering an option that would render nothing, and the season list falls
-back to List so a segment is always lit.
+At the season level Compare shows folder names, file counts and sizes.
+Only the remote modification date is available for a season. The local count
+comes from the labels that describe a local file
+(`in_sync + nested + upgraded + local_only`). Open a season to compare its files.
 
-At the season level Compare shows the two folder names with their file counts
-and sizes, because the question one level up is how far apart the folders are —
-the file-by-file answer is one click down. The local count is derived from the
-labels that describe a local file (`in_sync + upgraded + local_only`); there is
-no local total on the wire.
+**Parsing titles and formats.** A name such as
+`Example Show - S01E01 - 1080p x265.mkv` has format information in the title
+slot. The parser leaves the title empty. In
+`Sample Series - S01E01 - Pilot Bluray-1080p.mkv` it keeps `Pilot` as the title.
+List displays the full original name in either case.
 
-**The title slot is not always a title.** 48 files are named
-`Example Show - S01E01 - 1080p x265.mkv`, where the slot holds quality. Printing
-that made twenty-two episodes read identically and look broken. Those rows now
-show an em dash for the title and `1080p` `x265` as format, which is what the
-filename actually says.
-
-The distinction is narrow on purpose: `Sample Series - S01E01 - Pilot Bluray-1080p.mkv`
-*does* have a title. The quality is lifted out of the slot and `Pilot` is kept —
-an earlier attempt discarded the whole slot and lost real titles with it.
-
-`frontend/src/lib/media-filename.ts` was checked against every media file in the
-library: 4,316 of 4,316 yield a quality, and exactly the 48 known files yield no
-title. There is no frontend test runner, so that check was a one-off script
-rather than a committed test — see the gap noted in
+The original one-off check of `frontend/src/lib/media-filename.ts` found a
+quality in all 4,316 files and identified the 48 files with no title. See
 [`../../getting-started/testing.md`](../../getting-started/testing.md).
 
 ## What's inside one file
@@ -342,30 +384,31 @@ rather than a committed test — see the gap noted in
 Added 2026-11-14 (TASK-029). The file name says what the release claims; this
 says what the file holds. Every file row has an **ⓘ** at its end (quiet until
 the row is pointed at; always shown on a touch screen). It opens a window that
-reads the file on both servers with the [media tools](../media-tools/README.md)
-and shows the two copies side by side. Picking exactly one file also offers
+reads the file with the [media tools](../media-tools/README.md).
+Picking exactly one file also offers
 **What's inside** in the actions panel, and **i** opens the file under the
 keyboard cursor.
 
-The window is built to be read top-down in a few seconds:
+In **Local**, the window reads only the selected file on the media server.
+**Edit tracks** sits beside **Media server** and stays in reach as you
+scroll through the tracks. It opens the editor for that file.
+In **Remote**, the window
+compares both copies when available. A disk marks the media server and a
+cloud marks the remote server. The headings stay visible as you scroll,
+including on a phone.
 
-1. **A verdict**, from the point of view of taking the remote copy:
-   "Same on both servers" (green), "The remote copy is better" (green), "The
-   remote copy loses something" (amber), or "gains some things and loses
-   others" (amber). This is the question an **Upgrade** row raises.
-2. **The sentences behind it**, losses first: "The remote copy has no Japanese
-   audio.", "Sharper picture: the remote copy is 4K, yours is 1080p.",
-   "English audio drops from 5.1 to Stereo.", "The remote copy adds French
-   subtitles.", "Less picture data: the remote copy's video is 3.1 Mb/s,
-   yours is 6.4 Mb/s (52% lower)." A different video format, HDR flavour or
-   chapters is mentioned without a judgement.
-3. **Both copies, line by line**: picture (resolution, HDR, format, frame
-   rate), bitrate, length, size, audio (each track with its own bitrate),
-   subtitles, and extras (chapters, fonts). A language only one side has is
-   coloured and tagged: **only here** on the media server (you would lose it)
-   and **new** on the remote server. Subtitle lists longer than 8 collapse
-   behind "Show all".
-4. **The two paths**, in full.
+1. **Comparison** shows what taking the remote copy would change. Losses
+   come first, followed by gains and other differences. If either copy
+   cannot be read, **Try again** reads just that copy.
+2. **File** groups the container, duration and size. The film icon marks
+   picture resolution, HDR, format and frame rate. The gauge marks bitrate.
+3. **Audio and subtitles** show the number of tracks and line up languages
+   across copies, even when the files list them in different orders. Tracks
+   in the same language stay in file order. **Only here** in amber marks
+   languages you would lose. **New** in green marks languages you would
+   gain. After eight subtitle rows, tap **Show all subtitles** for the rest.
+4. **Extras** lists chapters and fonts. Expand **File paths and reader
+   details** for full paths, tool versions and read times.
 
 What counts as a difference: languages are compared by language, not by tag,
 so `eng`, `en` and `en-US` are the same and Spanish (Latin America) next to
@@ -415,13 +458,16 @@ the session with the saved login, like Re-check.
 
 Added 2026-11-15 (TASK-029). Tidies track names (release groups, sites and
 encoder credits out; `[GROUP] English` becomes `English`) and removes
-subtitle tracks, in the media server's files only. It works on the picked
-episodes, else the open season or movie: **Edit tracks of the season** (or
-**of N files**) in the actions panel, the **t** key, or **Edit tracks** in the
-What's inside window for one file.
+subtitle tracks, in the media server's files only. Since 2.4.3 it is opened
+from the **Local view**, because it changes local files: on the ticked videos,
+else every video in the open folder, with **Edit tracks of N files** in the
+panel's Media tools, the **t** key, **Edit tracks** in a video's ⋯ menu, or
+**Edit tracks** in the What's inside window opened there. The Remote view no
+longer offers it.
 
-The window has the choices on the left (how to name video, audio and
-subtitle tracks, the file title, words to remove, subtitles to remove, find
+On a phone, switch between **Options** and **Preview**. Review the preview
+before applying changes. On desktop, the window has the choices on the left (how to name video, audio and
+subtitle tracks, the embedded title, words to remove, subtitles to remove, find
 and replace) and the result on the right, recomputed as they change: each
 track's old name struck through beside the new one, removed subtitles in red,
 and per file **Names only** (edited in place, seconds) or **Rewrite** (a new
@@ -429,6 +475,10 @@ file, the original kept in Backups). Any track can be renamed or kept by
 hand. Apply runs in the background, holds the title against syncs while it
 runs, and offers **Undo**. A file whose tracks were edited reads In sync, not
 Upgrade, and its row says *tracks edited*.
+
+When the current options leave every file unchanged, the preview opens the
+first file's tracks. Expand any other file to edit a track by hand, or choose
+**Show every track** to inspect all files together.
 
 How it decides and every safety rule:
 [Media tools → Edit tracks](../media-tools/README.md#edit-tracks).
@@ -552,8 +602,10 @@ where no media server can see them. **There were 22 of these in the library when
 this was written** (3 in TV Shows, 19 in Anime), plus 4 nested `Season NN/Season
 NN` folders.
 
-Explore flags them per season and per series, and the warning now carries a
-Repair button. It previews first: every file it will move is shown as both ends
+Explore flags them per season and per series. Since 2.4.3 **Repair** is in the
+Local view (the strip above the file list, and **Repair nested files** in the
+panel); the Remote view's strip and warning say **Repair in Local** and open
+the Local view on that folder. It previews first: every file it will move is shown as both ends
 of the move — where it is now and where it lands, each path in full — with the
 folder that comes down under it, and the total. Nothing is renamed — the file
 takes the name it already has, one level up.
@@ -612,14 +664,10 @@ not respond" has to mean wait.
 work with the browse session down — a file that is invisible to the media server
 should not wait on a connection the fix does not use.
 
-The *page* only partly delivers that. Since 2.3.2 it opens on the saved result
-when SSH is down, with an amber strip and Connect, instead of a full-page "no
-browse session"; but opening a title still needs a walk under two minutes old,
-so the Repair button cannot be reached offline. The
-capability is in the API and covered by tests; only the screen gates it. Making
-it reachable means serving the series and season views from the cached snapshot
-and disabling the actions that genuinely need the remote — a change worth making
-deliberately rather than as a side effect.
+Since 2.4.3 the page delivers that: Repair is in the Local view, which reads
+the disk and never the remote server, so it is reachable with SSH down. (Before
+that it sat in the Remote view, where opening a title needed a walk under two
+minutes old, so the button could not be reached offline.)
 
 ### Nested files on the page
 
@@ -631,14 +679,15 @@ folder, Explore at every level, and neither was the truth. Now:
 
 - **The episode** reads **Nested** (label `NESTED`), with the path it is really
   at on hover. An upgrade or a local-only file that is nested keeps its label
-  and gains "nested folder" beside its name (`local_nested`).
+  and gains **Nested** beside its name (`local_nested`).
 - **The season and the series** read **Needs repair** instead of Synced, or
   carry a **Nested** tag beside any other status — in the tree, in the season
   list, and in the actions panel. A **Nested** filter lists every title with
   one.
-- **Opening one** shows an amber strip above the list — "1 file in this
+- **Opening one** shows an orange strip above the list — "1 file in this
   season is inside a nested folder, where your media server cannot see it" —
-  with **Repair**, at every screen width.
+  at every screen width, with **Repair** in the Local view and **Repair in
+  Local** in the Remote view.
 - **A sync leaves it alone and says why**: an empty plan reads "Nothing to
   download — but 1 file here is inside a nested folder. Repair moves it into
   place." The Library tab's **Get** says the same instead of "nothing to
@@ -712,27 +761,64 @@ type, so moving from TV Shows to Anime clears the open series, the open season,
 the expanded rows and the ticked files. Carrying them over used to leave a TV
 series selected inside Anime, showing an empty file list with no way back to it.
 
+## Right click
+
+A right click on a row opens a menu with what can be done to that row. It is
+a shortcut: each item is something the actions panel, a banner or the row
+itself already offers.
+
+| Right click on | Remote | Local |
+|---|---|---|
+| A title | Open, Sync, Dry run, Episode titles, Open in Local | Open, Repair nested files, Episode titles, Rename, Cut, Copy, Delete |
+| A season | Open, Sync this season, Dry run, Episode titles, Open in Local | the same as a title |
+| A file | What's inside, Download, Replace, Dry run, Open in Local | What's inside, Edit tracks, Rename, Cut, Copy, Delete |
+| The space around the rows | the browser's own menu | Paste here, Merge into this folder, forget the cut or copy, New folder, Select all |
+
+- An item is listed only when it applies: Episode titles for a title with
+  episodes still named TBA, Open in Local for something the media server has.
+- **Several rows ticked:** a right click on one of them acts on all of them
+  (Sync 3 seasons, Download 4 files, Cut 5 items) and offers Clear selection.
+  A right click on a row that is not ticked acts on that row alone.
+- **A right click selects nothing.** In Remote, opening a season asks the
+  remote server about it, so the menu works from what is already on screen.
+  The row the menu belongs to stays marked while the menu is open.
+- In Local a row's **⋯** holds the same list as its right click.
+- A row that cannot be changed (a link, or a title a sync is using) still
+  opens the menu. It says why, and the items that would change it are off.
+- Download and Replace are off for a file the remote server does not hold.
+- Every item opens the same review as its button. The menu runs nothing.
+- Arrow keys and Enter move inside an open menu and do not move the page.
+- On a touch screen a tap works as before. The menu opens on a long press
+  where the browser treats one as a right click (Android).
+
+Code: `components/explore/row-menu.tsx`. One menu serves a whole view; a row
+only says what its menu holds at the moment it is right-clicked.
+
 ## On a phone
 
-The three panes become one at a time, and a few things behave differently below
-`xl` (1280px), where the actions panel is off screen:
+Choose a library beside **Remote | Local**. The filter menu shows counts for
+each choice. Open a title to replace the list with its contents. The arrow
+returns to the list with the same search and filter.
 
-- **The tick gutter shrinks below `sm`.** From `sm` up it keeps its full width,
-  because the desktop columns line up against it.
-- **Ticking a file in a movie folder opens the actions panel.** A movie holds one
-  file, so picking it is the whole decision.
-- **Picking files or seasons raises a bar above the status line** with the count,
-  the size, the primary action, the full actions panel, and a way to clear the
-  selection. Above `xl` the panel is already on screen, so the bar stays hidden.
-- **The breadcrumb and the remote path scroll sideways** instead of ending in an
-  ellipsis. A long series name used to have no way to be read in full.
-- **The header strip splits in two below `sm`.** Back, path, tally, Actions and
-  the view switch on one 34px strip is fine on a desktop and unreadable on a
-  phone, so there the path gets the strip to itself. The view switch shows its
-  labels from `md` up and icons alone below that — "Compare" and "Quality" are
-  not guessable from a glyph the way a row-height control was.
-- **A movie row carries a film icon where a series has its chevron.** Movies do
-  not expand, and the slot was a column of empty space down the whole list.
+- Tap **Local files** beside the info icon for disk space and the last
+  comparison. The list has more room because these details open on demand.
+- When you type, the sheet fits above the keyboard and browser controls.
+  Scroll within a long review to see the rest.
+- **List** and **Compare** keep their labels. The path stays on one line: it
+  shows the open folder in full and the folder above it, shortened when it
+  does not fit. The library is not repeated; it is in the switch above.
+  Scroll past nested file and title notices to see more files.
+- In Local, the magnifier beside **Actions** opens **Search this folder**. It
+  narrows the files by name and shows how many match. Select all, the picked
+  bar and Edit tracks follow what is listed. Typing clears the ticks. The
+  search closes when you tap the magnifier again or open another folder.
+  **New folder** is an icon here.
+- The amber test mode line is left out on a phone. The **Test** chip in the
+  top bar says it, and each review still says a run is a rehearsal.
+- **Actions** opens a bottom sheet. Picking a movie file opens it directly.
+- Picking files or seasons shows a bar below the list with a count, the main
+  action, **More actions** and **Clear selection**. On wide screens the actions
+  are already beside the files.
 
 The tick box hands its click to a hidden `input` that Base UI renders *beside*
 it, not inside it. That click reaches the row, so anything that stops the row

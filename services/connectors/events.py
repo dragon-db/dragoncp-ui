@@ -183,7 +183,7 @@ CATALOGUE: Tuple[EventType, ...] = (
     EventType(
         'titles.ready', 'Titles ready to rename',
         'The title check found real titles for episodes still named TBA. Nothing '
-        'is renamed until someone presses Rename in Explore.',
+        'is renamed until someone applies them in Explore (Episode titles).',
         INFO,
         default_ping=PING_NEVER,
     ),

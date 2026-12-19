@@ -11,6 +11,74 @@ Newest first.
 
 ---
 
+## 2.4.3
+
+Managing the media server's files from Explore, one rule for every time
+shown, and the old v1 migration script removed.
+
+- **Explore has a Remote | Local switch.** Local shows the library as it is
+  on the media server, in the same layout, where you can open folders and
+  cut, copy, paste, rename, merge two folders into one, make a folder and
+  delete, without an SSH login. It works with the remote server unreachable.
+- **Remote lists only what the remote server has.** A title that is only on
+  the media server is no longer listed there, and the Not on remote filter is
+  gone. Local lists every title, tags the ones the remote server has, and has
+  an Only here filter.
+- **Everything that changes a file is in Local.** Repair (files in a nested
+  folder) and Edit tracks moved there from Remote, and What's inside is there
+  for any video. Episode titles for files still named TBA are in both views.
+  A title with nested files in Remote says Repair in Local and takes you
+  there.
+- **Right click works across Explore.** A right click on a title, a season
+  or a file opens a menu with what can be done to it, in both views. With
+  several rows ticked it acts on all of them. In Local, the empty space in a
+  folder has Paste here, New folder and Select all.
+- **Two renames, two names.** **Rename** is the one where you type a new
+  name, in Local. The tool that gives TBA episodes their real title is
+  **Episode titles**, and its buttons now say **Apply N titles** and **Apply
+  all ready** in place of Rename.
+- **Edit tracks keeps a correct embedded title.** The title stored inside a
+  file was cleared by default, even when it was simply the film's name. The
+  default is now **Clean**: a release name or a credit is cleared, a plain
+  name stays. The setting is called **Embedded title** and says that the
+  file's name never changes. **Clear** is still there.
+- **Cut or Copy, open another folder, Paste.** The target can be in another
+  library. A copy is read back and checked, and the original stays.
+- **You read every step first.** Each action shows what will happen to each
+  file and folder. Nothing is ever written over: a name that is taken blocks
+  that step, and a merge leaves a file with a taken name where it is.
+- **A delete goes to Backups.** The files leave the library and are kept in
+  Backups, where a video can be put back. It asks for your password. Delete
+  for good is a separate choice that also asks for the name typed. No older
+  backup is removed to make room. (Closes GitHub #11.)
+- **The review warns you first.** Renaming, moving or deleting something the
+  remote server still has is allowed. An amber block at the top of the review
+  says what a later sync will do about it: copy it again, bring it back, or
+  make a second folder.
+- **The media index follows every change.** A renamed, moved, copied or
+  deleted file is recorded as it happens, with its history kept, also when a
+  title moves to another library.
+- **Syncs are kept out of the way.** A title a sync is waiting on or copying
+  into cannot be changed until the sync is done, and a folder being changed
+  is held against syncs. A renamed or moved title keeps its Sonarr or Radarr
+  id, so later syncs follow it.
+- **A move to another disk is copied, checked, then removed** from the old
+  place. Stop leaves the original untouched.
+- **Every time is shown the same way.** Indian time, 12-hour, everywhere:
+  `6 Dec 2026, 12:59 PM`. Times no longer shift by the browser's or the
+  server's time zone. (GitHub #72.)
+- **The v1 to v2 migration script is gone**, with its schema check and its
+  test. The only installation has been v2 since 2.0.0.
+- **Three more leftovers from older versions are gone.** The Backups page no
+  longer offers to adopt folders in the old per-transfer layout, and the
+  addresses and the settings format that only the retired old page used are
+  removed. The two old backup tables and the last five old-layout backup
+  folders are deleted. `AGENTS.md` now says DragonCP runs in one place only.
+- In test mode a change in the Local view is a rehearsal and touches nothing.
+- **More room for the files on a phone.** The path above the files stays on
+  one line, and the amber test mode line is left to the Test chip in the top
+  bar. In Local, a magnifier searches the open folder by name.
+
 ## 2.4.2
 
 Sync engine: a sync adds and upgrades. It no longer removes what the remote

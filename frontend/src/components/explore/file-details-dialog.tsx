@@ -1,6 +1,15 @@
 import { useState } from "react";
 import {
   IconAdjustmentsHorizontal,
+  IconBadgeCc,
+  IconChevronDown,
+  IconClock,
+  IconDatabase,
+  IconFileInfo,
+  IconGauge,
+  IconMovie,
+  IconPaperclip,
+  IconVolume,
   IconAlertTriangle,
   IconArrowDownRight,
   IconArrowUpRight,
@@ -48,7 +57,9 @@ import {
 } from "@/lib/media-details";
 import type { ExploreEpisode } from "@/lib/explore-types";
 import type { MediaInfo, MediaProbe, MediaTrack } from "@/lib/media-tools-types";
+import { LocationIcon } from "./explore-bits";
 import { cn } from "@/lib/utils";
+import "./file-details.css";
 
 /**
  * What one file holds, read from the file itself on both servers.
@@ -80,6 +91,7 @@ export function FileDetailsDialog({
   mediaType,
   title,
   episode,
+  localView = false,
   onEditTracks,
 }: {
   open: boolean;
@@ -88,6 +100,8 @@ export function FileDetailsDialog({
   /** The series or movie folder. */
   title: string;
   episode: ExploreEpisode | null;
+  /** Local inspects one file and cannot infer whether a remote copy exists. */
+  localView?: boolean;
   /** The media server has the file: open Edit tracks on it. */
   onEditTracks?: () => void;
 }) {
@@ -101,7 +115,7 @@ export function FileDetailsDialog({
   const remote = useFileDetails(
     "remote",
     mediaType,
-    episode?.remote_path ?? null,
+    localView ? null : (episode?.remote_path ?? null),
     { size: episode?.remote_size ?? null, mtime: episode?.remote_mtime ?? null },
     open
   );
@@ -127,48 +141,48 @@ export function FileDetailsDialog({
   };
   const sides = [
     state("local", local, episode?.local_path ?? null),
-    state("remote", remote, episode?.remote_path ?? null),
+    state("remote", remote, localView ? null : (episode?.remote_path ?? null)),
   ];
   const shown = sides.filter((side) => side.present);
   const isMovie = episode?.episode === null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl">
-        <DialogHeader className="gap-1 border-b border-border px-5 py-4 pr-12">
-          <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
-            What’s inside
-          </p>
-          <DialogTitle className="font-display text-[17px] leading-tight font-semibold">
-            {title}
-            {episode && !isMovie && <span className="text-brand-hover"> · {episode.code}</span>}
-          </DialogTitle>
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <DialogDescription className="text-[12.5px]">
-              Read from the file itself
-              {shown.length === 2 ? " on both servers" : ""}. Nothing is changed.
-            </DialogDescription>
-            {onEditTracks && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 text-[12px]"
-                onClick={onEditTracks}
-              >
-                <IconAdjustmentsHorizontal className="size-3.5" />
-                Edit tracks
-              </Button>
+      <DialogContent
+        className={cn(
+          "ex-dialog inside flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0",
+          shown.length === 2 ? "sm:max-w-5xl" : "sm:max-w-2xl"
+        )}
+      >
+        <DialogHeader className="shrink-0 gap-1.5 border-b border-border bg-sidebar px-4 py-3">
+          <p className="text-[0.8125rem] text-foreground-2">What’s inside</p>
+          <DialogTitle className="line-clamp-2 text-left leading-tight" title={title}>
+            {episode && !isMovie && (
+              <span className="mr-2 inline-flex align-middle">
+                <Tag tone="brand">{episode.code}</Tag>
+              </span>
             )}
-          </div>
+            {title}
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            Read-only media details from {shown.length === 2 ? "both copies" : "the file"}.
+          </DialogDescription>
         </DialogHeader>
-
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="min-h-0 overflow-y-auto">
           {episode && (
-            <div className="flex flex-col gap-5">
-              <Summary episode={episode} local={sides[0]} remote={sides[1]} />
-              <CompareGrid sides={shown} />
+            <>
+              {!localView && (
+                <div className="p-3">
+                  <Summary episode={episode} local={sides[0]} remote={sides[1]} />
+                </div>
+              )}
+              <CompareGrid
+                key={episode.local_path ?? episode.remote_path}
+                sides={shown}
+                onEditTracks={onEditTracks}
+              />
               <FilePaths sides={shown} episode={episode} />
-            </div>
+            </>
           )}
         </div>
       </DialogContent>
@@ -201,7 +215,7 @@ const VERDICT: Record<
     icon: "text-amber-300",
   },
   mixed: {
-    title: "The remote copy gains some things and loses others",
+    title: "Remote gains and losses",
     Icon: IconArrowsDiff,
     box: "border-amber-500/35 bg-amber-500/8",
     icon: "text-amber-300",
@@ -227,7 +241,7 @@ function Summary({
 }) {
   if (!local.present || !remote.present) {
     const text = !remote.present
-      ? "Only on the media server: the remote server does not have this file."
+      ? "Only on the media server."
       : "Not on the media server yet. This is what a download would bring.";
     return <Note Icon={IconInfoCircle} text={text} />;
   }
@@ -253,18 +267,18 @@ function Summary({
   const meta = VERDICT[verdict];
   return (
     <section className={cn("rounded-lg border px-4 py-3", meta.box)}>
-      <p className="flex items-center gap-2 font-display text-[14.5px] font-semibold text-foreground">
+      <p className="flex items-center gap-2 font-display text-[0.9375rem] font-medium text-foreground">
         <meta.Icon className={cn("size-[18px] flex-none", meta.icon)} />
         {meta.title}
       </p>
       {verdict === "same" ? (
-        <p className="mt-1 pl-[26px] text-[12.5px] text-muted-foreground">
+        <p className="mt-1 pl-[26px] text-[0.8125rem] text-muted-foreground">
           Same picture, length, audio and subtitle languages, and a similar bitrate.
           {episode.label === "UPGRADED" &&
             " The files differ in size or name, not in what they hold."}
         </p>
       ) : (
-        <ul className="mt-2 flex flex-col gap-1.5 pl-[26px]">
+        <ul className="mt-2 flex flex-col gap-1 sm:pl-[26px]">
           {differences.map((difference) => (
             <DifferenceLine key={difference.text} difference={difference} />
           ))}
@@ -282,7 +296,7 @@ function DifferenceLine({ difference }: { difference: Difference }) {
         ? { Icon: IconMinus, tone: "text-amber-300" }
         : { Icon: IconPoint, tone: "text-muted-foreground" };
   return (
-    <li className="flex items-start gap-2 text-[12.5px] leading-snug text-foreground-2">
+    <li className="flex items-start gap-2 text-[0.8125rem] leading-snug text-foreground-2">
       <Icon className={cn("mt-[2px] size-3.5 flex-none", tone)} aria-hidden />
       <span>
         <span className="sr-only">
@@ -296,7 +310,7 @@ function DifferenceLine({ difference }: { difference: Difference }) {
 
 function Note({ Icon, text, spin }: { Icon: typeof IconInfoCircle; text: string; spin?: boolean }) {
   return (
-    <p className="flex items-center gap-2 rounded-lg border border-border bg-elevated px-4 py-3 text-[12.5px] text-muted-foreground">
+    <p className="flex items-center gap-2 rounded-lg border border-border bg-elevated px-4 py-3 text-[0.8125rem] text-muted-foreground">
       <Icon className={cn("size-4 flex-none", spin && "animate-spin")} />
       {text}
     </p>
@@ -305,199 +319,145 @@ function Note({ Icon, text, spin }: { Icon: typeof IconInfoCircle; text: string;
 
 // ------------------------------------------------------------------ the grid
 
-/**
- * Both copies, line by line. A three-column grid from `sm` up (row name, then
- * one column per server) so the two copies of each line sit side by side; on
- * a phone each line stacks, every value labelled with its server.
- */
-function CompareGrid({ sides }: { sides: SideState[] }) {
+function CompareGrid({ sides, onEditTracks }: { sides: SideState[]; onEditTracks?: () => void }) {
   const [allSubs, setAllSubs] = useState(false);
-  const two = sides.length === 2;
-  const other = (side: SideState) => sides.find((s) => s !== side)?.info ?? null;
-  const longestSubs = Math.max(
-    0,
-    ...sides.map((s) => s.info?.tracks.filter((t) => t.type === "subtitles").length ?? 0)
-  );
-
-  // Both bars share one scale, so the copy with more data has the longer bar.
-  const split = (side: SideState) =>
-    side.info ? bitrateSplit(side.info, side.probe?.size ?? null) : null;
-  const splits = sides.map(split);
+  const [first, second] = sides;
+  const splits = sides.map(({ info, probe }) => info && bitrateSplit(info, probe?.size ?? null));
   const scale = Math.max(
     0,
     ...splits.map((s) => Math.max(s?.total ?? 0, (s?.video ?? 0) + (s?.audio ?? 0)))
   );
-  const local = sides.find((s) => s.side === "local");
-  const remote = sides.find((s) => s.side === "remote");
-  const ls = local && split(local);
-  const rs = remote && split(remote);
   const change =
-    local?.info && remote?.info && ls && rs ? bitrateChange(local.info, ls, remote.info, rs) : null;
-
-  const rows: Array<{ label: string; cell: (side: SideState) => React.ReactNode }> = [
-    { label: "Picture", cell: (side) => <PictureCell info={side.info!} /> },
+    first?.info && second?.info && splits[0] && splits[1]
+      ? bitrateChange(first.info, splits[0], second.info, splits[1])
+      : null;
+  const rows = [
+    {
+      label: "Picture",
+      Icon: IconMovie,
+      color: "text-violet-300",
+      cell: (info: MediaInfo) => <PictureCell info={info} />,
+    },
     {
       label: "Bitrate",
-      cell: (side) => (
-        <BitrateCell
-          split={split(side)!}
-          scale={scale}
-          change={side.side === "remote" ? change : null}
-        />
+      Icon: IconGauge,
+      color: "text-indigo-300",
+      cell: (_: MediaInfo, i: number) => (
+        <BitrateCell split={splits[i]!} scale={scale} change={i === 1 ? change : null} />
       ),
     },
+    { label: "Audio", Icon: IconVolume, color: "text-sky-300", type: "audio" },
+    { label: "Subtitles", Icon: IconBadgeCc, color: "text-teal-300", type: "subtitles" },
     {
-      label: "Length",
-      cell: (side) => <Plain text={formatDuration(side.info!.duration_seconds)} mono />,
+      label: "Extras",
+      Icon: IconPaperclip,
+      color: "text-foreground-2",
+      cell: (info: MediaInfo) => <ExtrasCell info={info} />,
     },
-    {
-      label: "Size",
-      cell: (side) => <Plain text={formatBytes(side.probe?.size ?? null)} mono />,
-    },
-    {
-      label: "Audio",
-      cell: (side) => <Tracks side={side} other={other(side)} type="audio" limit={null} />,
-    },
-    {
-      label: "Subtitles",
-      cell: (side) => (
-        <Tracks side={side} other={other(side)} type="subtitles" limit={allSubs ? null : 8} />
-      ),
-    },
-    { label: "Extras", cell: (side) => <ExtrasCell info={side.info!} /> },
-  ];
-
+  ] as const;
   return (
-    <section
-      className={cn(
-        "grid grid-cols-1 gap-x-5",
-        two
-          ? "sm:grid-cols-[84px_minmax(0,1fr)_minmax(0,1fr)]"
-          : "sm:grid-cols-[84px_minmax(0,1fr)]"
-      )}
-    >
-      <div className="hidden sm:block" />
-      {sides.map((side) => (
-        <SideHeader key={side.side} side={side} />
-      ))}
-
-      {rows.map((row) => (
-        <Row key={row.label} label={row.label}>
-          {sides.map((side) => (
-            <Cell key={side.side} side={side} stacked={two}>
-              {side.loading ? (
-                <Skeleton className="h-4 w-3/4" />
-              ) : side.info ? (
-                row.cell(side)
-              ) : (
-                <Plain text={null} />
-              )}
-            </Cell>
-          ))}
-        </Row>
-      ))}
-
-      {longestSubs > 8 && (
-        <div className="pt-2 sm:col-start-2 sm:col-end-[-1]">
-          <button
-            type="button"
-            onClick={() => setAllSubs((value) => !value)}
-            className="text-[12px] font-medium text-brand-hover hover:underline"
-          >
-            {allSubs ? "Show fewer subtitles" : `Show all ${longestSubs} subtitles`}
-          </button>
+    <section className="inside-grid" data-pair={sides.length === 2}>
+      <div className="inside-row inside-sources">
+        <div className="inside-label">Source</div>
+        {sides.map(({ side }) => (
+          <div key={side} className="flex items-center gap-2">
+            <LocationIcon remote={side === "remote"} />
+            {SIDE_LABEL[side]}
+            {side === "local" && onEditTracks && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="inside-edit ml-auto gap-1.5"
+                onClick={onEditTracks}
+              >
+                <IconAdjustmentsHorizontal aria-hidden />
+                Edit tracks
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="inside-row">
+        <div className="inside-label">
+          <IconFileInfo aria-hidden />
+          File
         </div>
-      )}
+        {sides.map((side) => (
+          <SideHeader key={side.side} side={side} />
+        ))}
+      </div>
+      {sides.some((s) => s.info) &&
+        rows.map((row) => {
+          const { label, Icon, color } = row;
+          return (
+            <div className="inside-row" key={label}>
+              <h3 className={cn("inside-label", color)}>
+                <Icon aria-hidden />
+                {label}
+              </h3>
+              {"type" in row ? (
+                <Tracks
+                  sides={sides}
+                  type={row.type}
+                  all={allSubs}
+                  onToggle={() => setAllSubs((v) => !v)}
+                />
+              ) : (
+                sides.map(({ side, info, loading }, i) => (
+                  <div key={side}>
+                    {sides.length === 2 && <span className="sr-only">{SIDE_LABEL[side]}</span>}
+                    {info ? row.cell(info, i) : <Unavailable loading={loading} />}
+                  </div>
+                ))
+              )}
+            </div>
+          );
+        })}
     </section>
   );
 }
 
+function Unavailable({ loading }: { loading: boolean }) {
+  return loading ? <Skeleton className="h-4 w-3/4" /> : <span aria-label="Unavailable">—</span>;
+}
+
 function SideHeader({ side }: { side: SideState }) {
-  const read = side.probe;
+  const { info, probe, loading, error } = side;
   return (
-    <div className="flex min-w-0 flex-col gap-1 border-b border-border pb-2.5 max-sm:pt-3">
-      <p
-        className={cn(
-          "font-mono text-[10px] font-semibold tracking-[0.14em] uppercase",
-          side.side === "local" ? "text-brand-hover" : "text-foreground-2"
-        )}
-      >
-        {SIDE_LABEL[side.side]}
-        {side.side === "local" && (
-          <span className="ml-1.5 font-normal tracking-normal text-foreground-3 normal-case">
-            yours
-          </span>
-        )}
-      </p>
-      {side.loading ? (
-        <p className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
-          <IconLoader2 className="size-3 animate-spin" />
-          Reading on the {SIDE_LABEL[side.side].toLowerCase()}…
+    <div className="flex flex-col gap-1.5">
+      {loading ? (
+        <p className="flex items-center gap-2 text-foreground-2">
+          <IconLoader2 className="size-4 animate-spin" />
+          Reading…
         </p>
-      ) : side.error ? (
-        <div className="flex flex-col items-start gap-1.5">
-          <p className="text-[12px] leading-snug text-rose-300">{side.error}</p>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 px-2 text-[11.5px]"
-            onClick={side.retry}
-          >
-            <IconRefresh className="size-3.5" />
+      ) : error ? (
+        <div role="alert" className="flex flex-col items-start gap-2 text-rose-300">
+          {error}
+          <Button size="sm" variant="outline" onClick={side.retry}>
+            <IconRefresh />
             Try again
           </Button>
         </div>
-      ) : read ? (
-        <p className="text-[11.5px] text-foreground-3">
-          Read with {read.tool}
-          {read.tool_version ? ` ${read.tool_version}` : ""}
-          {read.seconds !== null ? ` in ${read.seconds.toFixed(2)} s` : ""}
-        </p>
-      ) : null}
-      {side.info?.errors[0] && (
-        <p className="text-[11.5px] leading-snug text-amber-300">
-          The reader reported a problem: {side.info.errors[0]}
-        </p>
+      ) : info ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          {info.container && <Tag>{info.container}</Tag>}
+          <span className="inside-stat">
+            <IconClock aria-hidden />
+            <span className="sr-only">Duration</span>
+            {formatDuration(info.duration_seconds) ?? "—"}
+          </span>
+          <span className="inside-stat">
+            <IconDatabase aria-hidden />
+            <span className="sr-only">File size</span>
+            {formatBytes(probe?.size ?? null)}
+          </span>
+        </div>
+      ) : (
+        <p>File details unavailable</p>
       )}
+      {info?.errors[0] && <p className="text-amber-300">Reader error · {info.errors[0]}</p>}
     </div>
   );
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <>
-      <p className="border-border pt-3.5 font-mono text-[10px] font-semibold tracking-[0.12em] text-foreground-3 uppercase sm:border-b sm:pb-3">
-        {label}
-      </p>
-      {children}
-    </>
-  );
-}
-
-function Cell({
-  side,
-  stacked,
-  children,
-}: {
-  side: SideState;
-  stacked: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="min-w-0 border-b border-border/60 py-2 sm:border-border sm:pt-3 sm:pb-3">
-      {stacked && (
-        <p className="mb-1 font-mono text-[9px] tracking-[0.12em] text-foreground-3 uppercase sm:hidden">
-          {SIDE_LABEL[side.side]}
-        </p>
-      )}
-      {children}
-    </div>
-  );
-}
-
-function Plain({ text, mono }: { text: string | null; mono?: boolean }) {
-  if (!text) return <p className="text-[12.5px] text-muted-foreground/70">—</p>;
-  return <p className={cn("text-[13px] text-foreground", mono && "font-mono")}>{text}</p>;
 }
 
 // ------------------------------------------------------------------ cells
@@ -506,7 +466,7 @@ function Tag({ children, tone = "muted" }: { children: React.ReactNode; tone?: T
   return (
     <span
       className={cn(
-        "inline-flex flex-none items-center rounded border px-1 py-px font-mono text-[9.5px] leading-[13px] whitespace-nowrap",
+        "inline-flex max-w-full items-center rounded border px-1.5 py-px text-[0.8125rem] leading-tight",
         TAG_TONE[tone]
       )}
     >
@@ -515,10 +475,11 @@ function Tag({ children, tone = "muted" }: { children: React.ReactNode; tone?: T
   );
 }
 
-type TagTone = "muted" | "brand" | "hdr" | "new" | "lost";
+type TagTone = "muted" | "brand" | "hdr" | "new" | "lost" | "caption";
 const TAG_TONE: Record<TagTone, string> = {
-  muted: "border-border/80 text-foreground-3",
-  brand: "border-brand/40 bg-brand/12 text-brand-foreground",
+  muted: "border-border bg-white/5 text-foreground-2",
+  brand: "border-fuchsia-400/35 bg-fuchsia-400/10 text-fuchsia-200",
+  caption: "border-teal-400/30 bg-teal-400/10 text-teal-200",
   hdr: "border-violet-400/40 bg-violet-400/12 text-violet-200",
   new: "border-emerald-500/40 bg-emerald-500/12 text-emerald-300",
   lost: "border-amber-500/40 bg-amber-500/12 text-amber-300",
@@ -526,25 +487,27 @@ const TAG_TONE: Record<TagTone, string> = {
 
 function PictureCell({ info }: { info: MediaInfo }) {
   const video = mainVideo(info);
-  if (!video) return <Plain text="No picture track" />;
+  if (!video) return <p>No picture track</p>;
   const resolution = resolutionLabel(video.width, video.height);
   const detail = [
     video.width && video.height ? `${video.width}×${video.height}` : null,
-    video.frame_rate ? `${video.frame_rate} fps` : null,
+    video.frame_rate ? `${video.frame_rate}\u00a0fps` : null,
   ].filter(Boolean);
   return (
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1.5">
         {resolution && (
-          <span className="font-display text-[15px] leading-none font-semibold text-foreground">
-            {resolution}
-          </span>
+          <span className="font-display text-lg leading-tight text-foreground">{resolution}</span>
         )}
         {video.hdr && <Tag tone="hdr">{video.hdr}</Tag>}
-        {video.format && <Tag>{video.format}</Tag>}
+        {video.format && (
+          <span className="inside-format">
+            <Tag>{video.format}</Tag>
+          </span>
+        )}
       </div>
       {detail.length > 0 && (
-        <p className="font-mono text-[11px] text-foreground-3">{detail.join(" · ")}</p>
+        <p className="text-[0.8125rem] text-foreground-2">{detail.join(" · ")}</p>
       )}
     </div>
   );
@@ -570,11 +533,11 @@ function BitrateCell({
       label: "Video",
       value: split.video,
       about: split.videoEstimated,
-      dot: "bg-brand",
+      dot: "bg-violet-400",
       strong: true,
     },
     {
-      label: split.audioTracks > 1 ? `Audio ×${split.audioTracks}` : "Audio",
+      label: "Audio",
       value: split.audio,
       about: split.audioKnown > 0 && split.audioKnown < split.audioTracks,
       dot: "bg-sky-400",
@@ -583,19 +546,19 @@ function BitrateCell({
     { label: "Total", value: split.total, about: false, dot: null, strong: false },
   ];
   const note = split.videoEstimated
-    ? "Video worked out from the total: this file does not record it."
+    ? "≈ Video estimated from total minus audio."
     : !split.video && !split.audio && split.total
-      ? "This file does not record how its data splits between picture and sound."
+      ? "Only the total bitrate is available."
       : split.audioKnown > 0 && split.audioKnown < split.audioTracks
         ? `Audio counts the ${split.audioKnown} of ${split.audioTracks} tracks that record a bitrate.`
         : null;
 
   return (
     <div className="flex flex-col gap-2">
-      <dl className="grid grid-cols-3 gap-x-3">
+      <dl className="inside-rates">
         {figures.map((figure) => (
           <div key={figure.label} className="min-w-0">
-            <dt className="flex items-center gap-1.5 font-mono text-[9.5px] tracking-[0.12em] whitespace-nowrap text-foreground-3 uppercase">
+            <dt className="flex items-center gap-1.5 text-[0.8125rem] text-foreground-2">
               {figure.dot && (
                 <span className={cn("size-1.5 flex-none rounded-full", figure.dot)} aria-hidden />
               )}
@@ -603,10 +566,8 @@ function BitrateCell({
             </dt>
             <dd
               className={cn(
-                "mt-1 font-display leading-none whitespace-nowrap tabular-nums",
-                figure.strong
-                  ? "text-[15px] font-semibold text-foreground"
-                  : "text-[14px] font-medium text-foreground-2"
+                "mt-1 tabular-nums",
+                figure.strong ? "text-sm text-foreground" : "text-sm text-foreground-2"
               )}
             >
               {figure.value ? (
@@ -623,7 +584,7 @@ function BitrateCell({
       </dl>
       <SplitBar split={split} scale={scale} />
       {change && <ChangeLine change={change} />}
-      {note && <p className="text-[11px] leading-snug text-foreground-3">{note}</p>}
+      {note && <p className="text-[0.8125rem] leading-snug text-foreground-3">{note}</p>}
     </div>
   );
 }
@@ -636,7 +597,7 @@ function SplitBar({ split, scale }: { split: BitrateSplit; scale: number }) {
   const fit = video + audio > split.total ? split.total / (video + audio) : 1;
   const rest = Math.max(0, split.total - (video + audio) * fit);
   const parts = [
-    { key: "video", value: video * fit, className: "bg-brand" },
+    { key: "video", value: video * fit, className: "bg-violet-400" },
     { key: "audio", value: audio * fit, className: "bg-sky-400" },
     { key: "rest", value: rest, className: "bg-foreground-3/50" },
   ].filter((part) => part.value > 0);
@@ -670,17 +631,17 @@ const CHANGE_TONE: Record<Difference["tone"], string> = {
 function ChangeLine({ change }: { change: BitrateChange }) {
   const what = change.measure === "video" ? "video bitrate" : "overall bitrate";
   if (Math.abs(change.change) < 0.05)
-    return <p className="text-[11.5px] text-foreground-3">About the same {what} as yours</p>;
+    return <p className="text-[0.8125rem] text-foreground-3">About the same {what} as yours</p>;
   const tone = bitrateTone(change);
   const Icon = change.change < 0 ? IconArrowDownRight : IconArrowUpRight;
   return (
-    <p className={cn("flex items-center gap-1 text-[11.5px] font-medium", CHANGE_TONE[tone])}>
-      <Icon className="size-3.5 flex-none" aria-hidden />
+    <p className={cn("text-[0.8125rem] font-medium", CHANGE_TONE[tone])}>
+      <Icon className="mr-1 inline size-3.5" aria-hidden />
       {change.estimated ? "About " : ""}
       {percentChange(change.change)} {what} than yours
       {change.unlike && (
         <span className="font-normal text-foreground-3">
-          ·{" "}
+          {" · "}
           {change.unlike === "resolution"
             ? "different resolution"
             : change.unlike === "format"
@@ -692,38 +653,81 @@ function ChangeLine({ change }: { change: BitrateChange }) {
   );
 }
 
+/** Pair by language, keeping repeated tracks in their order within each language. */
 function Tracks({
-  side,
-  other,
+  sides,
   type,
-  limit,
+  all,
+  onToggle,
 }: {
-  side: SideState;
-  other: MediaInfo | null;
+  sides: SideState[];
   type: "audio" | "subtitles";
-  limit: number | null;
+  all: boolean;
+  onToggle: () => void;
 }) {
-  const tracks = side.info!.tracks.filter((track) => track.type === type);
-  if (!tracks.length) {
-    return <p className="text-[12.5px] text-muted-foreground italic">None</p>;
-  }
-  const unique = onlyOnOneSide(side.info!, other);
-  const visible = limit === null ? tracks : tracks.slice(0, limit);
+  const columns = sides.map(({ info }, i) => ({
+    tracks: info?.tracks.filter((t) => t.type === type) ?? [],
+    unique: info ? onlyOnOneSide(info, sides[1 - i]?.info) : new Set<string>(),
+  }));
+  const rows = new Map<string, MediaTrack[]>();
+  columns.forEach(({ tracks }, i) => {
+    const seen = new Map<string, number>();
+    for (const track of tracks) {
+      const language = trackKey(track);
+      const n = seen.get(language) ?? 0;
+      seen.set(language, n + 1);
+      const key = language + "-" + n;
+      const row = rows.get(key) ?? [];
+      row[i] = track;
+      rows.set(key, row);
+    }
+  });
+  const fold = type === "subtitles" && rows.size > 8;
+  const visible = Array.from(rows).slice(0, fold && !all ? 8 : undefined);
   return (
-    <ul className="flex flex-col gap-1.5">
-      {visible.map((track, index) => (
-        <TrackLine
-          key={`${track.index ?? index}`}
-          track={track}
-          only={unique.has(trackKey(track)) ? side.side : null}
-        />
+    <div className="inside-tracks">
+      {columns.map(({ tracks }, i) => (
+        <div key={sides[i].side} className="text-[0.8125rem] text-foreground-2">
+          {sides.length === 2 && <span className="sr-only">{SIDE_LABEL[sides[i].side]}</span>}
+          {!sides[i].info ? (
+            <Unavailable loading={sides[i].loading} />
+          ) : tracks.length === 0 ? (
+            "None"
+          ) : (
+            tracks.length + (tracks.length === 1 ? " track" : " tracks")
+          )}
+        </div>
       ))}
-      {visible.length < tracks.length && (
-        <li className="text-[11.5px] text-foreground-3">
-          and {tracks.length - visible.length} more
-        </li>
+      {visible.map(([key, row]) =>
+        sides.map(({ side }, i) => {
+          const track = row[i];
+          return (
+            <div key={side + key} className="inside-track">
+              {sides.length === 2 && <span className="sr-only">{SIDE_LABEL[side]}</span>}
+              {track ? (
+                <TrackLine
+                  track={track}
+                  only={columns[i].unique.has(trackKey(track)) ? side : null}
+                />
+              ) : (
+                <span className="text-foreground-2">—</span>
+              )}
+            </div>
+          );
+        })
       )}
-    </ul>
+      {fold && (
+        <button
+          type="button"
+          className="col-span-full min-h-9 justify-self-start text-violet-300 hover:underline"
+          aria-expanded={all}
+          onClick={onToggle}
+        >
+          {all ? "Show fewer subtitles" : "Show all subtitles"}{" "}
+          <IconChevronDown aria-hidden className={cn("inline size-4", all && "rotate-180")} />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -756,11 +760,11 @@ function TrackLine({ track, only }: { track: MediaTrack; only: Side | null }) {
     track.name && track.name.trim().toLowerCase() !== language.toLowerCase() ? track.name : null;
 
   return (
-    <li className="min-w-0">
+    <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         <span
           className={cn(
-            "text-[13px] font-medium",
+            "text-sm font-medium",
             only === "local"
               ? "text-amber-200"
               : only === "remote"
@@ -770,21 +774,33 @@ function TrackLine({ track, only }: { track: MediaTrack; only: Side | null }) {
         >
           {language}
         </span>
-        {detail && <span className="font-mono text-[11px] text-foreground-3">{detail}</span>}
+
         {flags.map((flag) => (
-          <Tag key={flag} tone={flag === "Default" ? "brand" : "muted"}>
+          <Tag
+            key={flag}
+            tone={
+              flag === "Default"
+                ? "brand"
+                : flag === "Forced" || flag === "SDH"
+                  ? "caption"
+                  : "muted"
+            }
+          >
             {flag}
           </Tag>
         ))}
-        {only === "local" && <Tag tone="lost">only here</Tag>}
-        {only === "remote" && <Tag tone="new">new</Tag>}
+        {only === "local" && <Tag tone="lost">Only here</Tag>}
+        {only === "remote" && <Tag tone="new">New</Tag>}
+        {detail && (
+          <span className="inside-codec text-[0.8125rem] text-foreground-2">{detail}</span>
+        )}
       </div>
       {name && (
-        <p className="truncate text-[11px] text-foreground-3" title={name}>
+        <p className="text-[0.8125rem] text-foreground-2" title={name}>
           {name}
         </p>
       )}
-    </li>
+    </div>
   );
 }
 
@@ -793,28 +809,36 @@ function ExtrasCell({ info }: { info: MediaInfo }) {
     info.chapters ? `${info.chapters} chapter${info.chapters === 1 ? "" : "s"}` : null,
     info.fonts ? `${info.fonts} font${info.fonts === 1 ? "" : "s"}` : null,
   ].filter(Boolean);
-  return <Plain text={parts.length ? parts.join(" · ") : "None"} />;
+  return <p>{parts.length ? parts.join(" · ") : "None"}</p>;
 }
 
 // ------------------------------------------------------------------ files
 
 function FilePaths({ sides, episode }: { sides: SideState[]; episode: ExploreEpisode }) {
   return (
-    <section className="flex flex-col gap-1.5 border-t border-border pt-3.5">
-      <p className="font-mono text-[10px] font-semibold tracking-[0.12em] text-foreground-3 uppercase">
-        Files
-      </p>
-      {sides.map((side) => (
-        <p
-          key={side.side}
-          className="grid grid-cols-1 gap-x-3 text-[11.5px] sm:grid-cols-[100px_minmax(0,1fr)]"
-        >
-          <span className="text-foreground-3">{SIDE_LABEL[side.side]}</span>
-          <span className="font-mono break-all text-foreground-2">
-            {side.side === "local" ? episode.local_path : episode.remote_path}
-          </span>
-        </p>
+    <details className="group border-t border-border bg-sidebar text-[0.8125rem]">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-foreground-2 hover:text-foreground">
+        <IconFileInfo className="size-4" aria-hidden />
+        File paths and reader details
+        <IconChevronDown aria-hidden className="ml-auto size-4 group-open:rotate-180" />
+      </summary>
+      {sides.map(({ side, probe }) => (
+        <div key={side} className="px-4 pb-4">
+          <p className="flex items-center gap-2">
+            <LocationIcon remote={side === "remote"} />
+            {SIDE_LABEL[side]}
+          </p>
+          <p className="my-1 font-mono select-text">
+            {side === "local" ? episode.local_path : episode.remote_path}
+          </p>
+          {probe && (
+            <p className="text-foreground-2">
+              {probe.tool} {probe.tool_version}
+              {probe.seconds != null && " · " + probe.seconds.toFixed(2) + " s"}
+            </p>
+          )}
+        </div>
       ))}
-    </section>
+    </details>
   );
 }

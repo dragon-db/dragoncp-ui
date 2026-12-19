@@ -325,7 +325,8 @@ class MediaFileStore:
                facts: Optional[Dict[str, Any]] = None, *, actor,
                summary: Optional[str] = None, path_before: Optional[str] = None,
                state: Optional[str] = None, links: Optional[Dict[str, Any]] = None,
-               detail: Optional[Dict[str, Any]] = None) -> Optional[int]:
+               detail: Optional[Dict[str, Any]] = None,
+               type_before: Optional[str] = None) -> Optional[int]:
         """
         Change one file's row and add its history line, together.
 
@@ -334,6 +335,10 @@ class MediaFileStore:
         found by the old path, then by the new one, and made if neither has
         one. A removed row already sitting at the new path is the same slot
         coming back: its history is moved onto this row and it goes.
+
+        `type_before` is the library the file was in, when a move took it to
+        another one: the row is found there and moves with the file, so the
+        file keeps one history across libraries.
 
         `facts` are the file as it is now (see FACT_COLUMNS). Different bytes
         clear the full checksum and the cached metadata, which described the
@@ -346,7 +351,8 @@ class MediaFileStore:
         try:
             with self.db.get_connection() as conn:
                 file_id = self._record(conn, kind, media_type, rel_path, facts, actor,
-                                       summary, path_before, state, links, detail)
+                                       summary, path_before, state, links, detail,
+                                       type_before)
                 conn.commit()
                 return file_id
         except sqlite3.Error as exc:
@@ -354,12 +360,16 @@ class MediaFileStore:
             return None
 
     def _record(self, conn, kind, media_type, rel_path, facts, actor, summary,
-                path_before, state, links, detail) -> int:
+                path_before, state, links, detail, type_before=None) -> int:
         stamp = now()
         row = None
-        if path_before and path_before != rel_path:
+        crossed = bool(type_before) and type_before != media_type
+        if path_before and (path_before != rel_path or crossed):
             row = conn.execute('SELECT * FROM media_file WHERE media_type = ? AND rel_path = ?',
-                               (media_type, path_before)).fetchone()
+                               (type_before if crossed else media_type,
+                                path_before)).fetchone()
+        if crossed and row is not None:
+            detail = dict(detail or {}, library_before=type_before, library_after=media_type)
         target = conn.execute('SELECT * FROM media_file WHERE media_type = ? AND rel_path = ?',
                               (media_type, rel_path)).fetchone()
         if row is None:
@@ -396,6 +406,8 @@ class MediaFileStore:
             if rel_path != row['rel_path']:
                 values['rel_path'] = rel_path
                 values['placeholder'] = int(names_placeholder(rel_path))
+            if media_type != row['media_type']:
+                values['media_type'] = media_type
             if new_state and new_state != row['state']:
                 values['state'] = new_state
             if _changed_content(row, facts) or removed:

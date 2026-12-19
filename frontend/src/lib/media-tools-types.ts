@@ -123,7 +123,8 @@ export interface MediaToolsStatus {
 // ------------------------------------------------------------------ track edits
 
 export type NameMode = "keep" | "clean" | "rewrite" | "clear";
-export type TitleMode = "keep" | "clear";
+/** The title stored inside the file. Clean clears a release name, keeps a plain name. */
+export type TitleMode = "keep" | "clean" | "clear";
 
 export interface ReplaceRule {
   find: string;

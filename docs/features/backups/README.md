@@ -32,7 +32,6 @@ Primary files: `services/backups/`, `models/backup_capture.py`, `routes/backups.
 | Rebuilding the index by walking the tree | `services/backups/indexer.py` |
 | Planning and running a restore | `services/backups/restore.py` |
 | Keeping N versions per slot | `services/backups/retention.py` |
-| Adopting the old per-transfer folders | `services/backups/migrate.py` |
 | The facade routes and the coordinator use | `services/backups/service.py` |
 | Recording a restore in the sync pipeline | `services/backups/service.py` (`restore`, `_run_restore`), with `services/sync_engine/engine.py` (`begin_restore`, `on_transfer_finished`) |
 | Index reads and writes | `models/backup_capture.py` |
@@ -67,6 +66,19 @@ capture is the thing that makes the removal reversible, so proceeding without
 it would turn a reversible choice into a permanent one. Anything arriving this
 way is an ordinary version of its slot afterwards — same page, same restore,
 same retention.
+
+A third door (2.4.3): a delete in Explore's Local view.
+`BackupsService.keep_removed(ref, media_type, library_root, summary)` files
+what the file manager has already moved into `staging_dir(ref)`, each file
+under the path it had in its library. It sorts and indexes them exactly as
+step 2 below does for a sync, with reason `file_manager_delete` ("Deleted in
+Explore" on the page). Two differences from a sync: there is no transfer
+behind it, and **retention is not applied**, so deleting one thing never
+removes an older version of another. The ref is `<run id>-fmremove`
+(`BackupsService.removal_ref`); its ending is in the capture's folder name,
+which is how the reason survives a rebuilt index. What the sorter cannot
+place stays in staging and the file manager puts it back in the library. See
+[`../storage/file-manager.md`](../storage/file-manager.md#delete).
 
 ### 1. rsync displaces files into staging
 
@@ -269,9 +281,9 @@ held back is reported rather than silently absorbed. A pin that a bulk sweep
 ignored would be worthless.
 
 **Test mode does not rehearse a delete.** Restore is a rehearsal under
-`TEST_MODE`; deleting, applying retention by hand and adopting old folders are
+`TEST_MODE`; deleting and applying retention by hand are
 not, and a test instance that mirrors production shares its backup folder. So
-with test mode on, the page carries a banner saying so, and each of those three
+with test mode on, the page carries a banner saying so, and each of those two
 confirmations shows a red "This WILL delete real backups" notice with a
 tick-box that must be ticked before its button works. See
 [../../reference/test-mode.md](../../reference/test-mode.md).
@@ -338,45 +350,7 @@ session would be invisible to it, and a value in the env file would need a
 redeploy. `BACKUP_RETENTION_*` in the env file still works as the default when
 nothing has been saved.
 
-### 8. Migrating the old layout
-
-`POST /api/backups/migration/plan` previews adopting the old
-`<safe title>_<transfer id>/` folders; `/apply` carries it out. Always preview
-first — identity is being inferred for files that in some cases have no
-transfer record left to check the inference against.
-
-Where a legacy record survives, its media type and destination are used. Where
-none does — the common case on the live disk — the library is asked instead:
-the folder name is matched against every title folder in every configured root,
-longest prefix wins, and that gives both the library and the folder's real
-spelling. An absent or ambiguous match stays unknown and those files go to
-`_unsorted`.
-
-Migration **refuses to run while any transfer is active**, because it moves
-files across the whole backup disk and a running transfer is still writing to
-it. Running, pending, queued and paused all count — a queued transfer is not
-writing yet, but it can start at any moment. It also refuses when it cannot
-*tell*: if the transfer table cannot be read, the answer is wait, not proceed.
-
-Each identified group gets its own capture id, including several episodes out
-of one legacy folder. Sharing one id across a whole season meant each episode's
-index row overwrote the last, leaving every episode but one on disk and
-invisible.
-
-**A shared backup disk needs a second guard.** More than one instance can point
-at the same `BACKUP_PATH` — a development checkout alongside the live one, each
-with its own database. The active-transfer check only sees its own database, so
-it cannot know the other instance is mid-transfer. Any legacy folder whose
-contents changed in the last 15 minutes is therefore left alone regardless, and
-reported as skipped.
-
-**Migrating on a shared disk moves the files for everyone, immediately.** The
-other instance's records still point at the folders that have just moved, so its
-Backups page will list versions it can no longer restore until it is running
-this code and has rebuilt its index. Sequence it deliberately: deploy first, or
-accept that the other instance's backup page is stale until you do.
-
-### 9. Keeping a file without copying it
+### 8. Keeping a file without copying it
 
 When the backup area shares a filesystem with the media, a file can be kept by
 giving it a **second name** rather than copying it — instant whatever its size,
@@ -461,14 +435,6 @@ at startup.
   produce two captures that could not be told apart — the pair whose order
   matters most.
 
-- **The deprecated compatibility endpoints still work during the React cutover
-  soak.** `/api/backups`, `/api/backups/<id>/files|plan|restore|delete` and
-  `/api/backups/reindex` are backed by the new store, with a capture id in place
-  of the old backup id. One deliberate difference survives at those
-  paths: the old page sends `"files": []` to mean "everything", so the legacy
-  plan route normalises it, while the current API rejects an empty list because
-  ticking nothing is not a request to restore everything.
-
 - **Explore reads the same index.** Its actions panel lists a series' or
   season's stored versions by slot, so a title containing `" - "` finds its own
   backups. The previous implementation matched on a title parsed by splitting
@@ -497,7 +463,7 @@ Full column reference: [../../reference/database-schema.md](../../reference/data
 | `capture_path` | Relative to `BACKUP_PATH` |
 | `captured_at` | Explicit UTC, millisecond precision |
 | `source_transfer_id`, `source_ref` | Provenance; the transfer id is null after a rebuild |
-| `reason` | `sync_replace`, `sync_delete`, `restore_swap`, `explore_prune`, `explore_repair`, `track_edit` (the original of a file Edit tracks rewrote; its capture id ends `__tracks`) |
+| `reason` | `sync_replace`, `sync_delete`, `restore_swap`, `explore_prune`, `explore_repair`, `track_edit` (the original of a file Edit tracks rewrote; its capture id ends `__tracks`), `file_manager_delete` (deleted in Explore's Local view; its capture id ends `__fmremove`) |
 | `kind` | `slot`, `extras`, `unsorted` |
 | `file_count`, `total_size` | From the files inside |
 | `pinned` | Retention skips it |
@@ -510,8 +476,9 @@ path it came from, size, mtime, and whether it is media or a sidecar.
 `backup_capture_key` — `(capture_id, slot_key)`. One row per capture, except a
 multi-episode file which has one per episode.
 
-The `backup` and `backup_file` tables from the previous implementation are no
-longer written to. Migration reads them for provenance.
+The `backup` and `backup_file` tables from the previous implementation are
+gone (2.4.3): the app no longer creates them, and they were dropped from both
+databases.
 
 A restore also writes a `sync_run` row (kind `restore`, its capture id in
 `options`) with its stage rows, linked to the restore's transfer by
@@ -543,12 +510,12 @@ All endpoints require authentication. Full contracts:
 | `GET /api/backups/retention` | The rule and disk usage |
 | `POST /api/backups/retention/preview` | What keep-N would remove |
 | `POST /api/backups/retention/apply` | Remove it |
-| `POST /api/backups/migration/plan` | Preview adopting the old folders |
-| `POST /api/backups/migration/apply` | `{"confirm": true}` |
 
-Deprecated paths retained for a browser-only rollback: `GET /api/backups`,
-`GET /api/backups/<id>`, `GET /api/backups/<id>/files`,
-`POST /api/backups/<id>/plan|restore|delete`, `POST /api/backups/reindex`.
+Removed in 2.4.3: adopting the old `<safe title>_<transfer id>/` folders
+(`/api/backups/migration/plan|apply`, the **Adopt old folders** button) and the
+retired page's addresses (`/api/backups`, `/api/backups/<id>…`,
+`/api/backups/reindex`). A folder in that old shape left at the top of
+`BACKUP_PATH` is no longer seen by anything.
 
 ## The screen
 
@@ -596,8 +563,7 @@ the two are views of the same library.
 - **Newest / Largest** — the slot list sorts either way. Largest first is the
   order for reclaiming space.
 - **Housekeeping** — retention settings that **save to the database** and take
-  effect without a restart; the index rebuild; the one-off migration; and the
-  unidentified list.
+  effect without a restart; the index rebuild; and the unidentified list.
 - **History tab** — the page answers two questions and they need two views.
   *Library* is what is stored right now. *History* is what happened to
   everything that is not, which the first cannot answer: by the time anybody

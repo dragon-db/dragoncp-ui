@@ -69,7 +69,6 @@ import {
   DiskBar,
   HousekeepingActions,
   HousekeepingNotices,
-  MigrationDialog,
   RetentionDialog,
 } from "@/components/backups/housekeeping";
 import { day } from "@/lib/time";
@@ -102,7 +101,6 @@ export function BackupsPage() {
   const [search, setSearch] = useState("");
   const [pane, setPane] = useState<Pane>("titles");
   const [showRetention, setShowRetention] = useState(false);
-  const [showMigration, setShowMigration] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<Capture | null>(null);
   const [restorePlan, setRestorePlan] = useState<RestorePlan | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -361,11 +359,7 @@ export function BackupsPage() {
           Every movie and episode a sync has replaced, newest first. Restoring puts one back and
           keeps what it replaced.
         </p>
-        <HousekeepingNotices
-          legacyFolders={overview.data?.legacy_folders ?? 0}
-          unsortedCount={overview.data?.totals.unsorted_count ?? 0}
-          onOpenMigration={() => setShowMigration(true)}
-        />
+        <HousekeepingNotices unsortedCount={overview.data?.totals.unsorted_count ?? 0} />
       </header>
 
       {/*
@@ -796,12 +790,6 @@ export function BackupsPage() {
           testMode={testMode}
         />
       )}
-      <MigrationDialog
-        open={showMigration}
-        onOpenChange={setShowMigration}
-        legacyFolders={overview.data?.legacy_folders ?? 0}
-        testMode={testMode}
-      />
     </div>
   );
 }

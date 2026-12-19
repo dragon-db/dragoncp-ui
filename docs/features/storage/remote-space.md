@@ -127,7 +127,7 @@ servers until someone renames it. The review looks at the names it already has
 in hand, the ones Sonarr lists and the ones on the media server. When none of
 them says `TBA`, which is nearly always, nothing more is asked.
 
-When one does, the review builds the same plan as **Rename** in Browse media
+When one does, the review builds the same plan as **Episode titles** in Browse media
 for that one season (see [Renames](../renames/README.md)) and shows one of:
 
 | The review says | Meaning | Delete |
@@ -136,7 +136,7 @@ for that one season (see [Renames](../renames/README.md)) and shows one of:
 | "Still named TBA and Sonarr has no title yet" | Nothing to rename today | Not held. Browse media can rename the copy here later, after the delete too |
 | "Sonarr could not be asked for the real titles" | The check itself failed | Held: type the title to delete anyway |
 
-**Rename N first** renames the files on the media server, their subtitles and
+**Apply N titles first** renames the files on the media server, their subtitles and
 info files, and asks Sonarr to rename its own copies. It is the rename Browse
 media runs, for exactly the names shown, so it is recorded under Webhooks →
 Renames with Undo, and in Activity. DragonCP waits up to 20 seconds for Sonarr
@@ -210,7 +210,7 @@ A restart during a run closes it as "cut short". Nothing is resumed.
 On a test instance a run is a **rehearsal**. It makes every check and records
 what it would do (`storage.remote_delete_rehearsal` in Activity), and it
 changes nothing: no unmonitor, no delete, no Discord message. The page and the
-pop-up both say so. **Rename first** is a rehearsal too: it reports what it
+pop-up both say so. **Apply titles first** is a rehearsal too: it reports what it
 would rename and the season stays "Titles waiting".
 
 ## How Sonarr and Radarr are written to

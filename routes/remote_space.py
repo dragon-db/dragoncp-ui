@@ -66,11 +66,13 @@ def _items(payload):
 _BAD_BODY = 'That request could not be read. Reload the page and try again.'
 
 
-def confirm_password(payload, action: str, summary: str, nothing: str):
+def confirm_password(payload, action: str, summary: str, nothing: str,
+                     target_type: str = 'remote_space'):
     """Check the signed-in admin's password again. A refusal to return, or None.
 
-    Shared by every delete on the remote server: a wrong password counts
-    towards the sign-in lockout and is written to the activity log.
+    Shared by every delete, on the remote server and on the media server: a
+    wrong password counts towards the sign-in lockout and is written to the
+    activity log.
     """
     password = payload.get('password') or ''
     username = (g.current_account or {}).get('username') or ''
@@ -84,7 +86,7 @@ def confirm_password(payload, action: str, summary: str, nothing: str):
                        'TOO_MANY_ATTEMPTS')
     if authenticate(username, password) is None:
         login_guard.record_failure(username, address)
-        record_refusal(action, summary, target_type='remote_space')
+        record_refusal(action, summary, target_type=target_type)
         # 403, not 401: the browser treats a 401 as an expired session and
         # signs the admin out, which would lose what they had ticked.
         return _refuse(f"That password is not right. {nothing}", 403,

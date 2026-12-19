@@ -75,7 +75,6 @@ app.py
 | `models/database.py` | DatabaseManager with schema creation and migrations | 266 |
 | `models/settings.py` | `AppSettings` — key/value settings in the `app_settings` table | 42 |
 | `models/transfer.py` | `Transfer` model with metadata parsing (title, season, episode) | 410 |
-| `models/backup.py` | `Backup` and `BackupFile` models | 145 |
 | `models/webhook.py` | `WebhookNotification` (movies) and `SeriesWebhookNotification` (series/anime) | 362 |
 
 ### Services Layer
