@@ -1,5 +1,5 @@
 import { Action, Facts, type ActionProps } from "./inspector-bits";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -17,10 +17,12 @@ import {
   IconFlask,
   IconFolder,
   IconFolderPlus,
+  IconUpload,
   IconInfoCircle,
   IconLink,
   IconLoader2,
   IconPencil,
+  IconPhoto,
   IconScissors,
   IconSearch,
   IconSelectAll,
@@ -41,6 +43,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { FilesPop, type FilesPopState } from "@/components/local-files/files-pop";
+import { PicturePop } from "@/components/local-files/picture-pop";
+import { UploadPop, type UploadTarget } from "@/components/local-files/upload-pop";
 import { sizeText } from "@/components/local-files/vocab";
 import "@/components/remote-space/remote-space.css";
 import "@/components/local-files/local-files.css";
@@ -726,6 +730,10 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
   const finding = onePane && find?.at === path;
   const needle = finding ? (find?.text ?? "").trim().toLowerCase() : "";
   const [pop, setPop] = useState<FilesPopState | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const [upload, setUpload] = useState<UploadTarget | null>(null);
+  // The picture on screen in the preview, and the folder it was opened in.
+  const [picture, setPicture] = useState<{ at: string; path: string } | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
 
   const clip = useFileClipboard((state) => state.clip);
@@ -884,6 +892,10 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
     [entries, needle]
   );
   const hasFiles = entries.some((entry) => entry.kind === "file");
+  // The pictures of the open folder, in the order the list shows them.
+  const pictures = useMemo(() => listed.filter((entry) => entry.picture), [listed]);
+  const pictureShown = picture && picture.at === path ? picture.path : null;
+  const preview = (entry: FileEntry) => setPicture({ at: path, path: entry.path });
   const compare = hasFiles && view === "compare";
   // Read only comparisons already in memory. Opening Local must never fetch a
   // season. A title on both servers says nothing about an individual episode.
@@ -973,6 +985,27 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
     });
   };
   const newFolder = () => setPop({ kind: "name", action: "mkdir", library, path, where });
+  /** Send files from this device into the open folder, or beside one video in it. */
+  const uploadOff = !path
+    ? "Open a title first. Files are not uploaded loose into the library folder."
+    : !settled
+      ? "Still reading this folder."
+      : busyHere
+        ? BUSY_LOCK
+        : "";
+  const uploadHere = (beside?: FileEntry, files?: File[]) =>
+    setUpload({
+      library,
+      path,
+      where,
+      videos: entries.filter((entry) => entry.video).map((entry) => entry.name),
+      beside: beside?.name,
+      files,
+    });
+  const closeUpload = () => {
+    setUpload(null);
+    queryClient.invalidateQueries({ queryKey: ["local-files"] });
+  };
   const paste = (action: "move" | "copy" | "merge") => {
     if (!clip) return;
     setPop({
@@ -997,6 +1030,7 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
         items: settled ? entries.length : null,
         modified: null,
         video: false,
+        picture: false,
         leftover: false,
         busy: busyHere,
       }
@@ -1148,6 +1182,16 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
       onClick: newFolder,
       off: !settled ? "Still reading this folder." : busyHere ? BUSY_LOCK : "",
     },
+    {
+      key: "upload",
+      Icon: IconUpload,
+      title: "Upload files",
+      detail: path
+        ? `From this device into ${where}: video, subtitles, audio, artwork, .nfo, .strm.`
+        : "Open a title to upload into it.",
+      onClick: () => uploadHere(),
+      off: uploadOff,
+    },
   ];
 
   /* ---- the tools that read or change the files themselves ---- */
@@ -1247,6 +1291,14 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
     if (entry.kind === "folder") {
       look.push({ key: "open", label: "Open", Icon: IconFolder, onClick: () => open(entry.path) });
     }
+    if (entry.picture && parentOf(entry.path) === path) {
+      look.push({
+        key: "preview",
+        label: "Preview",
+        Icon: IconPhoto,
+        onClick: () => preview(entry),
+      });
+    }
     if (entry.video) {
       look.push(
         {
@@ -1264,6 +1316,16 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
           off,
         }
       );
+      // Only where the folder on screen is the video's own: the upload goes there.
+      if (settled && parentOf(entry.path) === path) {
+        look.push({
+          key: "attach",
+          label: "Add subtitles",
+          Icon: IconUpload,
+          onClick: () => uploadHere(entry),
+          off,
+        });
+      }
     }
     const fix: MenuEntry[] = [];
     if (marks && marks.nested > 0) {
@@ -1376,6 +1438,13 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
           off: !settled || busyHere,
         },
         {
+          key: "upload",
+          label: "Upload files",
+          Icon: IconUpload,
+          onClick: () => uploadHere(),
+          off: Boolean(uploadOff),
+        },
+        {
           key: "all",
           label: allOn ? "Clear selection" : "Select all",
           Icon: allOn ? IconDeselect : IconSelectAll,
@@ -1435,13 +1504,23 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (pop !== null || panelOpen || typingIn(event.target)) return;
+      if (pop !== null || upload !== null || pictureShown !== null) return;
+      if (panelOpen || typingIn(event.target)) return;
       if (tools.busy || titleTools.busy) return;
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       if (!command && !event.altKey && key === "i" && oneVideo) {
         event.preventDefault();
         tools.openDetails(titleName, oneVideo);
+        return;
+      }
+      // Space on a button presses that button; anywhere else it opens the picture.
+      const onControl = Boolean(
+        (event.target as HTMLElement | null)?.closest?.("button, a, summary, [role=button]")
+      );
+      if (!command && !event.altKey && key === " " && one?.picture && !onControl) {
+        event.preventDefault();
+        preview(one);
         return;
       }
       if (!command && !event.altKey && key === "t" && trackFiles.length) {
@@ -1490,8 +1569,43 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
     marksFor,
   };
 
+  /** Files dragged in from the desktop go to the upload pop-up, never straight to the disk. */
+  const dropFiles = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    // Without this the browser would leave the page to open the file.
+    event.preventDefault();
+    const allowed = !uploadOff && !upload && !pop && !panelOpen && !tools.busy && !titleTools.busy;
+    if (event.type === "dragover") {
+      event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+      setDraggingFiles(allowed);
+      return;
+    }
+    setDraggingFiles(false);
+    if (!allowed) return;
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length) uploadHere(undefined, files);
+  };
+
   return (
-    <div className="explore relative flex h-full min-h-0 flex-col" data-open={Boolean(path)}>
+    <div
+      className="explore relative flex h-full min-h-0 flex-col"
+      data-open={Boolean(path)}
+      onDragOver={dropFiles}
+      onDragLeave={(event) => {
+        if (!(
+          event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)
+        ))
+          setDraggingFiles(false);
+      }}
+      onDrop={dropFiles}
+    >
+      {draggingFiles && !uploadOff && (
+        <div className="pointer-events-none absolute inset-2 z-40 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-violet-400 bg-background/95 p-5 text-center">
+          <IconUpload className="size-8 text-violet-300" aria-hidden />
+          <span className="font-display text-lg">Drop files to review</span>
+          <span className="text-sm text-foreground-2">{where}</span>
+        </div>
+      )}
       <ExploreToolbar
         query={query}
         sort={sort}
@@ -1712,8 +1826,20 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
                 <Button
                   size="sm"
                   variant="outline"
+                  aria-label="Upload files"
+                  className="ex-upload shrink-0 gap-1.5 px-2"
+                  disabled={Boolean(uploadOff)}
+                  title={uploadOff || "Upload files"}
+                  onClick={() => uploadHere()}
+                >
+                  <IconUpload className="size-4" aria-hidden />
+                  <span>Upload</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
                   aria-label="New folder"
-                  className="ex-new-folder ml-auto h-6 flex-none px-2 text-[0.8125rem] sm:ml-0 xl:ml-auto 2xl:ml-0"
+                  className="ex-new-folder h-6 flex-none px-2 text-[0.8125rem]"
                   disabled={!settled || busyHere}
                   title={busyHere ? BUSY_LOCK : `Make a folder in ${where}`}
                   onClick={newFolder}
@@ -1860,9 +1986,14 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
                           onClick={
                             folder
                               ? () => open(entry.path)
-                              : locked
+                              : locked && !entry.picture
                                 ? undefined
-                                : () => toggle(entry)
+                                : (event) => {
+                                    // A second click in a row opens a picture, and
+                                    // leaves the selection as it was before the first.
+                                    if (!locked) toggle(entry);
+                                    if (entry.picture && event.detail === 2) preview(entry);
+                                  }
                           }
                         >
                           {locked ? (
@@ -1878,6 +2009,20 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
                             <div className="ex-file">
                               {entry.kind !== "file" && (
                                 <EntryIcon entry={entry} active={isPicked} />
+                              )}
+                              {entry.picture && (
+                                <button
+                                  type="button"
+                                  className="ex-preview"
+                                  title="Preview picture"
+                                  aria-label={`Preview ${entry.name}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    preview(entry);
+                                  }}
+                                >
+                                  <IconPhoto aria-hidden />
+                                </button>
                               )}
                               <span className="min-w-0 font-medium break-words text-foreground">
                                 {entry.name}
@@ -2020,6 +2165,7 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
           <Hint keys={["del"]} label="delete" />
           <Hint keys={["i"]} label="inside" />
           <Hint keys={["t"]} label="tracks" />
+          <Hint keys={["space"]} label="preview" />
         </span>
       </div>
 
@@ -2028,6 +2174,12 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
       </ActionsDialog>
 
       <FilesPop pop={pop} onChange={closePop} onStarted={started} />
+      <UploadPop target={upload} onClose={closeUpload} />
+      <PicturePop
+        target={pictureShown === null ? null : { library, path: pictureShown, pictures }}
+        onMove={(next) => setPicture({ at: path, path: next })}
+        onClose={() => setPicture(null)}
+      />
       {tools.dialogs}
       {titleTools.dialogs}
     </div>

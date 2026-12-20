@@ -22,6 +22,9 @@ The rules that hold for every action:
 * Every change to a video is told to the media index (file history and the
   title table), so the index never has to find it out from the disk.
 * In test mode every check runs and nothing on the disk is touched.
+* Files sent from the admin's own device are taken by `uploads.py`, under the
+  same rules.
+* A picture in a library can be shown (`pictures.py`). That only reads.
 * A run a restart cut short is marked interrupted and never picked up again.
 """
 
@@ -45,6 +48,7 @@ from services.local_files import disk
 from services.local_files.paths import (
     MOVING_SUFFIX, BadPath, clean_name, inside, join, overlaps, split,
 )
+from services.local_files.pictures import Pictures, is_picture
 from services.local_library import VIDEO_EXTENSIONS
 from services.renames import naming
 
@@ -132,6 +136,11 @@ class LocalFiles:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._emitted_at = 0.0
+        from services.local_files.uploads import Uploads
+        #: Files sent from the admin's own device. See `uploads.py`.
+        self.uploads = Uploads(self)
+        #: Showing a picture that sits in a library. See `pictures.py`.
+        self.pictures = Pictures(self)
 
     @property
     def rehearsing(self) -> bool:
@@ -243,6 +252,7 @@ class LocalFiles:
                         'items': None,
                         'modified': timeutil.to_wire(info.st_mtime),
                         'video': not folder and not link and is_video(entry.name),
+                        'picture': not folder and not link and is_picture(entry.name),
                         'leftover': entry.name.endswith(MOVING_SUFFIX),
                         'busy': False,
                     }
@@ -1141,6 +1151,8 @@ class LocalFiles:
             if self.store.running_job() is not None:
                 raise Refused('Another file manager run is in progress. Wait for it to '
                               'finish.', 409)
+            if self.uploads.active:
+                raise Refused('A file is being uploaded. Wait for it to finish.', 409)
             plan = self._plan(body)
             if plan['stop']:
                 raise Refused(plan['stop'], 409)

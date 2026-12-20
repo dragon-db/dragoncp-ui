@@ -3860,6 +3860,129 @@ steps not yet reached are skipped. What is already done stays done.
 
 Auth: required.
 
+### GET `/file-manager/picture`
+What it does: sends one picture from a library folder, as the file itself,
+for the Local view's preview. The only file manager answer that is not JSON.
+Behaviour: `../features/storage/file-manager.md` (Preview a picture).
+
+Auth: required.
+
+Query: `library` (`movies`, `tvshows` or `anime`) and `path` (the picture,
+inside the library).
+
+Response: the file's bytes. `Content-Type` is `image/jpeg`, `image/png`,
+`image/webp` or `image/gif`, read from the file's first bytes and never from
+its name. Sent with `X-Content-Type-Options: nosniff`, a sandboxing
+`Content-Security-Policy` and `Cache-Control: private, no-store`.
+
+Refusals are the usual JSON: `400` for a path that cannot be read or goes
+through a link, `404` (`GONE`) when the file is not there, `409` when it
+cannot be opened (a link in the last place is one), `413` (`TOO_BIG`) over
+64 MiB, `415` (`NOT_A_PICTURE`) for any other ending or for a file whose
+inside is not a picture.
+
+### GET `/file-manager/upload/types`
+What it does: lists the kinds of file that may be uploaded and their endings.
+Behaviour: `../features/storage/uploads.md`.
+
+Auth: required.
+
+Response:
+```json
+{
+  "success": true,
+  "kinds": [{"id": "subtitle", "label": "Subtitles", "endings": [".ass", ".srt"]}],
+  "head_bytes": 8192,
+  "max_files": 100,
+  "stream_schemes": ["http", "https", "rtsp", "rtmp", "rtmps"],
+  "rehearsal": false
+}
+```
+
+`kinds[].id` is one of `video`, `subtitle`, `audio`, `image`, `info`,
+`stream`. `head_bytes` is how much of each file's start the review wants.
+
+### POST `/file-manager/upload/review`
+What it does: checks each chosen file by name, size and first bytes. Sends
+nothing to the disk and changes nothing.
+
+Auth: required.
+
+Body:
+```json
+{
+  "library": "tvshows",
+  "path": "Example Show/Season 01",
+  "files": [
+    {"key": "f1", "name": "Example Show - S01E01 - Pilot.en.srt", "size": 41230,
+     "head": "<the first head_bytes of the file, base64>"}
+  ]
+}
+```
+
+`key` is the caller's own handle and comes back unchanged. At most
+`max_files` files.
+
+Response: `{"success": true, "review": {...}}` where `review` holds
+`rehearsal`, `library`, `path`, `where` (the folder as a person reads it),
+`stop` (why nothing can be uploaded there right now, or `""`), `free_bytes`,
+`totals` (`ready`, `blocked`, `bytes`) and `files`. Each file has `key`,
+`name`, `kind`, `kind_label`, `size`, `state` (`ready` or `blocked`), `why`
+and `notes`.
+
+`stop` is set for the library folder itself, a folder that is gone, a title a
+sync is using, and while a file manager run is going.
+
+Errors: `400` for no files, too many files, or a path that cannot be used;
+`404` for an unknown library; `413` for a body over the ordinary size limit.
+
+### PUT `/file-manager/upload`
+What it does: takes one file into one folder. The request body is the file
+itself, nothing else, and is read as it arrives. This is the one request not
+held to the 16 MiB body limit.
+
+Auth: required.
+
+Query params: `library`, `path` (the folder), `name` (the name to save
+under).
+
+Headers: `Content-Length` is required. `Content-Type` is not read;
+`application/octet-stream` is the honest one.
+
+The file is checked again from the bytes that arrive, written under a hidden
+temporary name and given its real name only when all of it is there. In test
+mode it is read to the end and not saved.
+
+Response:
+```json
+{
+  "success": true,
+  "file": {
+    "name": "Example Show - S01E01 - Pilot.en.srt",
+    "path": "Example Show/Season 01/Example Show - S01E01 - Pilot.en.srt",
+    "size": 41230,
+    "kind": "subtitle",
+    "kind_label": "Subtitles",
+    "where": "TV Shows / Example Show / Season 01",
+    "rehearsal": false,
+    "message": "Saved in TV Shows / Example Show / Season 01."
+  }
+}
+```
+
+Errors, each with a sentence in `error` and nothing kept:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `400` | `CUT_OFF` | The connection ended, or sent nothing for two minutes, before the whole file arrived |
+| `400` | | A path or name that cannot be used |
+| `409` | `NAME_TAKEN` | The name, or a leftover of it, is already in the folder |
+| `409` | `UPLOAD_BUSY` | Another upload is in progress |
+| `409` | | The library folder itself, a title a sync is using, a file manager run in progress, or not enough room |
+| `411` | | No `Content-Length` |
+| `413` | | Too big for its kind |
+| `415` | `NOT_ALLOWED` | A kind that is not uploaded, or a file whose inside does not match its ending |
+
 ## 10) Server Log Endpoints
 
 Implementation: `routes/logs.py`. The backend log file location, rotation size
@@ -5711,7 +5834,8 @@ This document covers these `/api/*` routes from the backend Python route decorat
 - 13 sync engine, alert and scheduler endpoints
 - 7 media library endpoints
 - 6 media index (title) endpoints
-- 7 file manager endpoints (`/file-manager/*`, 2.4.3)
+- 11 file manager endpoints (`/file-manager/*`, 2.4.3), 3 of them for uploads
+  and 1 for showing a picture
 
 Total covered: 163 method+path API endpoints (recounted 2026-10-23), plus the
 media tools and media index sections added since.

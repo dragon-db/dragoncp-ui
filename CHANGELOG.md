@@ -33,6 +33,19 @@ shown, and the old v1 migration script removed.
   or a file opens a menu with what can be done to it, in both views. With
   several rows ticked it acts on all of them. In Local, the empty space in a
   folder has Paste here, New folder and Select all.
+- **Upload files from your phone or computer.** In Local, **Add subtitles**
+  on a video (its ⋯ or a right click) takes a subtitle file from your device
+  and names it after the video, with the language, so Jellyfin attaches it.
+  **Upload files** (Actions, a right click in the folder, or files dragged
+  onto the page) sends several at once. Only what Jellyfin reads goes in:
+  video, subtitles, audio tracks, artwork, `.nfo` and `.strm`. Each file is
+  also checked from the inside, so a program renamed to `.mkv` or `.srt` is
+  refused. Nothing is written over, and a `.strm` may only hold web
+  addresses.
+- **Preview pictures.** In Local, a poster, backdrop or thumbnail opens in a
+  pop-up: **Preview** on its ⋯ or a right click, a double click, or the space
+  bar. Previous and Next (or the arrow keys) step through the other pictures
+  of the folder. It only looks; nothing on the disk changes.
 - **Two renames, two names.** **Rename** is the one where you type a new
   name, in Local. The tool that gives TBA episodes their real title is
   **Episode titles**, and its buttons now say **Apply N titles** and **Apply

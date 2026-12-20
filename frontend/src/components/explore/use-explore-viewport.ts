@@ -45,7 +45,8 @@ export function useExploreViewport() {
 
       // The browser may have scrolled to the field before resizing its pane.
       const input = document.activeElement;
-      if (!short || !(input instanceof HTMLInputElement)) return;
+      if (!short || !(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement))
+        return;
       const pane = input.closest<HTMLElement>(
         ".pop-body, .track-options, .track-preview, .ex-dialog, .explore"
       );

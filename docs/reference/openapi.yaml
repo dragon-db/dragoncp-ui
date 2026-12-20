@@ -4426,6 +4426,149 @@ paths:
         '404':
           description: No such run
 
+  /file-manager/picture:
+    get:
+      tags: [Storage]
+      summary: One picture from a library folder, as the file itself
+      description: >-
+        For the Local view's preview. Only picture endings, and only when the
+        file's first bytes are a JPEG, PNG, WebP or GIF; the content type
+        comes from those bytes. Reads only. See
+        docs/features/storage/file-manager.md.
+      parameters:
+        - name: library
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [movies, tvshows, anime]
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The picture
+          content:
+            image/jpeg: {}
+            image/png: {}
+            image/webp: {}
+            image/gif: {}
+        '400':
+          description: The path cannot be read, or goes through a link
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: The file is not there
+        '413':
+          description: Bigger than a picture may be
+        '415':
+          description: Not a picture ending, or not a picture inside
+
+  /file-manager/upload/types:
+    get:
+      tags: [Storage]
+      summary: The kinds of file that may be uploaded, and their endings
+      description: See docs/features/storage/uploads.md.
+      responses:
+        '200':
+          description: The kinds, the size of the start the review wants, the most files per review
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /file-manager/upload/review:
+    post:
+      tags: [Storage]
+      summary: Check chosen files by name, size and first bytes
+      description: Changes nothing. Returns a verdict for each file.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [library, path, files]
+              properties:
+                library:
+                  type: string
+                  enum: [movies, tvshows, anime]
+                path:
+                  type: string
+                files:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [name, size, head]
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        type: string
+                      size:
+                        type: integer
+                      head:
+                        type: string
+                        description: The first bytes of the file, base64
+      responses:
+        '200':
+          description: The verdict for each file
+        '400':
+          description: No files, too many files, or a path that cannot be used
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Unknown library
+
+  /file-manager/upload:
+    put:
+      tags: [Storage]
+      summary: Take one file into one folder of a library
+      description: >-
+        The body is the file itself, read as it arrives and not held to the
+        ordinary body limit. Checked again from the bytes that arrive, never
+        written over anything, and not saved in test mode.
+      parameters:
+        - name: library
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [movies, tvshows, anime]
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: The saved file
+        '400':
+          description: Cut off before the whole file arrived, or a path or name that cannot be used
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The name is taken, another upload or run is going, a sync is using the title, or no room
+        '411':
+          description: No Content-Length
+        '413':
+          description: Too big for its kind
+        '415':
+          description: Not a kind that is uploaded, or not what its ending says
+
   /logs:
     get:
       tags: [Logs]

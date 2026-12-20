@@ -40,6 +40,7 @@ map; `INDEX.md` is the catalogue.
 | How full a disk is, the remote disk reading, storage alerts and reminder times | `features/storage/README.md` | `features/dashboard/README.md` |
 | Deleting from the remote server: the Remote space page, its checks, the review and the run | `features/storage/remote-space.md` | `features/integrations/README.md` |
 | Leftover downloads: qBittorrent and SABnzbd, what they still hold on the remote server, removing it, where the remote space went | `features/storage/leftover-downloads.md` | `features/storage/remote-space.md` |
+| Uploading subtitles, video, artwork, `.nfo` or `.strm` files from a phone or computer into a library folder; which files are allowed and how they are checked | `features/storage/uploads.md` | `features/storage/file-manager.md` |
 | Cutting, copying, pasting, renaming, merging and deleting files on the media server: Explore's Local view (the Remote / Local switch), its checks, the review and the run | `features/storage/file-manager.md` | `reference/api.md` (File manager) |
 | Adding or changing an HTTP endpoint | `reference/api.md` | `reference/openapi.yaml`, then the owning feature doc |
 | Showing, reading or storing a date or time anywhere (the IST 12-hour rule) | `reference/time.md` | `reference/api.md` |

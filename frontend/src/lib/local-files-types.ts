@@ -24,6 +24,8 @@ export interface FileEntry {
   items: number | null;
   modified: string | null;
   video: boolean;
+  /** A poster, backdrop or thumbnail: a file the Local view can show. */
+  picture: boolean;
   /** What a move to another disk left behind when it was cut short. */
   leftover: boolean;
   /** A sync is waiting on or copying into this title. */
@@ -176,3 +178,52 @@ export type FileRequest =
       /** Remove for good. Left out, the files are kept in Backups. */
       for_good?: true;
     };
+
+/* ---- uploads: files sent from this device into a folder of a library ---- */
+
+export type UploadKind = "video" | "subtitle" | "audio" | "image" | "info" | "stream";
+
+/** What may be uploaded: the kinds, and the file endings of each. */
+export interface UploadTypes {
+  kinds: { id: UploadKind; label: string; endings: string[] }[];
+  /** How much of each file's start the review wants to see. */
+  head_bytes: number;
+  max_files: number;
+  rehearsal: boolean;
+}
+
+/** The server's word on one chosen file, before anything is sent. */
+export interface UploadVerdict {
+  /** The page's own handle on the file, sent back unchanged. */
+  key: string;
+  name: string;
+  kind: UploadKind | null;
+  kind_label: string;
+  size: number;
+  state: "ready" | "blocked";
+  why: string;
+  notes: string[];
+}
+
+export interface UploadReview {
+  rehearsal: boolean;
+  library: FileLibrary;
+  path: string;
+  /** "TV Shows / Example Show / Season 01". */
+  where: string;
+  /** Why nothing can be uploaded here right now, when that is so. */
+  stop: string;
+  files: UploadVerdict[];
+  free_bytes: number | null;
+  totals: { ready: number; blocked: number; bytes: number };
+}
+
+export interface UploadedFile {
+  name: string;
+  path: string;
+  size: number;
+  kind: UploadKind;
+  where: string;
+  rehearsal: boolean;
+  message: string;
+}

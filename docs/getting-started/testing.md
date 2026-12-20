@@ -14,10 +14,14 @@ alerts behind the Notifications page. It is still deliberately narrow: it pins b
 that previously broke, or a rule that was decided, rather than trying to cover
 the application.
 
-The frontend has one test file, for the time layer: `frontend/src/lib/time.test.ts`.
-It needs no test runner in the dependencies; `npm test` in `frontend/` runs it
-with Node's own runner, twice, with the device zone set to New York and to
-Tokyo. See [../reference/time.md](../reference/time.md).
+The frontend has two test files. `frontend/src/lib/time.test.ts` covers the
+time layer; `npm test` in `frontend/` runs it with Node's own runner, twice,
+with the device zone set to New York and to Tokyo (see
+[../reference/time.md](../reference/time.md)).
+`frontend/src/lib/upload-names.test.ts` covers how an uploaded subtitle is
+named after its video (see
+[../features/storage/uploads.md](../features/storage/uploads.md)). Neither
+needs a test runner in the dependencies.
 
 ## Running the tests
 
@@ -568,6 +572,8 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_transfer_routing.py` | 13 | "Which route a transfer takes, and what that changes about the command." |
 | `test_timeutil.py` | 25 | "One time layer: one reader, one wire format, one way to print a time." Also fails the build when a source file formats a clock time outside `timeutil.py` |
 | `test_local_files.py` | 101 | "The file manager: rename, move, copy, merge, new folder and delete on the media server." Real temporary folders, a real Backups folder and index, the real media index. Nothing leaves the library, nothing is written over, a busy title is left alone, a delete goes to Backups by default and can be planned back, no older backup is cleared for it, a file that cannot be moved puts the others back, for good needs the typed name, either delete needs the password, each warning about later syncs appears when it should and the remote server is never asked, the file and title tables match the disk after every action, a copy leaves its original and is cleared away when it does not match, a move to another disk is checked before the original goes, test mode touches nothing, and what the Local view shows beside a title (on the remote server from the saved comparison, never from a login; nested files and TBA episodes from the disk) |
+| `test_local_uploads.py` | 43 | "The file manager's uploads: which files go in, and how one is taken." Every allowed kind passes with the right first bytes and fails with a program's; what Jellyfin has no use for stays out; a `.strm` holds web addresses only; a review writes nothing; a file arrives whole, never runnable and never over another; a cut-off or stalled upload keeps nothing and frees the next one; a title a sync is using takes none; one upload at a time and no run beside it; test mode saves nothing; and through the real addresses a file bigger than the ordinary body limit is taken while that limit still holds for everything else |
+| `test_local_pictures.py` | 13 | "The file manager's pictures: which files the Local view may show." Each picture type is sent as what its first bytes say it is (a PNG named `.jpg` included); a program, a web page or an `.svg` under a picture name is refused; other endings are never read; a link is never followed and a path cannot leave the library; the size limit; test mode shows pictures and changes nothing; the folder list marks which files are pictures; and the route's headers, refusals and sign-in |
 | `test_version.py` | 7 | "One version, in one place." |
 
 One class in that table was added on 2026-10-05 to pin a fix, so it is named
@@ -634,7 +640,7 @@ The rsync command Explore builds is asserted on indirectly — the dry run runs
 the same command builder — but no test launches rsync or opens an SSH
 connection.
 
-The frontend has no component, routing or API-client tests; only the time layer is tested (`npm test`).
+The frontend has no component, routing or API-client tests; only the time layer and the naming of uploaded subtitles are tested (`npm test`).
 
 Concurrency is only touched incidentally. `QueueOverlapTests` checks that a
 second transfer for a destination already being written is seen as a

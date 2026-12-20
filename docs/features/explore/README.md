@@ -68,7 +68,8 @@ What changed in the Remote view:
   title, or an alert) opens that title in the Local view.
 
 The rest of this document describes the Remote view. The Local view is in
-[File manager](../storage/file-manager.md).
+[File manager](../storage/file-manager.md), and sending files to it from your
+own device is in [Uploads](../storage/uploads.md).
 
 ## Where it lives
 
@@ -771,8 +772,8 @@ itself already offers.
 |---|---|---|
 | A title | Open, Sync, Dry run, Episode titles, Open in Local | Open, Repair nested files, Episode titles, Rename, Cut, Copy, Delete |
 | A season | Open, Sync this season, Dry run, Episode titles, Open in Local | the same as a title |
-| A file | What's inside, Download, Replace, Dry run, Open in Local | What's inside, Edit tracks, Rename, Cut, Copy, Delete |
-| The space around the rows | the browser's own menu | Paste here, Merge into this folder, forget the cut or copy, New folder, Select all |
+| A file | What's inside, Download, Replace, Dry run, Open in Local | What's inside, Edit tracks, Add subtitles, Preview (a picture), Rename, Cut, Copy, Delete |
+| The space around the rows | the browser's own menu | Paste here, Merge into this folder, forget the cut or copy, New folder, Upload files, Select all |
 
 - An item is listed only when it applies: Episode titles for a title with
   episodes still named TBA, Open in Local for something the media server has.

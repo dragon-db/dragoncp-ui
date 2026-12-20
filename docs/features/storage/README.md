@@ -162,3 +162,5 @@ also say how much the leftover downloads would free ("Can be freed").
 Since 2.4.3 the files and folders in the three libraries can be cut, copied,
 pasted, renamed, merged and deleted from Explore's **Local** view (the Remote |
 Local switch on each Explore page): [`file-manager.md`](file-manager.md).
+Files can also be uploaded there from a phone or computer:
+[`uploads.md`](uploads.md).

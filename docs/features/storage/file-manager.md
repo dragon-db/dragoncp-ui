@@ -2,7 +2,7 @@
 
 Managing the files on the media server from inside Explore (2.4.3): open
 folders, cut, copy, paste, rename, merge two folders into one, make a folder,
-and delete.
+delete, and [upload files from your own device](uploads.md).
 
 It is not a page of its own. Each Explore page (**Movies**, **TV Shows**,
 **Anime**) has a **Remote | Local** switch at the top, beside the library
@@ -209,6 +209,33 @@ lists each of those with its old and new name.
 
 **New folder.** Made in the open folder.
 
+**Upload files.** Use **Upload** by the folder path (an up arrow on small
+screens) to send files from your phone or computer into the open folder.
+The review accepts video, subtitles, audio tracks, artwork, `.nfo` and `.strm`, and
+nothing else. **Add subtitles** on a video names what you choose after that
+video, so Jellyfin attaches it. All of it is in [Uploads](uploads.md).
+
+**Preview a picture.** Tap the purple picture button beside the filename.
+You can also choose **Preview** from the ⋯ or right-click menu, double-click
+the row, or press Space when just that picture is ticked.
+
+The preview shows the file type, dimensions in pixels and file size. A faint
+grid shows through transparent areas. Swipe sideways, use **Previous** and
+**Next**, or press the left and right arrow keys to browse the folder's
+pictures. Choose **Zoom in** to inspect details. While zoomed, swipe or
+scroll to move around the picture. **Fit** shows the whole picture again.
+
+- It only looks. Nothing on the disk changes, so it works the same in test
+  mode and while a sync is using the title.
+- Pictures only: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif` and `.tbn`, the
+  same endings an upload may have. `.svg` is left out because it can carry
+  scripts.
+- The file's first bytes are read before anything is sent. A file that is
+  not really a picture is not shown, whatever its name says. The type the
+  browser is told comes from those bytes, so a PNG named `.jpg` still shows.
+- A link is never followed, and a picture over 64 MiB is not shown.
+- Video is not previewed here.
+
 **Delete.** See [Delete](#delete) below.
 
 When the open folder itself is renamed, cut and pasted, or deleted, the view
@@ -364,6 +391,7 @@ Also recorded:
   in Explore", and one line in Activity (`backup.capture`).
 - **Activity.** One entry per run, naming the admin: `files.rename`,
   `files.move`, `files.copy`, `files.merge`, `files.mkdir`, `files.delete`.
+  An upload is one entry per file, `files.upload`.
   A delete's entry says "kept in Backups" or "for good". A failed step and a
   wrong password are recorded too.
 - **The other pages.** When a run ends the browser reads Explore, the media
@@ -415,6 +443,8 @@ delete. Activity records it as `files.rehearsal`.
 | Listing, the plan, the run | `services/local_files/service.py` |
 | Runs kept in the database | `models/local_files.py`, table `local_file_job` |
 | Routes | `routes/local_files.py` (`/api/file-manager/...`) |
+| Uploads | `services/local_files/upload_rules.py`, `services/local_files/uploads.py`; see [Uploads](uploads.md) |
+| Showing a picture | `services/local_files/pictures.py`, `frontend/src/components/local-files/picture-pop.tsx` |
 | Filing a delete in Backups | `BackupsService.keep_removed` in `services/backups/service.py` |
 | A file's row following it to another library | `MediaFileStore.record(type_before=...)` in `models/media_file.py` |
 | What is known about each title (`facts`) | `LocalFiles.facts` in `services/local_files/service.py` |
