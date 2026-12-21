@@ -4,9 +4,11 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   IconAlertTriangle,
+  IconArrowUp,
   IconCheck,
   IconClock,
   IconFolder,
+  IconInfoCircle,
   IconLock,
   IconMagnet,
   IconMovie,
@@ -22,7 +24,11 @@ import { formatAgo, formatSize } from "@/components/dashboard/disk-utils";
 import { useDownloads, useDownloadsRefresh, useMeasure } from "@/hooks/useDownloads";
 import { errorText } from "@/lib/api-error";
 import type { DownloadItem, DownloadState } from "@/lib/downloads-types";
+import { ago, dateTime } from "@/lib/time";
+import { formatBytes, formatDuration } from "@/lib/units";
 import { cn } from "@/lib/utils";
+import { DownloadDetails, PrivacyMark } from "./download-details";
+import { seedingWords, trackerLabel, uploadingNow } from "./vocab";
 
 /**
  * Leftover downloads (2.4.1): every torrent, usenet job and loose folder in
@@ -33,6 +39,11 @@ import { cn } from "@/lib/utils";
  * selection; the pop-up reads each one again on the remote server and asks
  * for the admin's password. A private-tracker torrent is listed and can never
  * be ticked.
+ *
+ * Since 2.4.4 a torrent's row also says where it comes from and what it is
+ * doing: its tracker by name, private or public and who says so, what it has
+ * uploaded, and whether it is seeding to someone right now. "Details" opens
+ * the rest in a pop-up.
  */
 
 const PAGE = 50;
@@ -148,6 +159,7 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
   const [show, setShow] = useState<Show>("all");
   const [limit, setLimit] = useState(PAGE);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [detail, setDetail] = useState<string | null>(null);
 
   const data = downloads.data;
   const max = data?.max_items ?? 100;
@@ -165,7 +177,10 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
       .filter((item) => shows(item, show))
       .filter(
         (item) =>
-          !words || `${item.name} ${item.category} ${item.tracker}`.toLowerCase().includes(words)
+          !words ||
+          `${item.name} ${item.category} ${item.tracker} ${item.tracker_name}`
+            .toLowerCase()
+            .includes(words)
       )
       .sort(
         (a, b) =>
@@ -492,6 +507,27 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
         ))}
       </div>
 
+      {data && connected.some((one) => one.id === "qbittorrent") && (
+        <p className="hint">
+          <IconLock className="ico" aria-hidden />
+          {data.tracker_names.count > 0 ? (
+            <span>
+              Private or public comes from qBittorrent, checked against the{" "}
+              {data.tracker_names.count} tracker sites Prowlarr lists
+              {data.tracker_names.at && (
+                <>
+                  {" (read "}
+                  <span title={dateTime(data.tracker_names.at)}>{ago(data.tracker_names.at)}</span>)
+                </>
+              )}
+              . Prowlarr can only add a lock, never lift one.
+            </span>
+          ) : (
+            "Private or public comes from qBittorrent alone. Connect Prowlarr in Integrations to check each tracker against its list too."
+          )}
+        </p>
+      )}
+
       <section aria-label="Downloads on the remote server">
         {downloads.isLoading ? (
           <div className="list" role="status" aria-label="Asking the download clients">
@@ -544,6 +580,17 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                 const off = !item.can_pick;
                 const on = picked.has(item.key) && !off;
                 const age = ageText(item.age_days);
+                const seeding = seedingWords(item);
+                const live = uploadingNow(item);
+                const seeded = formatDuration(item.seeding_seconds);
+                const links =
+                  item.linked_with > 0 ? (
+                    <span>
+                      {item.linked_with === 1
+                        ? "1 other download has hard links to its files"
+                        : `${item.linked_with} other downloads have hard links to its files`}
+                    </span>
+                  ) : null;
                 return (
                   <label
                     key={item.key}
@@ -577,11 +624,35 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                             <IconClock className="ico" aria-hidden /> {age}
                           </span>
                         )}
-                        {item.kind === "torrent" && item.tracker && <span>{item.tracker}</span>}
-                        {item.kind === "torrent" && item.ratio != null && (
-                          <span>ratio {item.ratio.toFixed(2)}</span>
-                        )}
+                        {item.kind !== "torrent" && links}
                       </span>
+                      {item.kind === "torrent" && (
+                        <span className="meta seed">
+                          <PrivacyMark item={item} />
+                          {trackerLabel(item) && <span>{trackerLabel(item)}</span>}
+                          {item.ratio != null && item.ratio >= 0 && (
+                            <span>ratio {item.ratio.toFixed(2)}</span>
+                          )}
+                          {item.uploaded_bytes != null && (
+                            <span>uploaded {formatBytes(item.uploaded_bytes)}</span>
+                          )}
+                          {seeded && <span>seeded {seeded}</span>}
+                          {seeding && (
+                            <span className={cn("sd", live && "active")}>
+                              {live && <IconArrowUp className="ico" aria-hidden />}
+                              {seeding}
+                            </span>
+                          )}
+                          {item.shared_with > 0 && (
+                            <span>
+                              {item.shared_with === 1
+                                ? "1 other torrent on the same files"
+                                : `${item.shared_with} other torrents on the same files`}
+                            </span>
+                          )}
+                          {links}
+                        </span>
+                      )}
                     </span>
                     <span className="st">
                       <span className={cn("state", STATE_CLASS[item.state])}>
@@ -589,6 +660,19 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                         {STATE_LABEL[item.state]}
                       </span>
                       <span className="why">{item.why}</span>
+                      <button
+                        type="button"
+                        className="lnk"
+                        onClick={(event) => {
+                          // The row is one big tick box; this opens, it does not tick.
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setDetail(item.key);
+                        }}
+                      >
+                        <IconInfoCircle className="ico" aria-hidden />
+                        Details<span className="sr"> of {item.name}</span>
+                      </button>
                     </span>
                     <span className="num n1">
                       <span className="lbl">On the remote</span>
@@ -619,7 +703,7 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
 
       {createPortal(
         <div
-          className={cn("rs-pick", pickedItems.length > 0 && !popOpen && "up")}
+          className={cn("rs-pick", pickedItems.length > 0 && !popOpen && !detail && "up")}
           role="region"
           aria-label="Picked"
         >
@@ -649,6 +733,17 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
         </div>,
         document.body
       )}
+
+      <DownloadDetails
+        openKey={detail}
+        picked={picked}
+        onPick={(keys, on) => {
+          const items = keys.flatMap((key) => byKey.get(key) ?? []);
+          if (on) tickMany(items);
+          else untickMany(items);
+        }}
+        onClose={() => setDetail(null)}
+      />
     </>
   );
 }

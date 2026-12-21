@@ -25,6 +25,8 @@ NAMES = {QBITTORRENT: 'qBittorrent', SABNZBD: 'SABnzbd'}
 _SEEDING = frozenset({'uploading', 'forcedup', 'stalledup', 'queuedup', 'checkingup',
                       'pausedup', 'stoppedup'})
 _PROBLEM = frozenset({'error', 'missingfiles'})
+#: Finished and offered to peers right now, as against stopped or queued.
+_OFFERING = frozenset({'uploading', 'forcedup', 'stalledup'})
 
 DONE = 'done'
 ARRIVING = 'arriving'
@@ -112,6 +114,13 @@ def torrent(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         'seeding_seconds': int(_number(row.get('seeding_time'))),
         'tracker': _host(row.get('tracker')),
         'private': private_flag(row),
+        'uploaded': int(_number(row.get('uploaded'))),
+        'up_speed': int(_number(row.get('upspeed'))),
+        # active: uploading this moment. idle: offered, nobody is taking.
+        # stopped: not offered at all. None: not finished, or in error.
+        'seeding': ('active' if _number(row.get('upspeed')) > 0 and low in _SEEDING
+                    else 'idle' if low in _OFFERING
+                    else 'stopped' if low in _SEEDING else None),
     }
 
 

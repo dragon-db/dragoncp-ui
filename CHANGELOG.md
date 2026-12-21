@@ -11,6 +11,54 @@ Newest first.
 
 ---
 
+## 2.4.4
+
+The download clients, round two: more to see before deciding what goes.
+Nothing new is removed on its own.
+
+- **SABnzbd's page shows what it is doing.** Its Downloads tab has the
+  status, speed and free space at the top, then each job's progress while
+  something is arriving or being unpacked. It updates by itself.
+- **SABnzbd's history is in DragonCP**, on the same tab. Search it, show only
+  failed jobs, try a failed one again, or take a job off the list. A job
+  that still holds space on the remote server says how much and links to
+  Leftover downloads.
+- **A Problems tab for SABnzbd.** Its orphaned jobs, which can be put back in
+  the queue or deleted after your password, and its own warnings.
+- **qBittorrent has a Torrents tab.** Every torrent with Private or Public
+  marked plainly, its category, state, ratio and tracker. Stop, Start, Force
+  start and Reannounce work on any torrent. Delete works on public torrents
+  only, asks for your password, and removes the files only if you tick the
+  box.
+- **Cross-seeds are marked.** A torrent on the same files as another says so
+  on its row, there is a Cross-seeds filter, and deleting one never deletes
+  files another torrent still seeds. That holds for a torrent DragonCP has
+  not measured yet, and when it cannot tell which files are a torrent's own
+  the files stay.
+- **Cross-seeds on hard links are understood.** Torrents in folders of their
+  own that hold the same data know each other, a season's review counts
+  their space once, and both can now be removed with the season.
+- **Open a torrent to check its trackers yourself.** The full tracker list
+  by site, whether each answers, what Prowlarr lists it as, and whether DHT,
+  PeX and LSD are off, which is how a private torrent looks.
+- **Each torrent says where it comes from and what it is doing.** Its tracker
+  by name, private or public, ratio, how much it uploaded, and whether it is
+  seeding to someone right now. **Details** opens the rest: live speed,
+  whether its tracker still answers or has dropped it, and every other
+  torrent on the same files.
+- **Prowlarr double-checks private torrents.** A torrent on a tracker
+  Prowlarr lists as private is kept even if qBittorrent calls it public.
+  Prowlarr can only add a lock, never lift one.
+- **Tick downloads one by one.** The season review has a tick box per
+  download instead of one switch for all, and says when a torrent's files
+  stay because another torrent still seeds them. The downloads review lists
+  the other torrents on the same files and can add them in one tap.
+- **Usenet jobs are cleaned up with their season.** A SABnzbd job the season
+  came from is offered in its review: its leftover folder, if any, and its
+  line in SABnzbd's history go with it. A failed job that left nothing
+  behind can now be removed too.
+- Private torrents stay locked: there is still no way to remove one.
+
 ## 2.4.3
 
 Managing the media server's files from Explore, one rule for every time

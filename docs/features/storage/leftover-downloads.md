@@ -26,8 +26,9 @@ from still held the same bytes. This is the other half: the download itself.
 
 ## Connecting the clients
 
-**Integrations → qBittorrent** and **Integrations → SABnzbd**, each with a
-**Downloads** tab and a **Connection** tab with a Test button.
+**Integrations → qBittorrent** (tabs **Torrents** and **Connection**) and
+**Integrations → SABnzbd** (tabs **Downloads**, **Problems** and
+**Connection**). Each Connection tab has a Test button.
 
 | Client | Needs | Notes |
 | --- | --- | --- |
@@ -37,9 +38,14 @@ from still held the same bytes. This is the other half: the download itself.
 Both are optional and independent. With neither connected the page explains
 that and nothing is measured on a clock.
 
-Each client's **Downloads** tab shows four figures (on the remote server,
-leftover or stuck, used by the library, and private or busy), any problem the
-client reports, and a link to the list.
+qBittorrent's **Torrents** tab and SABnzbd's **Downloads** tab each carry a
+**Disk** bar with four figures (on the remote server, leftover or stuck, used
+by the library, and private or busy), any problem the client reports, and a
+link to the list.
+
+Since 2.4.4 the clients' pages show more than these figures: qBittorrent's
+has every torrent with its own buttons, SABnzbd's its live queue, history,
+orphaned jobs and warnings. See `download-clients.md`.
 
 ## The measurement
 
@@ -134,6 +140,10 @@ Anything short of a clear "public" keeps the torrent unticked. Right before a
 torrent is removed, qBittorrent is asked about that one torrent again, whatever
 the list said.
 
+Since 2.4.4 Prowlarr is a second check: a torrent on a tracker Prowlarr lists
+as private or semi-private is kept even when qBittorrent calls it public.
+Prowlarr can only add a lock, never lift one. See `download-clients.md`.
+
 ### Old public leftovers
 
 The first summary card offers **Pick the ones over 90 days old**. It ticks
@@ -204,8 +214,11 @@ shares its bytes is another name for them, and keeps them.
 
 ## With a season or film (the Library tab)
 
-The Library tab's review has a switch, **Also remove the downloads that hold
-it**. It is **off** each time the pop-up opens.
+The Library tab's review lists the downloads that hold each ticked season or
+film, each with its own tick box (2.4.4; one switch for all of them before).
+Every box is **unticked** each time the pop-up opens. What each row shows, how
+torrents on the same files count, and SABnzbd jobs found through Sonarr or
+Radarr's history: `download-clients.md`.
 
 The review finds, for every ticked season and film, the downloads that hold
 the same files, and says for each whether it would be removed or kept:
@@ -216,15 +229,16 @@ the same files, and says for each whether it would be removed or kept:
 | Private torrent, or tracker type not known | Kept. The season is still deleted; its space stays held |
 | Busy or not judged | Kept, with the reason |
 | Also used by a season or film that is not in this cleanup | Kept: "Also used by …, which is not in this cleanup" |
+| Public torrent with hard links to files another download also holds | Removed with it. The space is freed when every download holding those files has gone (2.4.4) |
 
-With the switch on, the run gains a fifth step after "Confirming it is gone":
+With a download ticked, the run gains a fifth step after "Confirming it is gone":
 **Removing its downloads**. It starts only once Sonarr or Radarr has deleted
 the season and that is confirmed. A download two ticked seasons share is
 removed after the second of them, or at the end of the run. If something
 outside the cleanup still uses it by then, it is kept and says so.
 
-If no client is connected, or the remote server has not been measured yet, the
-switch is not offered and the review says why.
+If no client is connected, or the remote server has not been measured yet, no
+download is offered and the review says why.
 
 ## On the dashboard: where the remote space went
 
@@ -291,6 +305,7 @@ All under `/api`, all need a signed-in admin. Details: `reference/api.md`.
 | Call | Does |
 | --- | --- |
 | `GET /downloads` | The list, counts, client state, when it was measured. `?refresh=1` asks the clients again |
+| `GET /downloads/details?key=` | One download, with what is only asked for one at a time (2.4.4) |
 | `POST /downloads/measure` | Measure the remote folders now |
 | `POST /downloads/review` | Reads the ticked downloads again. Removes nothing |
 | `POST /downloads/remove` | Starts a run. Needs the password |
@@ -309,7 +324,7 @@ every step of a run.
 | The states (pure) | `services/downloads/entries.py` |
 | The guarded folder delete | `services/downloads/remove.py` |
 | Check, health, review, run, holders | `services/downloads/service.py` |
-| Stored state | `models/downloads.py` (`storage_state` keys `remote_measure`, `downloads_summary`, `download_clients`; table `download_privacy`) |
+| Stored state | `models/downloads.py` (`storage_state` keys `remote_measure`, `downloads_summary`, `download_clients`, `download_trackers`; table `download_privacy`) |
 | API | `routes/downloads.py` |
 | Page | `frontend/src/components/remote-space/leftover-downloads.tsx`, `downloads-review.tsx` |
 | Dashboard panel | `frontend/src/components/dashboard/remote-breakdown.tsx` |
@@ -327,4 +342,3 @@ should be a single small leftover on production, watched.
 
 - Deleting library titles Sonarr and Radarr do not manage.
 - Removing a title from Sonarr or Radarr completely.
-- A file manager for the media server (2.4.3).

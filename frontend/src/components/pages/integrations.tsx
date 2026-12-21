@@ -10,7 +10,9 @@ import { QueuePanel } from "@/components/integrations/queue-panel";
 import { TitleDialog } from "@/components/integrations/title-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SectionCard } from "@/components/layout/section-card";
-import { DownloadClientPanel } from "@/components/integrations/download-client-panel";
+import { QbittorrentTorrentsPanel } from "@/components/integrations/qbittorrent-torrents-panel";
+import { SabnzbdLivePanel } from "@/components/integrations/sabnzbd-live-panel";
+import { SabnzbdProblemsPanel } from "@/components/integrations/sabnzbd-problems-panel";
 import { ConnectorForm } from "@/components/integrations/connector-form";
 import { ScannerStatus } from "@/components/integrations/scanner-status";
 import { errorText } from "@/lib/api-error";
@@ -28,8 +30,11 @@ import { ProwlarrIndexersPanel } from "@/components/integrations/prowlarr-indexe
 import { useConnector, useSaveConnector } from "@/hooks/useConnectors";
 import { useLibrary, useLibraryQueue } from "@/hooks/useMediaLibrary";
 import { useSeerrSummary } from "@/hooks/useSeerr";
+import { useSabProblems } from "@/hooks/useSabnzbd";
 import {
+  IconAlertTriangle,
   IconAdjustmentsHorizontal,
+  IconArrowsUpDown,
   IconAt,
   IconDownload,
   IconHistory,
@@ -59,7 +64,9 @@ const VIEW_TABS = {
   issues: { label: "Issues", icon: IconMessageReport },
   search: { label: "Search", icon: IconSearch },
   indexers: { label: "Indexers", icon: IconServer2 },
+  qbit_torrents: { label: "Torrents", icon: IconArrowsUpDown },
   downloads: { label: "Downloads", icon: IconDownload },
+  sab_problems: { label: "Problems", icon: IconAlertTriangle },
 } as const;
 type ViewId = keyof typeof VIEW_TABS;
 
@@ -110,9 +117,12 @@ export function IntegrationsPage({ connectorId }: { connectorId: string }) {
   const queue = useLibraryQueue(connectorId, answers && library.isSuccess);
   // Seerr's tab counts: requests waiting for approval, issues still open.
   const seerr = useSeerrSummary(views.includes("requests") && Boolean(connector?.enabled));
+  // SABnzbd's: orphaned jobs and warnings it has not been cleared of.
+  const sab = useSabProblems(views.includes("sab_problems") && Boolean(connector?.enabled));
   const viewCounts: Partial<Record<ViewId, number | undefined>> = {
     requests: seerr.data?.requests?.pending,
     issues: seerr.data?.issues?.open,
+    sab_problems: (sab.data?.orphans?.length ?? 0) + (sab.data?.warnings_total ?? 0),
   };
 
   if (connectorQuery.isLoading) {
@@ -314,7 +324,7 @@ export function IntegrationsPage({ connectorId }: { connectorId: string }) {
                 <p className="rounded-xl border border-border/70 bg-card/50 px-4 py-8 text-center text-sm text-muted-foreground">
                   {view === "now_playing"
                     ? `Turn ${connector.display_name} on to see what is playing.`
-                    : `Turn ${connector.display_name} on to see its ${view}.`}
+                    : `Turn ${connector.display_name} on to see its ${VIEW_TABS[view].label.toLowerCase()}.`}
                 </p>
               ) : view === "now_playing" ? (
                 <NowPlayingPanel onOpenSettings={() => go({ tab: "settings" })} />
@@ -325,11 +335,14 @@ export function IntegrationsPage({ connectorId }: { connectorId: string }) {
               ) : view === "indexers" ? (
                 <ProwlarrIndexersPanel onOpenSettings={() => go({ tab: "settings" })} />
               ) : view === "downloads" ? (
-                <DownloadClientPanel
-                  connectorId={connector.id}
-                  name={connector.display_name}
+                <SabnzbdLivePanel
                   onOpenSettings={() => go({ tab: "settings" })}
+                  onOpenProblems={() => go({ tab: "sab_problems" })}
                 />
+              ) : view === "qbit_torrents" ? (
+                <QbittorrentTorrentsPanel onOpenSettings={() => go({ tab: "settings" })} />
+              ) : view === "sab_problems" ? (
+                <SabnzbdProblemsPanel onOpenSettings={() => go({ tab: "settings" })} />
               ) : (
                 <SeerrIssuesPanel onOpenSettings={() => go({ tab: "settings" })} />
               )}

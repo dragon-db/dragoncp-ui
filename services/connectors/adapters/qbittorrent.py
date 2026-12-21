@@ -4,7 +4,9 @@ qBittorrent.
 
 The torrent client on the remote server. DragonCP reads it to know which
 downloads still hold space, and removes a torrent only when an admin picked
-it on the Remote space page, read the review and entered their password.
+it, read what would happen and entered their password. Since 2.4.4 its own
+page in Integrations can also stop a torrent, start it, force it to start
+and ask its trackers again.
 
 Three rules live here rather than with the callers, so no caller can forget
 them:
@@ -14,8 +16,7 @@ them:
     background check running every few minutes would reach that in an hour.
     A refused sign-in is remembered until the saved details change, or a
     person presses Test.
-  * The one write, removing a torrent, is refused in test mode and never
-    sent twice.
+  * Every write is refused in test mode and never sent twice.
   * Whether a torrent is private is read from qBittorrent's own flag and
     nothing else. No answer means "not known", which callers treat as
     private.
@@ -83,7 +84,7 @@ class QBittorrentConnector(Connector):
     description = ('Torrent client on the remote server. Shows which downloads still hold '
                    'space, and removes the ones you pick on Remote space.')
     capabilities = frozenset({CAP_QUERY, CAP_COMMAND})
-    views = ('downloads',)
+    views = ('qbit_torrents',)
 
     config_fields = (
         ConfigField(
@@ -291,7 +292,52 @@ class QBittorrentConnector(Connector):
             return None
         return private_from_trackers(trackers.data)
 
-    # -- the one write -------------------------------------------------------
+    # -- the writes ----------------------------------------------------------
+
+    def _write(self, what: str, path: str, hashes: Iterable[str],
+               **fields: Any) -> Tuple[bool, str]:
+        """One change to the torrents named. (sent, words). Never retried.
+
+        Refused in test mode. qBittorrent answers 200 whether or not it knew
+        the torrent, so a caller that needs to be sure reads again.
+        """
+        wanted: List[str] = [h for h in hashes if h]
+        if not wanted:
+            return False, 'No torrent was named'
+        if test_mode_enabled():
+            print(f"🧪 TEST_MODE: did not {what} {len(wanted)} torrent(s) in qBittorrent")
+            return False, 'Test mode: qBittorrent was not changed'
+        for start in range(0, len(wanted), REMOVE_BATCH):
+            chunk = wanted[start:start + REMOVE_BATCH]
+            answer = self._call('POST', path, timeout=WRITE_TIMEOUT,
+                                data=dict({'hashes': '|'.join(chunk)}, **fields))
+            if not answer.ok:
+                return False, answer.error or 'qBittorrent refused it'
+        return True, 'qBittorrent accepted it'
+
+    def stop(self, hashes: Iterable[str]) -> Tuple[bool, str]:
+        """Stop torrents: no more downloading, no more seeding."""
+        return self._write('stop', '/torrents/stop', hashes)
+
+    def start(self, hashes: Iterable[str]) -> Tuple[bool, str]:
+        """Start stopped torrents, within qBittorrent's own queue limits.
+
+        The force switch is turned off first, so a torrent that was forced
+        goes back under those limits whatever this version does on a start.
+        """
+        wanted = [h for h in hashes if h]
+        done, words = self._write('unforce', '/torrents/setForceStart', wanted, value='false')
+        if not done:
+            return done, words
+        return self._write('start', '/torrents/start', wanted)
+
+    def force_start(self, hashes: Iterable[str]) -> Tuple[bool, str]:
+        """Start torrents whatever the queue and seeding limits say."""
+        return self._write('force start', '/torrents/setForceStart', hashes, value='true')
+
+    def reannounce(self, hashes: Iterable[str]) -> Tuple[bool, str]:
+        """Ask each torrent's trackers again now."""
+        return self._write('reannounce', '/torrents/reannounce', hashes)
 
     def remove(self, hashes: Iterable[str], delete_files: bool = True) -> Tuple[bool, str]:
         """Remove torrents, with their data. Returns (sent, words).

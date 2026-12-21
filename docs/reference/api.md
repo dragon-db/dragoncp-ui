@@ -3511,6 +3511,19 @@ Since 2.4.1 each item's `downloads[]` lists the downloads that hold its files:
 no client is connected or the remote server has not been measured), `why`,
 `count` and `bytes` for the ones that could be removed, each counted once.
 
+Since 2.4.4 a torrent in `downloads[]` also has `tracker` (its site),
+`tracker_name`, `privacy_by`, `ratio`, `uploaded_bytes`, `seeding_seconds`,
+`seeding`, `up_speed`, `shared_with`, `shared_keys[]` (the other torrents on
+the very same files), `linked_keys[]` (the downloads with hard links to the
+same library files, in folders of their own, that could be removed too) and
+`linked_kept` (how many such downloads are kept whatever is picked). Its
+`bytes` are freed only when it and every download in both lists are removed;
+a file several of them hold is counted on one of them, and on none when one
+of them is kept. A
+usenet job offered from the season's own history has `only_history` (true
+when nothing of it is on the disk and only its line in SABnzbd's history
+would go).
+
 `seen` is a short text that stands for what this review showed for the item:
 its warnings and its exact files. The delete call sends it back, so a delete
 can only start for what was reviewed. It is empty for an item the review left
@@ -3617,9 +3630,15 @@ Response fields:
   `used_by_count`, `state` (`leftover`, `stuck`, `library`, `private`,
   `unchecked`, `busy`, `unread`), `why`, `can_pick`, `old` (can be picked and
   is 90 or more days old), `private` (null when not known yet),
-  `client_state`, `phase`, `progress`, `ratio`, `seeding_seconds`, `tracker`,
-  `added_at`, `completed_at`, `age_days`, `shared_with` (how many other
-  torrents seed the same files; the space is counted on one of them)
+  `client_state`, `phase`, `progress`, `ratio`, `seeding_seconds`, `tracker`
+  (its site, never its address), `added_at`, `completed_at`, `age_days`,
+  `shared_with` (how many other torrents seed the same files; the space is
+  counted on one of them), and since 2.4.4 `tracker_name` and
+  `tracker_privacy` (what Prowlarr calls that site; empty when it does not
+  list it), `privacy_by` (`qbittorrent`, `prowlarr`, `both` or empty: who
+  says it is private or public), `uploaded_bytes`, `up_speed`, `seeding`
+  (`active`, `idle`, `stopped` or null), `linked_with` (how many other
+  downloads hold hard links to its files, in folders of their own)
 - `counts` and `bytes` per state; `removable` and `old` (`count`, `bytes`;
   `old.days` is 90)
 - `clients`: per client `connected`, `live`, `message`, `version`
@@ -3628,8 +3647,45 @@ Response fields:
 - `measured_at`, `measure_age_seconds`, `measuring`, `measure_error`
 - `skipped_folders[]`: client folders not measured as downloads, with why
 - `rehearsal`, `max_items` (100), `running_job`, `built_at`
+- `tracker_names`: `count` (tracker sites Prowlarr named) and `at` (when it
+  was last read); `count` is 0 when Prowlarr is not connected
 
-Only `leftover` and `stuck` have `can_pick`. A private torrent never does.
+Only `leftover` and `stuck` have `can_pick`. A private torrent never does,
+and neither does one on a tracker Prowlarr lists as private (`privacy_by` is
+`prowlarr`).
+
+### GET `/downloads/details`
+What it does: one download from the list, with what is only worth asking for
+one at a time. For a torrent it asks qBittorrent about that torrent alone
+(two calls). Reads only. Added in 2.4.4. Behaviour:
+`../features/storage/download-clients.md`.
+
+Auth: required.
+
+Query params:
+- `key`: the download's `key` from `GET /downloads`.
+
+Response fields: everything an item of `GET /downloads` has, plus
+- `shared[]`: every other torrent on the same files (`key`, `kind`, `name`,
+  `client_name`, `tracker`, `tracker_name`, `private`, `privacy_by`, `state`,
+  `why`, `can_pick`, `bytes`, `seeding`, `up_speed`, `ratio`,
+  `uploaded_bytes`, `seeding_seconds`, and `how: "same"`)
+- `linked[]`: downloads in a folder of their own that hold hard links to its
+  files, in the same shape, with `how: "links"`
+- `live`: as qBittorrent answered this moment (`client_state`, `seeding`,
+  `up_speed`, `uploaded_bytes`, `ratio`, `seeding_seconds`, `seeds`, `peers`,
+  `active_at`; `seeds` and `peers` are -1 when it does not say). Null for a
+  usenet job or a folder, and when qBittorrent did not answer
+- `trackers`: `state` (`working`, `unregistered`, `down`, `waiting`, `none`),
+  `words`, `count`, `working`, `failing`, `trackers[]` (at most eight:
+  `host`, `name`, `listed`, `state`, `message`) and `special[]` (DHT, PeX and
+  LSD: `name`, `state`, `message`). `listed` is what Prowlarr lists that
+  tracker as (`private`, `semiprivate`, `public` or empty). Hosts only, never
+  an address. Null
+  under the same conditions as `live`
+
+Errors: `400` when no `key` is given, `404` when the download is no longer
+on the list.
 
 ### POST `/downloads/measure`
 What it does: asks for a measurement of the remote library and download
@@ -3656,8 +3712,12 @@ Body: `{"items": ["qbittorrent:<hash>", "folder:<id>"]}` (at most 100).
 
 Response fields: `kind` (`downloads`), `items[]` (`key`, `kind`, `title`,
 `label`, `what`, `client`, `path`, `files`, `bytes`, `frees_bytes`, `state`,
-`why`, `warnings[]`, `stop`, `gone`, `does`, `seen`), `totals` (`count`,
-`bytes`, `frees_bytes`), `rehearsal`.
+`why`, `warnings[]`, `stop`, `gone`, `does`, `seen`, and since 2.4.4
+`shared[]`: every other torrent on the same files, shaped as in
+`GET /downloads/details`, with `in_review`), `totals` (`count`, `bytes`,
+`frees_bytes`, and since 2.4.4 `stays_bytes`: what of them is still on the
+disk afterwards, with the files of a cross-seed group counted once),
+`rehearsal`.
 
 An item with `stop` or `gone` is left alone and is not part of a run. `seen`
 works as in the Remote space review.
@@ -3680,6 +3740,173 @@ Errors: the password errors of `POST /remote-space/delete`
 cleanup run is already going or nothing given can be removed now.
 
 ---
+
+
+### GET `/sabnzbd/live`
+What it does: what SABnzbd is doing now. Asks SABnzbd for its queue and the
+newest history rows; the answer is kept 3 seconds. Added in 2.4.4.
+Implementation: `routes/sabnzbd.py`. Behaviour:
+`../features/storage/download-clients.md`.
+
+Auth: required.
+
+Response fields: `state` (`ok`; `off` when SABnzbd is not connected in
+DragonCP; `down` when it did not answer, with `message`), `version`, `status`
+(SABnzbd's word), `paused`, `resumes_in_seconds`, `speed_bytes`,
+`total_bytes`, `left_bytes`, `time_left_seconds`, `speed_limit_bytes`,
+`free_bytes`, `waiting`, `warnings`, `jobs[]` (`id`, `name`, `status`, `phase`
+(`downloading`, `paused`, `waiting`), `percent`, `total_bytes`, `left_bytes`,
+`time_left_seconds`, `category`, `priority`, `unpacking`), `working[]`
+(history rows still being checked or unpacked, shaped as below), `at`.
+
+### GET `/sabnzbd/history`
+What it does: one page of SABnzbd's history, newest first.
+
+Auth: required.
+
+Query params: `start` (0), `limit` (50, at most 100), `search`, `failed=1`.
+
+Response fields: `state`, `message`, `rows[]` (`id`, `key` (the
+`sabnzbd:<job id>` key of `GET /downloads`), `name`, `status`, `phase`
+(`done`, `failed`, `working`), `category`, `bytes`, `added_at`,
+`completed_at`, `took_seconds`, `fail_message`, `doing`, `can_retry`),
+`start`, `limit`, `total`, `sizes` (`day`, `week`, `month`, `total`, as
+SABnzbd writes them), `rehearsal`.
+
+### GET `/sabnzbd/problems`
+What it does: the job folders SABnzbd lists as orphaned, and its warnings.
+Kept 20 seconds; `fresh=1` asks again now.
+
+Auth: required.
+
+Response fields: `state`, `message`, `orphans[]` (`name`, `key`: the
+`folder:<id>` key of `GET /downloads`, or `''`), `orphans_error`,
+`warnings[]` (`kind` (`warning`, `error`, `info`), `text`, `at`; newest
+first, at most 100), `warnings_total`, `warnings_error`, `rehearsal`.
+
+### POST `/sabnzbd/history/{job_id}/retry`
+What it does: asks SABnzbd to try a failed job again.
+
+Auth: required. `409` when the job is not failed, cannot be retried or is no
+longer listed; `502` when SABnzbd did not do it.
+
+Response fields: `message`; `rehearsal: true` on a test instance, where
+nothing is sent. The four calls below answer the same way.
+
+### POST `/sabnzbd/history/{job_id}/forget`
+What it does: takes one job off SABnzbd's history. Never deletes a file.
+
+Auth: required. `409` when SABnzbd is still working on it, when Sonarr or
+Radarr is still downloading or importing it, or when either did not answer.
+
+### POST `/sabnzbd/orphans/retry`
+What it does: puts one orphaned job folder back in SABnzbd's queue.
+
+Auth: required.
+
+Body: `{"name": "<folder name>"}`. `409` when SABnzbd does not list it as
+orphaned now.
+
+### POST `/sabnzbd/orphans/delete`
+What it does: has SABnzbd delete orphaned job folders, one call each. Needs
+the signed-in admin's password again.
+
+Auth: required.
+
+Body: `{"names": ["<folder name>"], "password": "..."}` (at most 50). A name
+SABnzbd does not list as orphaned now is left out; `409` when none is.
+
+Response fields: `message`, `deleted[]`, `failed[]` (`name`, `why`).
+
+Errors: `400` (`PASSWORD_NEEDED`), `403` (`INVALID_CREDENTIALS`), `429`
+(`TOO_MANY_ATTEMPTS`), as on `POST /downloads/remove`.
+
+### POST `/sabnzbd/warnings/clear`
+What it does: clears SABnzbd's list of warnings.
+
+Auth: required.
+
+### GET `/qbittorrent/torrents`
+What it does: every torrent qBittorrent has, with what DragonCP knows of
+each. Asks qBittorrent only; one read is kept 5 seconds and answers every
+open page. Sent gzip-compressed when the browser accepts it and the answer is
+over 20 KB. Added in 2.4.4. Behaviour:
+`../features/storage/download-clients.md`.
+
+Auth: required.
+
+Query params:
+- `fresh`: `1` asks qBittorrent now.
+
+Response fields: `state` (`ok`, `off`: not connected, `down`: did not answer)
+and `message`; then, when `ok`:
+- `torrents[]`, newest first: `hash`, `name`, `category`, `private`
+  (true, false, or null for not known), `privacy_by` (empty, `qbittorrent`,
+  `prowlarr`, `both`), `tracker` (its site, never its address),
+  `tracker_name`, `client_state`, `status` (`seeding`, `downloading`,
+  `stopped`, `checking`, `problem`, `other`), `status_words`, `forced`,
+  `progress` (0 to 1), `size_bytes`, `left_bytes`, `down_speed`, `up_speed`,
+  `eta_seconds`, `ratio`, `uploaded_bytes`, `seeding`, `seeding_seconds`,
+  `seeds`, `peers` (-1 when not said), `added_at`, `active_at`,
+  `same_count` (other torrents in the same folder), `links_count` (others on
+  hard links to its files), `verdict` (its state on Leftover downloads, or
+  empty), `used_by_library`, `lock` (why it cannot be deleted here: empty,
+  `private`, `unknown`, `unjudged`, `busy`), `files_stay` (why a delete
+  would leave its files: empty, `shared`, `missing`, `library`)
+- `totals`: `count`, `private`, `public`, `unknown`, `cross`, `bytes`,
+  `down_speed`, `up_speed`, `uploading`
+- `categories[]` (`name`, `count`), `tracker_names` (sites Prowlarr names),
+  `judged_at`, `measured_at`, `rehearsal`
+
+### GET `/qbittorrent/torrents/{hash}`
+What it does: one torrent. Everything its row in the list has, plus `key`,
+`tags[]`, `completed_at`, `trackers_count`, `verdict_why`, `delete_refused`
+and `files_stay_why` (in words), `same_files[]` and `hard_links[]` (hashes),
+`save_path`, `siblings[]` (the other torrents on its files: `hash`, `name`,
+`category`, `private`, `privacy_by`, `tracker`, `tracker_name`, `status`,
+`status_words`, `ratio`, `uploaded_bytes`, `up_speed`, `size_bytes`, and
+`how`: `same` folder or hard `links`), `trackers` (as on
+`GET /downloads/details`, with up to 150 in `trackers[]`; null when
+qBittorrent did not list them) and `rehearsal`.
+
+Auth: required.
+
+Errors: `400` when `hash` is not a torrent hash, `404` when qBittorrent no
+longer lists it, `409` when qBittorrent is not connected, `502` when it did
+not answer.
+
+### POST `/qbittorrent/torrents/{hash}/{action}`
+What it does: `stop`, `start`, `force-start` or `reannounce` one torrent. No
+file is touched. `start` takes a force off first. In test mode nothing is
+sent and the answer has `rehearsal: true`.
+
+Auth: required.
+
+Response fields: `message`, and `rehearsal` on a test instance.
+
+Errors: `400` bad hash, `404` unknown action or a torrent qBittorrent no
+longer lists, `409` not connected, `502` when qBittorrent refused it.
+
+### POST `/qbittorrent/torrents/{hash}/delete`
+What it does: removes one public torrent from qBittorrent, with its files
+when `with_files` is true, no other torrent seeds them and DragonCP can tell
+which files are its own. Needs the signed-in admin's password again. A
+private torrent, one of unknown type, one with any tracker Prowlarr lists as
+private, and one Sonarr or Radarr is still on (or could not be asked about)
+are refused.
+
+Auth: required.
+
+Body: `{"with_files": true|false, "password": "..."}`. `with_files` defaults
+to false.
+
+Response fields: `message`, `files_gone`, and `rehearsal` on a test instance.
+
+Errors: `400` (`PASSWORD_NEEDED`, a bad body or hash), `403`
+(`INVALID_CREDENTIALS`), `429` (`TOO_MANY_ATTEMPTS`), `404` when it is no
+longer listed, `409` when it may not be removed, when its files are inside
+the library folder and `with_files` is true, or while a remote cleanup runs,
+`502` when qBittorrent did not remove it or it could not be confirmed.
 
 ## File manager
 

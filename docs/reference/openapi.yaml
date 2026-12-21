@@ -4158,6 +4158,35 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /downloads/details:
+    get:
+      tags: [Storage]
+      summary: One download, with its live seeding, tracker health and the torrents on the same files
+      description: >-
+        Reads only. For a torrent, two calls to qBittorrent about that one
+        torrent. Tracker hosts only, never an address. See
+        docs/features/storage/download-clients.md.
+      parameters:
+        - name: key
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: >-
+            The item as on `GET /downloads`, plus `shared[]` (the other
+            torrents on the same files), `linked[]` (downloads with hard
+            links to its files, in folders of their own; each row says `how`:
+            `same` or `links`), and `live` and `trackers` (both null for a
+            usenet job, a folder, or when qBittorrent did not answer)
+        '400':
+          description: No `key` was given
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No longer on the list
+
   /downloads/measure:
     post:
       tags: [Storage]
@@ -4255,6 +4284,303 @@ paths:
           description: TOO_MANY_ATTEMPTS
 
   # ==================== SERVER LOGS ====================
+
+  /sabnzbd/live:
+    get:
+      tags: [Storage]
+      summary: What SABnzbd is doing now
+      description: >-
+        Its queue and the jobs it is still unpacking. Asks SABnzbd only; kept
+        3 seconds. See docs/features/storage/download-clients.md.
+      responses:
+        '200':
+          description: >-
+            `state` (ok, off, down), speed, what is left, `jobs[]` and
+            `working[]`
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /sabnzbd/history:
+    get:
+      tags: [Storage]
+      summary: One page of SABnzbd's history
+      parameters:
+        - name: start
+          in: query
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            maximum: 100
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: failed
+          in: query
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: '`rows[]`, `total`, and what SABnzbd has downloaded'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /sabnzbd/problems:
+    get:
+      tags: [Storage]
+      summary: SABnzbd's orphaned jobs and warnings
+      parameters:
+        - name: fresh
+          in: query
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: '`orphans[]` and `warnings[]`, newest first'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /sabnzbd/history/{job_id}/retry:
+    post:
+      tags: [Storage]
+      summary: Ask SABnzbd to try a failed job again
+      description: Nothing is sent in test mode.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: '`message`, and `rehearsal` in test mode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: >-
+            Not failed, not retryable, no longer listed, or SABnzbd is not
+            connected
+        '502':
+          description: SABnzbd did not answer, or did not try it again
+
+  /sabnzbd/history/{job_id}/forget:
+    post:
+      tags: [Storage]
+      summary: Take a job off SABnzbd's history
+      description: Never deletes a file. Nothing is sent in test mode.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: '`message`, and `rehearsal` in test mode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: >-
+            SABnzbd is still working on it, Sonarr or Radarr still holds it,
+            one of them did not answer, or SABnzbd is not connected
+        '502':
+          description: SABnzbd did not answer, or did not take it off
+
+  /sabnzbd/orphans/retry:
+    post:
+      tags: [Storage]
+      summary: Put an orphaned job back in SABnzbd's queue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        '200':
+          description: '`message`, and `rehearsal` in test mode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          description: No orphaned job was named
+        '409':
+          description: >-
+            SABnzbd does not list it as orphaned now, or is not connected
+        '502':
+          description: SABnzbd did not answer, or did not put it back
+
+  /sabnzbd/orphans/delete:
+    post:
+      tags: [Storage]
+      summary: Have SABnzbd delete orphaned jobs
+      description: >-
+        Needs the signed-in admin's password again. Only folders SABnzbd
+        lists as orphaned at that moment are named to it. Nothing is sent in
+        test mode.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [names, password]
+              properties:
+                names:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: '`message`, `deleted[]` and `failed[]`'
+        '400':
+          description: >-
+            Not what the page sends, more than 50 names, or no password
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Wrong password
+        '409':
+          description: >-
+            None of them is listed as orphaned now, or SABnzbd is not
+            connected
+        '429':
+          description: Too many wrong passwords
+        '502':
+          description: SABnzbd did not answer, or deleted none of them
+
+  /sabnzbd/warnings/clear:
+    post:
+      tags: [Storage]
+      summary: Clear SABnzbd's warnings
+      responses:
+        '200':
+          description: '`message`, and `rehearsal` in test mode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: SABnzbd is not connected
+        '502':
+          description: SABnzbd did not clear them
+
+  /qbittorrent/torrents:
+    get:
+      tags: [Storage]
+      summary: Every torrent qBittorrent has
+      description: >-
+        With private or public, who says so, the tracker by name, and how
+        many other torrents are on the same files. Asks qBittorrent only;
+        kept 5 seconds. Never carries a tracker address. Sent gzip-compressed
+        when long. See docs/features/storage/download-clients.md.
+      parameters:
+        - name: fresh
+          in: query
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: >-
+            `state` (ok, off, down), `torrents[]`, `totals`, `categories[]`
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /qbittorrent/torrents/{hash}:
+    get:
+      tags: [Storage]
+      summary: One torrent, its tracker list and the torrents on its files
+      parameters:
+        - name: hash
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$'
+      responses:
+        '200':
+          description: >-
+            The torrent's row, plus `trackers` (hosts only, with DHT, PeX
+            and LSD in `special[]`), `siblings[]`, `save_path` and
+            `rehearsal`
+        '400':
+          description: Not a torrent hash
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: qBittorrent no longer lists it
+        '409':
+          description: qBittorrent is not connected
+        '502':
+          description: qBittorrent did not answer
+
+  /qbittorrent/torrents/{hash}/{action}:
+    post:
+      tags: [Storage]
+      summary: Stop, start, force-start, reannounce or delete one torrent
+      description: >-
+        `stop`, `start`, `force-start` and `reannounce` touch no file and
+        take no body. `delete` needs the signed-in admin's password again and
+        is refused for a private torrent, one of unknown type, one with any
+        tracker Prowlarr lists as private, and one Sonarr or Radarr is still
+        on or could not be asked about. Files another torrent seeds are
+        kept, and so are files DragonCP cannot tell to be the torrent's own.
+        Nothing is sent in test mode.
+      parameters:
+        - name: hash
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [stop, start, force-start, reannounce, delete]
+      requestBody:
+        description: Only for `delete`
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                with_files:
+                  type: boolean
+                  default: false
+                password:
+                  type: string
+      responses:
+        '200':
+          description: >-
+            `message`; `files_gone` after a delete; `rehearsal` in test mode
+        '400':
+          description: Not a torrent hash, a bad body, or no password
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The password is wrong
+        '404':
+          description: Unknown action, or qBittorrent no longer lists it
+        '409':
+          description: >-
+            It may not be removed, a remote cleanup is running, or
+            qBittorrent is not connected
+        '429':
+          description: Too many wrong passwords
+        '502':
+          description: qBittorrent refused it, or it could not be confirmed
 
   /file-manager:
     get:

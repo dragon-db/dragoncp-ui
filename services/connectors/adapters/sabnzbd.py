@@ -8,8 +8,13 @@ is still arriving and whether it has paused itself.
 
 SABnzbd only removes the files of a failed job. A finished job's folder is
 removed over SSH by the Remote space run, never from here; what this adapter
-can do is take the job off SABnzbd's history afterwards. That write is
-refused in test mode and never sent twice.
+can do is take the job off SABnzbd's history afterwards.
+
+Its own page in Integrations (2.4.4) also reads one page of history, the
+orphaned job folders and SABnzbd's warnings, and can ask SABnzbd to try a
+failed job again, to take an orphaned folder back into its queue or delete
+it, and to clear its warnings. Every write goes through `_write`: refused in
+test mode, never sent twice.
 """
 
 from dataclasses import dataclass
@@ -57,7 +62,7 @@ class SabnzbdConnector(Connector):
     description = ('Usenet client on the remote server. Shows which finished and failed '
                    'jobs still hold space, and whether it has paused itself.')
     capabilities = frozenset({CAP_QUERY, CAP_COMMAND})
-    views = ('downloads',)
+    views = ('downloads', 'sab_problems')
 
     config_fields = (
         ConfigField(
@@ -201,7 +206,80 @@ class SabnzbdConnector(Connector):
         rows = answer.data.get('warnings')
         return Answer(True, data=[row for row in rows or [] if isinstance(row, (dict, str))])
 
-    # -- the one write -------------------------------------------------------
+    def history_page(self, start: int = 0, limit: int = 50, search: str = '',
+                     failed_only: bool = False) -> Answer:
+        """One page of history, newest first. `data` is SABnzbd's history object."""
+        answer = self._call('history', start=int(start) or None, limit=int(limit),
+                            search=search or None, failed_only=1 if failed_only else None,
+                            timeout=LIST_TIMEOUT)
+        if not answer.ok:
+            return answer
+        history = answer.data.get('history')
+        if not isinstance(history, dict):
+            return Answer(False, error='SABnzbd answered in a form DragonCP does not know')
+        return Answer(True, data=history, status=answer.status)
+
+    def job(self, job_id: str) -> Answer:
+        """One history row by its id. `data` is the row, or None when it is gone."""
+        answer = self._call('history', nzo_ids=str(job_id), limit=5)
+        if not answer.ok:
+            return answer
+        history = answer.data.get('history')
+        rows = history.get('slots') if isinstance(history, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and str(row.get('nzo_id') or '') == str(job_id):
+                return Answer(True, data=row)
+        return Answer(True, data=None)
+
+    def orphans(self) -> Answer:
+        """Job folders left in the unfinished folder that SABnzbd no longer has
+        in its queue. `data` is the list of folder names."""
+        answer = self._call('fullstatus', skip_dashboard=1)
+        if not answer.ok:
+            answer = self._call('status', skip_dashboard=1)
+        if not answer.ok:
+            return answer
+        status = answer.data.get('status')
+        folders = status.get('folders') if isinstance(status, dict) else None
+        return Answer(True, data=[str(name) for name in folders or []
+                                  if isinstance(name, str) and name.strip()])
+
+    # -- the writes ----------------------------------------------------------
+
+    def _write(self, what: str, mode: str, **params: Any) -> Tuple[bool, str]:
+        """Send one change. (sent, words). Refused in test mode; never retried."""
+        if test_mode_enabled():
+            print(f"🧪 TEST_MODE: did not {what} in SABnzbd")
+            return False, 'Test mode: SABnzbd was not changed'
+        answer = self._call(mode, timeout=WRITE_TIMEOUT, **params)
+        if not answer.ok:
+            return False, answer.error or 'SABnzbd refused it'
+        if answer.data.get('status') is False:
+            return False, 'SABnzbd refused it'
+        return True, 'SABnzbd accepted it'
+
+    def retry(self, job_id: str) -> Tuple[bool, str]:
+        """Ask SABnzbd to try a failed job again. It starts a download."""
+        if not job_id:
+            return False, 'Nothing to try again'
+        return self._write('retry a job', 'retry', value=str(job_id))
+
+    def add_orphan(self, folder: str) -> Tuple[bool, str]:
+        """Put an orphaned job folder back in SABnzbd's queue."""
+        if not folder:
+            return False, 'Nothing to put back'
+        return self._write('re-add an orphaned job', 'status', name='add_orphan',
+                           value=str(folder))
+
+    def delete_orphan(self, folder: str) -> Tuple[bool, str]:
+        """Have SABnzbd delete one orphaned job folder from its unfinished folder."""
+        if not folder:
+            return False, 'Nothing to delete'
+        return self._write('delete an orphaned job', 'status', name='delete_orphan',
+                           value=str(folder))
+
+    def clear_warnings(self) -> Tuple[bool, str]:
+        return self._write('clear the warnings', 'warnings', name='clear')
 
     def forget(self, job_ids: Iterable[str], delete_files: bool = False) -> Tuple[bool, str]:
         """Take jobs off SABnzbd's history. Returns (sent, words).
@@ -213,16 +291,8 @@ class SabnzbdConnector(Connector):
         wanted = [str(job) for job in job_ids if job]
         if not wanted:
             return False, 'Nothing to remove'
-        if test_mode_enabled():
-            print(f"🧪 TEST_MODE: did not remove {len(wanted)} job(s) from SABnzbd")
-            return False, 'Test mode: SABnzbd was not changed'
-        answer = self._call('history', name='delete', value=','.join(wanted),
-                            del_files=1 if delete_files else None, timeout=WRITE_TIMEOUT)
-        if not answer.ok:
-            return False, answer.error or 'SABnzbd refused it'
-        if answer.data.get('status') is False:
-            return False, 'SABnzbd refused it'
-        return True, 'SABnzbd accepted it'
+        return self._write(f"remove {len(wanted)} job(s)", 'history', name='delete',
+                           value=','.join(wanted), del_files=1 if delete_files else None)
 
 
 def _absolute(value: Any) -> str:

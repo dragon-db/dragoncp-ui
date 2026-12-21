@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "2.4.3",
+  "version": "2.4.4",
   "type": "module",
   "scripts": {
     "dev": "DRAGONCP_BACKEND=dev vite --host 0.0.0.0",
@@ -9,7 +9,7 @@
     "serve:prod": "DRAGONCP_BACKEND=prod vite build && DRAGONCP_BACKEND=prod vite preview --host 0.0.0.0 --port 5181 --strictPort",
     "build": "vite build && tsc -b",
     "lint": "eslint .",
-    "test": "TZ=America/New_York node --test src/lib/time.test.ts && TZ=Asia/Tokyo node --test src/lib/time.test.ts && node --test src/lib/upload-names.test.ts",
+    "test": "TZ=America/New_York node --test src/lib/time.test.ts && TZ=Asia/Tokyo node --test src/lib/time.test.ts && node --test src/lib/upload-names.test.ts && node --test src/lib/units.test.ts && node --test src/components/remote-space/vocab.test.ts",
     "format": "prettier --write src",
     "format:check": "prettier --check src",
     "preview": "vite preview"

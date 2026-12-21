@@ -57,6 +57,19 @@ def api_downloads():
     return _answer(lambda: _service.overview(refresh=refresh))
 
 
+@downloads_bp.route('/downloads/details')
+@require_auth
+def api_downloads_details():
+    """One download: how it is doing now, its trackers, who shares its files."""
+    problem = _guard()
+    if problem:
+        return problem
+    key = request.args.get('key', '')
+    if not key:
+        return _refuse('No download was named.', 400)
+    return _answer(lambda: _service.details(key))
+
+
 @downloads_bp.route('/downloads/measure', methods=['POST'])
 @require_auth
 def api_downloads_measure():

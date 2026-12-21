@@ -2,7 +2,7 @@
 """
 Downloads: what DragonCP remembers about the remote server's download folders.
 
-Three things, all rebuilt from the remote server and the clients, none of
+Four things, all rebuilt from the remote server and the clients, none of
 them the truth about anything:
 
   * the last measurement of the remote folders, kept compressed in one row
@@ -10,7 +10,10 @@ them the truth about anything:
   * what that measurement added up to, for pages that only want the totals;
   * whether each torrent is from a private tracker, once it has been asked.
     A torrent's tracker type does not change, and on older qBittorrent
-    versions asking costs a call per torrent.
+    versions asking costs a call per torrent;
+  * what Prowlarr last said of each tracker's domain: its name, and whether
+    it is private. Kept so the second check on privacy survives a restart
+    and an hour of Prowlarr not answering.
 
 The delete runs themselves live with the Remote space runs
 (`models/remote_space.py`): one table, one run at a time for both.
@@ -25,6 +28,7 @@ from typing import Any, Dict, Iterable, Optional
 MEASURE_STATE = 'remote_measure'
 SUMMARY_STATE = 'downloads_summary'
 CLIENTS_STATE = 'download_clients'
+TRACKERS_STATE = 'download_trackers'
 
 
 def _iso(moment: Optional[datetime] = None) -> str:
@@ -90,6 +94,13 @@ class DownloadsStore:
 
     def set_clients(self, data: Dict[str, Any]) -> None:
         self._set(CLIENTS_STATE, data)
+
+    def trackers(self) -> Dict[str, Any]:
+        """What Prowlarr said of each tracker's domain, and when (2.4.4)."""
+        return self._get(TRACKERS_STATE)
+
+    def set_trackers(self, data: Dict[str, Any]) -> None:
+        self._set(TRACKERS_STATE, data)
 
     # -------------------------------------------------------------- privacy
 

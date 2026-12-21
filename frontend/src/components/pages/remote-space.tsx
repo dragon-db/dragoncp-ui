@@ -692,7 +692,7 @@ export function RemoteSpacePage() {
         </>
       )}
 
-      <ReviewPop pop={pop} disk={disk} onClose={closePop} onStarted={started} />
+      <ReviewPop pop={pop} disk={disk} onClose={closePop} onStarted={started} onChange={setPop} />
     </div>
   );
 }

@@ -52,20 +52,8 @@ export const sevDot: Record<Severity, string> = {
   crit: "bg-rose-400",
 };
 
-const GIB = 1024 ** 3;
-const TIB = 1024 ** 4;
-
-/** Binary units, the ones `df -h` and the remote server's quota count in. */
-export function formatSize(bytes: number | null | undefined): string {
-  if (bytes == null) return "—";
-  const size = Math.abs(bytes);
-  const sign = bytes < 0 ? "-" : "";
-  const whole = (value: number) => Math.round(value).toLocaleString("en-US");
-  if (size >= 10 * TIB) return `${sign}${(size / TIB).toFixed(1)} TiB`;
-  if (size >= 10 * GIB) return `${sign}${whole(size / GIB)} GiB`;
-  if (size >= GIB) return `${sign}${(size / GIB).toFixed(1)} GiB`;
-  return `${sign}${whole(size / 1024 ** 2)} MiB`;
-}
+// One copy of the size words, kept where `npm test` can load it.
+export { formatSize } from "@/lib/units";
 
 /** "3 min ago", "2 h ago", "4 d ago". */
 export function formatAgo(seconds: number | null | undefined): string {

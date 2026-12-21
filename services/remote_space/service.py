@@ -892,6 +892,37 @@ class RemoteSpace:
             pending = [c for c in pending
                        if adapter.command_status(c) in ('queued', 'started')]
 
+    def _add_job_ids(self, plans: List[Dict[str, Any]]) -> None:
+        """Note on each plan the downloads Sonarr or Radarr recorded for it.
+
+        Usenet files are moved into the library, so no file on the disk ties a
+        SABnzbd job to its season: the service's own history does. One read
+        per series or film, and only when SABnzbd is connected.
+        """
+        connected = getattr(self.downloads, 'usenet_connected', None)
+        if connected is None or not connected():
+            return
+        asked: Dict[Tuple[str, Any], List[Dict[str, Any]]] = {}
+        for plan in plans:
+            adapter = plan.get('_adapter')
+            if adapter is None or plan.get('stop') or plan.get('gone') \
+                    or not hasattr(adapter, 'title_history'):
+                continue
+            where = (plan.get('service') or '', plan.get('_service_id'))
+            if where not in asked:
+                try:
+                    ok, rows = adapter.title_history(plan.get('_service_id'))
+                except Exception:  # noqa: BLE001 - the review opens without them
+                    log.exception('Could not read the history of %s', plan.get('label'))
+                    ok, rows = False, []
+                asked[where] = rows if ok else []
+            season = plan.get('season_number')
+            plan['_job_ids'] = sorted({
+                str(row.get('downloadId')).lower() for row in asked[where]
+                if row.get('downloadId') and (
+                    season is None
+                    or (row.get('episode') or {}).get('seasonNumber') == season)})
+
     def _add_links(self, plans: List[Dict[str, Any]],
                    note: Optional[Dict[str, Any]] = None) -> str:
         """Fill in what a download still holds of each plan's files. Returns why not.
@@ -909,6 +940,7 @@ class RemoteSpace:
                 note['why'] = 'The remote server could not be read.'
             else:
                 try:
+                    self._add_job_ids(plans)
                     note.update(self.downloads.holders(plans, ids))
                 except Exception as error:  # noqa: BLE001 - the review must still open
                     log.exception('Could not read which downloads hold these files')
@@ -1275,8 +1307,9 @@ class RemoteSpace:
     @staticmethod
     def _holder_result(job, item, row, result, counted: bool) -> None:
         row.update(status=result['status'], why=result.get('words') or '')
-        if result['status'] == 'removed':
+        if result['status'] == 'removed' and not row.get('only_history'):
             # False when the torrent went and its files stayed for another one.
+            # A usenet job with only a history line never had files to go.
             row['files_gone'] = int(result.get('freed') or 0) > 0
         if result['status'] == 'removed' and counted:
             freed = int(result.get('freed') or 0)
