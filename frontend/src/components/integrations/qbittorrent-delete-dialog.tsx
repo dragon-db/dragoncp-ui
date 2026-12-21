@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { CrossMark, PrivacyBadge } from "@/components/integrations/qbittorrent-bits";
-import { FILES_STAY_WORDS } from "@/components/integrations/qbittorrent-vocab";
+import { FILES_STAY_WORDS, linkedOnly } from "@/components/integrations/qbittorrent-vocab";
 import { sayDone } from "@/components/integrations/sabnzbd-vocab";
 import { useQbitDelete } from "@/hooks/useQbittorrent";
 import { errorText } from "@/lib/api-error";
@@ -36,13 +36,21 @@ export function QbitDeleteDialog({
   onClose: () => void;
   onDone: () => void;
 }) {
+  // Held here, above the pop-up's body, so Escape can be refused while
+  // qBittorrent is still removing it.
+  const remove = useQbitDelete();
+
   return (
-    <AlertDialog open={torrent !== null} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog
+      open={torrent !== null}
+      onOpenChange={(open) => !open && !remove.isPending && onClose()}
+    >
       <AlertDialogContent>
         {torrent && (
           <DeleteBody
             key={torrent.hash}
             torrent={torrent}
+            remove={remove}
             rehearsal={rehearsal}
             onClose={onClose}
             onDone={onDone}
@@ -55,22 +63,29 @@ export function QbitDeleteDialog({
 
 function DeleteBody({
   torrent,
+  remove,
   rehearsal,
   onClose,
   onDone,
 }: {
   torrent: QbitTorrent;
+  remove: ReturnType<typeof useQbitDelete>;
   rehearsal: boolean;
   onClose: () => void;
   onDone: () => void;
 }) {
-  const remove = useQbitDelete();
   const [withFiles, setWithFiles] = useState(false);
   const [password, setPassword] = useState("");
   const [refused, setRefused] = useState("");
   const field = useRef<HTMLInputElement>(null);
   const filesStay = torrent.files_stay;
   const files = withFiles && !filesStay;
+  // Its file names are its own, and the data behind them is another torrent's too.
+  const linked = !filesStay && linkedOnly(torrent);
+  const holders =
+    torrent.links_count === 1
+      ? "Another torrent holds hard links to the same data, so that torrent keeps working."
+      : `${torrent.links_count} other torrents hold hard links to the same data, so they keep working.`;
 
   const run = async () => {
     if (!password || remove.isPending) return;
@@ -111,7 +126,9 @@ function DeleteBody({
             {rehearsal
               ? "Test mode is active — every safety check runs, and nothing is removed."
               : files
-                ? "Removes the torrent from qBittorrent and permanently deletes its files from disk. This cannot be undone."
+                ? linked
+                  ? `Removes the torrent from qBittorrent and deletes its own copies of the files. ${holders} This cannot be undone.`
+                  : "Removes the torrent from qBittorrent and permanently deletes its files from disk. This cannot be undone."
                 : "Removes the torrent from qBittorrent only. Downloaded files stay on disk."}
           </p>
         </AlertDialogDescription>
@@ -137,9 +154,17 @@ function DeleteBody({
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium text-foreground">Also delete files from disk</span>
+              <span className="font-medium text-foreground">
+                {linked
+                  ? "Also delete this torrent's copies of the files"
+                  : "Also delete files from disk"}
+              </span>
               <span className="block text-[12px] text-muted-foreground">
-                {formatBytes(torrent.size_bytes)} on disk.
+                {linked
+                  ? `${holders} Little or no disk space is freed until ${
+                      torrent.links_count === 1 ? "that one goes" : "they go"
+                    } too.`
+                  : `${formatBytes(torrent.size_bytes)} on disk.`}
                 {torrent.used_by_library ? " Hard-linked library files stay intact." : ""}
               </span>
             </span>

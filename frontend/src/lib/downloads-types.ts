@@ -40,6 +40,8 @@ export interface DownloadItem {
   linked_bytes: number;
   /** How many other torrents seed the same files. */
   shared_with: number;
+  /** How many other downloads hold hard links to its files, in folders of their own. */
+  linked_with: number;
   used_by: { library: SpaceLibrary | ""; title: string; season: number | null }[];
   used_by_count: number;
   state: DownloadState;
@@ -200,6 +202,10 @@ export interface HolderRow {
   shared_with?: number;
   /** Those torrents. Its files only go once every one of them is removed too. */
   shared_keys?: string[];
+  /** The other downloads with hard links to the same library files that could go too. The same rule. */
+  linked_keys?: string[];
+  /** How many downloads with hard links to its files are kept whatever is ticked. Their space is not in `bytes`. */
+  linked_kept?: number;
   /**
    * A SABnzbd job found through Sonarr or Radarr's history (2.4.4). True when
    * nothing of it is on the disk and only its line in SABnzbd's history is
@@ -238,7 +244,13 @@ export interface DownloadReviewItem {
 export interface DownloadsReview {
   kind: "downloads";
   items: DownloadReviewItem[];
-  totals: { count: number; bytes: number; frees_bytes: number };
+  totals: {
+    count: number;
+    bytes: number;
+    frees_bytes: number;
+    /** What really stays on the disk after the cleanup, each shared file once. */
+    stays_bytes: number;
+  };
   rehearsal: boolean;
 }
 

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import {
   IconArrowDown,
   IconArrowUp,
@@ -103,6 +104,18 @@ export function QbittorrentTorrentsPanel({ onOpenSettings }: { onOpenSettings: (
   const [deleting, setDeleting] = useState<QbitTorrent | null>(null);
   const data = torrents.data;
   const all = useMemo(() => data?.torrents ?? [], [data?.torrents]);
+  const listed = data?.state === "ok";
+
+  // A category qBittorrent no longer has is not in the list to pick again, so
+  // its filter goes with it. Left on, it would hide every row with no way out.
+  if (
+    listed &&
+    category !== ALL_CATEGORIES &&
+    !(data.categories ?? []).some((entry) => (entry.name || NO_CATEGORY) === category)
+  ) {
+    setCategory(ALL_CATEGORIES);
+    setOffset(0);
+  }
 
   const needle = search.trim().toLowerCase();
 
@@ -135,6 +148,11 @@ export function QbittorrentTorrentsPanel({ onOpenSettings }: { onOpenSettings: (
     () => sorted(status === "all" ? byKind : byKind.filter((row) => row.status === status), sort),
     [byKind, status, sort]
   );
+
+  // Fewer rows than the page was turned to: it steps back for good, so it does
+  // not jump forward again when the list grows.
+  const lastOffset = Math.max(0, Math.floor((shown.length - 1) / limit) * limit);
+  if (listed && offset > lastOffset) setOffset(lastOffset);
 
   // Progressive loading: whichever of /qbittorrent/torrents or /downloads resolves
   // first renders right away while the other fills in cleanly in the background.
@@ -192,7 +210,8 @@ export function QbittorrentTorrentsPanel({ onOpenSettings }: { onOpenSettings: (
     { value: "seeding", label: "Seeding", count: statusCount("seeding") },
     { value: "downloading", label: "Downloading", count: statusCount("downloading") },
     { value: "stopped", label: "Stopped", count: statusCount("stopped") },
-    ...(checkingTotal > 0
+    // Stays while it is the filter in use, so it can always be turned off.
+    ...(checkingTotal > 0 || status === "checking"
       ? [{ value: "checking", label: "Checking", count: statusCount("checking") }]
       : []),
     { value: "problem", label: "Problems", count: statusCount("problem") },
@@ -209,8 +228,7 @@ export function QbittorrentTorrentsPanel({ onOpenSettings }: { onOpenSettings: (
     })),
   ];
 
-  const start = Math.min(offset, Math.max(0, Math.floor((shown.length - 1) / limit) * limit));
-  const page = shown.slice(start, start + limit);
+  const page = shown.slice(offset, offset + limit);
   const back = () => setOffset(0);
   const filtered =
     Boolean(needle) || status !== "all" || kind !== "any" || category !== ALL_CATEGORIES;
@@ -465,7 +483,7 @@ export function QbittorrentTorrentsPanel({ onOpenSettings }: { onOpenSettings: (
               className="h-8 min-w-[200px] flex-1 border-border/70 bg-well/70 sm:w-auto sm:max-w-sm lg:max-w-md dark:bg-well/70"
             />
             <div className="flex items-center gap-2 max-sm:w-full">
-              {categories.length > 2 && (
+              {(categories.length > 2 || category !== ALL_CATEGORIES) && (
                 <Select
                   items={categories}
                   value={category}
@@ -517,7 +535,12 @@ export function QbittorrentTorrentsPanel({ onOpenSettings }: { onOpenSettings: (
                 size="sm"
                 variant="outline"
                 className="h-8 shrink-0 border-border/70 bg-well/70 hover:bg-elevated max-sm:h-10 dark:bg-well/70"
-                onClick={() => refresh.mutate()}
+                onClick={() =>
+                  refresh.mutate(undefined, {
+                    onError: (failure) =>
+                      toast.error(errorText(failure, "qBittorrent did not answer.")),
+                  })
+                }
                 disabled={refresh.isPending}
               >
                 <IconRefresh className={cn("size-3.5", refresh.isPending && "animate-spin")} />
@@ -636,7 +659,7 @@ export function QbittorrentTorrentsPanel({ onOpenSettings }: { onOpenSettings: (
           )}
 
           <ListPagination
-            offset={start}
+            offset={offset}
             limit={limit}
             total={shown.length}
             count={page.length}
@@ -735,6 +758,8 @@ function TorrentRow({
   const goodRatio = hasRatio && (torrent.ratio ?? 0) >= 1;
   const hasUploaded = torrent.uploaded_bytes != null && torrent.uploaded_bytes > 0;
   const addedRel = torrent.added_at ? ago(torrent.added_at, { dateAfterDays: 7 }) : "—";
+  // 0 is "no time left to speak of", not a duration to print.
+  const eta = torrent.status === "downloading" ? (torrent.eta_seconds ?? 0) : 0;
 
   return (
     <li
@@ -836,10 +861,7 @@ function TorrentRow({
           <div className="text-[13px] text-foreground-2">{formatBytes(torrent.size_bytes)}</div>
           {!done && (
             <div className="mt-1 text-[11px] text-muted-foreground">
-              {percent}%
-              {torrent.eta_seconds != null && torrent.status === "downloading"
-                ? ` · ${formatDuration(torrent.eta_seconds)}`
-                : ""}
+              {percent}%{eta ? ` · ${formatDuration(eta)}` : ""}
             </div>
           )}
         </div>
@@ -926,9 +948,7 @@ function TorrentRow({
               ? formatBytes(torrent.size_bytes)
               : `${percent}% of ${formatBytes(torrent.size_bytes)}`}
           </span>
-          {!done && torrent.eta_seconds != null && torrent.status === "downloading" && (
-            <span>{formatDuration(torrent.eta_seconds)} left</span>
-          )}
+          {!done && eta > 0 && <span>{formatDuration(eta)} left</span>}
           {tracker && (
             <span className="font-sans font-medium [overflow-wrap:anywhere] text-foreground-2">
               {tracker}

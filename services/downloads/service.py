@@ -1102,6 +1102,27 @@ class Downloads:
     def _public(plan: Dict[str, Any]) -> Dict[str, Any]:
         return {key: value for key, value in plan.items() if not key.startswith('_')}
 
+    @staticmethod
+    def _stays(can: List[Dict[str, Any]]) -> int:
+        """What of the reviewed downloads is still on the disk afterwards.
+
+        Torrents on the same files are one lot of bytes, counted once: all of
+        it stays while one of them is not in the review, and only what has
+        another name elsewhere stays once the last of them goes.
+        """
+        going = {plan['key']: plan for plan in can}
+        seen: set = set()
+        stays = 0
+        for plan in can:
+            if plan['key'] in seen:
+                continue
+            group = [plan] + [going[key] for key in plan.get('_sharers') or []
+                              if key in going and key not in seen]
+            seen.update(member['key'] for member in group)
+            size = max(member['bytes'] for member in group)
+            stays += max(0, size - max(member['frees_bytes'] for member in group))
+        return stays
+
     def review(self, keys: List[str]) -> Dict[str, Any]:
         plans = self._plans(keys)
         can = [plan for plan in plans if not plan['stop'] and not plan['gone']]
@@ -1111,6 +1132,7 @@ class Downloads:
             'totals': {'count': len(can),
                        'bytes': sum(plan['bytes'] for plan in can),
                        'frees_bytes': sum(plan['frees_bytes'] for plan in can),
+                       'stays_bytes': self._stays(can),
                        'seeding_bytes': 0, 'seeding_known': True},
             'seeding_unread': '',
             'needs_title': 0,
@@ -1275,8 +1297,7 @@ class Downloads:
         job['freed_bytes'] += freed
         item.update(status='deleted', step=None, freed_bytes=freed, freed_known=True,
                     frees_bytes=freed,
-                    message=('Taken off qBittorrent. Its files stay: another torrent still '
-                             'seeds them.' if kept else
+                    message=(self._kept_words(plan['_entry']) if kept else
                              'Taken off qBittorrent. It had no files on the remote server.'
                              if plan['files'] == 0 else f"Freed {format_size(freed)}."))
         self._tidy(plan['_entry'])
@@ -1363,14 +1384,34 @@ class Downloads:
             return False, 'The remote server could not delete all of it.'
         return False, f"The remote server did not answer as expected ({err or f'exit {code}'})."
 
+    def _own_paths(self, entry: Dict[str, Any], raw: Optional[Dict[str, Any]],
+                   adapter=None) -> List[str]:
+        """Where this torrent's files are: as measured, and as qBittorrent says now.
+
+        A torrent outside the measured folders, or added since the last
+        measurement, has nothing measured: its own row still says where it is.
+        Empty when neither is known, and the caller then keeps the files.
+        """
+        mine = [path for path in entry['_paths'] if path]
+        content = m.clean((raw or {}).get('content_path'))
+        if not content or any(m.inside(path, content) or m.inside(content, path)
+                              for path in mine):
+            return mine
+        if content != m.clean((raw or {}).get('save_path')):
+            return mine + [content]
+        # Loose files in the folder everything is saved to: only its file list
+        # says which are its own.
+        return mine + (self._files_of(adapter, entry['_id'], content) or [])
+
     def _others_seeding(self, entry: Dict[str, Any], rows: List[Dict[str, Any]],
-                        adapter=None) -> int:
+                        adapter=None, mine: Optional[List[str]] = None) -> int:
         """How many other torrents qBittorrent has, right now, on this one's files.
 
         A torrent whose files sit loose in a folder near these, and whose file
         list cannot be read, counts as one of them: the files are kept.
         """
-        mine = [path for path in entry['_paths'] if path]
+        if mine is None:
+            mine = [path for path in entry['_paths'] if path]
         sharers = {key.split(':', 1)[1] for key in entry['_sharers']
                    if key.startswith(f"{c.QBITTORRENT}:")}
         found = set()
@@ -1403,6 +1444,45 @@ class Downloads:
                 found.add(other_id)
         return len(found)
 
+    def _prowlarr_locks(self, entry: Dict[str, Any], raw: Dict[str, Any], adapter) -> str:
+        """Why Prowlarr's list stops this removal, or ''.
+
+        Every tracker the torrent has is looked at, not only the one on its
+        row: a stopped torrent's row names none, and a second tracker can be
+        the private one.
+        """
+        try:
+            names = self.tracker_names()
+        except Exception:  # noqa: BLE001 - the last list still counts
+            names = self._tracker_map or {}
+        if not names:
+            return ''
+        hosts = [t.host(raw.get('tracker')), entry.get('tracker') or '']
+        try:
+            answer = adapter.trackers(entry['_id'])
+        except Exception:  # noqa: BLE001
+            answer = None
+        if answer is not None and answer.ok:
+            hosts += [t.host(row.get('url')) for row in answer.data
+                      if isinstance(row, dict)
+                      and not str(row.get('url') or '').startswith('** [')]
+        elif not any(hosts):
+            return ('qBittorrent did not list its trackers, so they could not be checked '
+                    'against Prowlarr\'s list.')
+        for hostname in hosts:
+            listed_as = t.match(hostname, names) if hostname else None
+            if t.locks(listed_as):
+                return f"Prowlarr lists its tracker, {listed_as['name']}, as private."
+        return ''
+
+    @staticmethod
+    def _kept_words(entry: Dict[str, Any]) -> str:
+        """Why a removed torrent's files were left, in words."""
+        if entry.get('_kept_why') == 'unknown':
+            return ('Taken off qBittorrent. DragonCP could not tell which files are its '
+                    'own, so none were deleted.')
+        return 'Taken off qBittorrent. Its files stay: another torrent still seeds them.'
+
     def _remove(self, entry: Dict[str, Any], with_files: bool = True
                 ) -> Tuple[bool, str, bool]:
         """Remove one download the way its kind is removed.
@@ -1434,12 +1514,18 @@ class Downloads:
                 return (False, 'Its tracker is private, or could not be confirmed as '
                                'public.', False)
             # Prowlarr's list is looked at again too. It can only stop a removal.
-            listed_as = t.match(t.host(raw.get('tracker')) or entry.get('tracker') or '',
-                                self._tracker_map)
-            if t.locks(listed_as):
-                return (False, f"Prowlarr lists its tracker, {listed_as['name']}, as "
-                               f"private.", False)
-            keep = not with_files or self._others_seeding(entry, rows, adapter) > 0
+            locked = self._prowlarr_locks(entry, raw, adapter)
+            if locked:
+                return False, locked, False
+            entry['_kept_why'] = ''
+            if with_files:
+                mine = self._own_paths(entry, raw, adapter)
+                if not mine:
+                    # Nothing says which files are its own: none are deleted.
+                    entry['_kept_why'] = 'unknown'
+                elif self._others_seeding(entry, rows, adapter, mine) > 0:
+                    entry['_kept_why'] = 'shared'
+            keep = not with_files or bool(entry['_kept_why'])
             done, words = adapter.remove([entry['_id']], delete_files=not keep)
             return done, ('' if done else words), keep and done
 
@@ -1564,6 +1650,33 @@ class Downloads:
                   if not plan.get('stop') and not plan.get('gone')
                   for path in plan.get('_paths') or [] if path in file_ids}
 
+        def stays(entry: Dict[str, Any]) -> bool:
+            if entry['kind'] == e.TORRENT and entry['private'] is not False:
+                return True
+            return entry['state'] in (e.BUSY, e.UNREAD, e.PRIVATE, e.UNCHECKED)
+
+        def hard_linked(entry: Dict[str, Any], file_id: str) -> List[Dict[str, Any]]:
+            """The other downloads with a name of their own for this file."""
+            return [other for other in index.get(file_id, [])
+                    if other['key'] != entry['key']
+                    and other['key'] not in entry['_sharers']]
+
+        def counted_here(entry: Dict[str, Any], file_id: str) -> bool:
+            """Whether this file's space is counted on this download.
+
+            A file several downloads hold is freed once, when the last of
+            them goes: it is counted on one of them, and on none when one of
+            them is kept whatever is picked.
+            """
+            if file_id in entry['_dup_ids']:
+                return False
+            others = hard_linked(entry, file_id)
+            if any(stays(other) for other in others):
+                return False
+            owners = [other['key'] for other in others
+                      if file_id not in other['_dup_ids']] + [entry['key']]
+            return entry['key'] == min(owners)
+
         for plan in plans:
             mine = {file_ids[path] for path in plan.get('_paths') or [] if path in file_ids}
             found: Dict[str, Dict[str, Any]] = {}
@@ -1575,7 +1688,9 @@ class Downloads:
                           if file_id in library and file_id not in picked]
                 gain = entry['frees_bytes'] + sum(
                     size for file_id, (_count, size, _names, _disk) in entry['_multi'].items()
-                    if file_id in picked and file_id not in entry['_dup_ids'])
+                    if file_id in picked and counted_here(entry, file_id))
+                links = [other for file_id in entry['_multi'] if file_id in picked
+                         for other in hard_linked(entry, file_id)]
                 action, why = 'remove', ''
                 if entry['kind'] == e.TORRENT and entry['private'] is True:
                     action, why = 'keep', 'Private tracker: kept seeding.'
@@ -1608,6 +1723,14 @@ class Downloads:
                     # The other torrents on the same files: its files only go
                     # once every one of these is removed too.
                     'shared_keys': sorted(entry['_sharers']),
+                    # The downloads with hard links to the same library files,
+                    # in folders of their own, that could go too. The same
+                    # rule: the space is freed when every one of them goes.
+                    'linked_keys': sorted({other['key'] for other in links
+                                           if not stays(other)}),
+                    # And how many of them are kept whatever is picked: what
+                    # they hold is not in `bytes`.
+                    'linked_kept': len({other['key'] for other in links if stays(other)}),
                 })
                 plan['_holders'].append(entry['key'])
             self._usenet_jobs(plan, built, set(found))
@@ -1722,9 +1845,10 @@ class Downloads:
             else:
                 seen = counts.setdefault(file_id, [0, size, names])
                 seen[0] += 1
-        shared = [1 for count, _size, names in counts.values() if count < names]
+        shared = {file_id: names - count
+                  for file_id, (count, _size, names) in counts.items() if count < names}
         freed += sum(size for count, size, names in counts.values() if count >= names)
-        if shared:
+        if shared and not self._held_by_downloads(entry, built, shared):
             return {'status': 'pending', 'freed': 0, 'name': name,
                     'words': 'Something else still uses its files.'}
         if rehearsal:
@@ -1746,8 +1870,32 @@ class Downloads:
                detail={'kind': entry['kind'], 'client': entry['client'],
                        'freed_bytes': freed, 'with_library': True, 'files_kept': kept})
         return {'status': 'removed', 'freed': freed, 'name': name,
-                'words': ('Taken off qBittorrent. Its files stay: another torrent still '
-                          'seeds them.' if kept else '')}
+                'words': self._kept_words(entry) if kept else ''}
+
+    def _held_by_downloads(self, entry: Dict[str, Any], built: Dict[str, Any],
+                           missing: Dict[str, int]) -> bool:
+        """Whether every other name of these files is another download's own.
+
+        `missing` is {file id: how many of its names are not this download's}.
+        A cross-seed tool gives each torrent hard links in a folder of its
+        own. Removing one never breaks another, so those names do not hold
+        this download back. A name no download accounts for does: it is the
+        library's, or something DragonCP does not know.
+        """
+        own = {path for path in entry['_paths'] if path}
+        paths = [path for key in sorted(entry['_linked']) if key in built['by_key']
+                 for path in built['by_key'][key]['_paths'] if path and path not in own]
+        if not paths:
+            return False
+        theirs, _why = self._read_paths(paths)
+        if theirs is None:
+            return False
+        found: Dict[str, set] = {}
+        for path, rows in theirs.items():
+            for rel, _size, _disk, _names, file_id, _changed in rows:
+                if file_id in missing:
+                    found.setdefault(file_id, set()).add(f"{path}/{rel}" if rel else path)
+        return all(len(found.get(file_id, ())) >= count for file_id, count in missing.items())
 
     def after_run(self) -> None:
         """A run changed the remote server: forget the list and measure again soon."""

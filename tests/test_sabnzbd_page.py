@@ -343,6 +343,14 @@ class PageTests(unittest.TestCase):
             self.page.retry_job('h1')
 
 
+class FreeSpaceTests(unittest.TestCase):
+    def test_a_full_disk_is_zero_and_no_answer_is_not_known(self):
+        self.assertEqual(page._free_bytes('0.00'), 0)
+        self.assertEqual(page._free_bytes('1.5'), int(1.5 * 1024 ** 3))
+        for unsaid in (None, '', 'n/a', '-1'):
+            self.assertIsNone(page._free_bytes(unsaid), unsaid)
+
+
 class RouteTests(unittest.TestCase):
     IDENTITY = {'account_id': 1, 'username': 'tester', 'role': 'admin', 'token_version': 1,
                 'must_change_password': False, 'source': 'db'}
@@ -380,6 +388,21 @@ class RouteTests(unittest.TestCase):
             patcher = mock.patch(target, side_effect=value)
             self.addCleanup(patcher.stop)
             patcher.start()
+
+    def test_what_sabnzbd_refused_and_a_locked_password_keep_their_status(self):
+        self.page.retry_job.side_effect = Refused('SABnzbd did not take it.', 502)
+        self.assertEqual(self.client.post('/api/sabnzbd/history/h1/retry').status_code, 502)
+        self.page.forget_job.side_effect = Refused('SABnzbd is busy with it.', 409)
+        self.assertEqual(self.client.post('/api/sabnzbd/history/h1/forget').status_code, 409)
+        self.page.delete_orphans.side_effect = Refused('SABnzbd did not delete it.', 502)
+        post = lambda password: self.client.post(  # noqa: E731
+            '/api/sabnzbd/orphans/delete', json={'names': ['Example.Job'], 'password': password})
+        self.assertEqual(post(self.password).status_code, 502)
+        # Too many wrong passwords lock the delete, whatever is typed next.
+        for _ in range(5):
+            post('typo')
+        self.assertEqual(post(self.password).status_code, 429)
+        self.assertEqual(self.page.delete_orphans.call_count, 1)
 
     def test_orphans_are_not_deleted_without_the_right_password(self):
         post = lambda **body: self.client.post('/api/sabnzbd/orphans/delete', json=body)  # noqa: E731

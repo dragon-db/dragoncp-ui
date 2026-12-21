@@ -61,21 +61,13 @@ export function SabnzbdHistoryPanel({
   const forget = useSabForget();
   const data = history.data;
 
-  if (history.isLoading && !data) {
-    return (
-      <div className="space-y-2">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <Skeleton key={i} className="h-16 w-full rounded-xl" />
-        ))}
-      </div>
-    );
-  }
-  if (history.isError || !data || data.state !== "ok") {
-    return null;
-  }
-
-  const rows = data.rows ?? [];
-  const total = data.total ?? 0;
+  // The search and the filters stay up while the list loads and when it does
+  // not, so a search that failed can still be changed or cleared.
+  const loading = history.isLoading && !data;
+  const failed = !loading && (history.isError || !data || data.state !== "ok");
+  const listed = loading || failed ? undefined : data;
+  const rows = listed?.rows ?? [];
+  const total = listed?.total ?? 0;
   const held = new Map<string, DownloadItem>(
     (downloads?.items ?? []).map((item) => [item.key, item])
   );
@@ -95,7 +87,7 @@ export function SabnzbdHistoryPanel({
         {/* Unified header: title on left, search + segmented filter + refresh on right */}
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2.5 px-4 py-3 sm:px-5">
           <h2 className="font-mono text-[10px] font-semibold tracking-[0.14em] text-muted-foreground uppercase">
-            History · {total}
+            {listed ? `History · ${total}` : "History"}
           </h2>
 
           <div className="flex flex-1 flex-wrap items-center justify-end gap-2 max-sm:basis-full">
@@ -170,7 +162,37 @@ export function SabnzbdHistoryPanel({
         </header>
 
         <div className="border-t border-border/70">
-          {rows.length === 0 ? (
+          {loading ? (
+            <div className="space-y-2 p-4 sm:p-5">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <Skeleton key={i} className="h-16 w-full rounded-xl" />
+              ))}
+            </div>
+          ) : failed ? (
+            <SectionEmpty
+              icon={IconAlertTriangle}
+              title="History did not load"
+              hint={
+                (data && data.state !== "ok" && data.message) ||
+                errorText(history.error, "SABnzbd did not answer. Try again in a moment.")
+              }
+              action={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => history.refetch()}
+                  disabled={history.isFetching}
+                >
+                  {history.isFetching ? (
+                    <IconLoader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <IconRefresh className="size-3.5" />
+                  )}
+                  Retry
+                </Button>
+              }
+            />
+          ) : rows.length === 0 ? (
             <SectionEmpty
               icon={IconHistory}
               title={

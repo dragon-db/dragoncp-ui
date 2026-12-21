@@ -214,6 +214,12 @@ export function ForcedMark({ className }: { className?: string }) {
   );
 }
 
+/**
+ * The control that was pressed. "Stop forcing" sends the same `start` as the
+ * Start button, so the action alone does not say where the spinner belongs.
+ */
+type Control = "toggle" | "force" | "reannounce";
+
 const FAILED: Record<QbitAction, string> = {
   stop: "qBittorrent did not stop it.",
   start: "qBittorrent did not start it.",
@@ -239,11 +245,13 @@ export function TorrentRowActions({
 }) {
   const act = useQbitAct();
   const [stopping, setStopping] = useState(false);
+  const [pressed, setPressed] = useState<Control>("toggle");
   const stopped = isStoppedState(torrent);
-  const doing = act.isPending ? act.variables?.action : null;
+  const busy = act.isPending ? pressed : null;
   const guarded = torrent.private !== false;
 
-  const run = async (action: QbitAction) => {
+  const run = async (action: QbitAction, control: Control) => {
+    setPressed(control);
     try {
       sayDone(await act.mutateAsync({ hash: torrent.hash, action }));
     } catch (failure) {
@@ -261,12 +269,14 @@ export function TorrentRowActions({
         size="icon-sm"
         variant="ghost"
         className="size-7 text-muted-foreground hover:bg-muted/70 hover:text-foreground max-lg:size-9"
-        onClick={() => (stopped ? run("start") : guarded ? setStopping(true) : run("stop"))}
+        onClick={() =>
+          stopped ? run("start", "toggle") : guarded ? setStopping(true) : run("stop", "toggle")
+        }
         disabled={act.isPending}
         title={stopped ? "Start torrent" : "Stop torrent"}
         aria-label={stopped ? `Start ${torrent.name}` : `Stop ${torrent.name}`}
       >
-        {doing === "start" || doing === "stop" ? (
+        {busy === "toggle" ? (
           <IconLoader2 className="size-3.5 animate-spin" />
         ) : stopped ? (
           <IconPlayerPlay className="size-3.5" />
@@ -285,7 +295,7 @@ export function TorrentRowActions({
             title="More actions"
             aria-label={`More actions for ${torrent.name}`}
           >
-            {doing === "force-start" || doing === "reannounce" ? (
+            {busy === "force" || busy === "reannounce" ? (
               <IconLoader2 className="size-3.5 animate-spin" />
             ) : (
               <IconDots className="size-4" />
@@ -298,17 +308,17 @@ export function TorrentRowActions({
             View details
           </DropdownMenuItem>
           {torrent.forced ? (
-            <DropdownMenuItem onClick={() => run("start")}>
+            <DropdownMenuItem onClick={() => run("start", "force")}>
               <IconBolt className="size-3.5" />
               Stop forcing
             </DropdownMenuItem>
           ) : (
-            <DropdownMenuItem onClick={() => run("force-start")}>
+            <DropdownMenuItem onClick={() => run("force-start", "force")}>
               <IconBolt className="size-3.5" />
               Force start
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem onClick={() => run("reannounce")}>
+          <DropdownMenuItem onClick={() => run("reannounce", "reannounce")}>
             <IconBroadcast className="size-3.5" />
             Reannounce trackers
           </DropdownMenuItem>
@@ -342,7 +352,7 @@ export function TorrentRowActions({
         }
         confirmLabel="Stop torrent"
         destructive={false}
-        onConfirm={() => run("stop")}
+        onConfirm={() => run("stop", "toggle")}
       />
     </div>
   );
@@ -362,11 +372,13 @@ export function TorrentActions({
 }) {
   const act = useQbitAct();
   const [stopping, setStopping] = useState(false);
+  const [pressed, setPressed] = useState<Control>("toggle");
   const stopped = isStoppedState(torrent);
-  const doing = act.isPending ? act.variables?.action : null;
+  const busy = act.isPending ? pressed : null;
   const guarded = torrent.private !== false;
 
-  const run = async (action: QbitAction) => {
+  const run = async (action: QbitAction, control: Control) => {
+    setPressed(control);
     try {
       sayDone(await act.mutateAsync({ hash: torrent.hash, action }));
     } catch (failure) {
@@ -374,8 +386,8 @@ export function TorrentActions({
     }
   };
 
-  const spin = (action: QbitAction, Glyph: typeof IconRefresh) =>
-    doing === action ? (
+  const spin = (control: Control, Glyph: typeof IconRefresh) =>
+    busy === control ? (
       <IconLoader2 className="size-3.5 animate-spin" />
     ) : (
       <Glyph className="size-3.5" />
@@ -388,10 +400,10 @@ export function TorrentActions({
           size="sm"
           variant="outline"
           className="max-sm:h-9"
-          onClick={() => run("start")}
+          onClick={() => run("start", "toggle")}
           disabled={act.isPending}
         >
-          {spin("start", IconPlayerPlay)}
+          {spin("toggle", IconPlayerPlay)}
           Start
         </Button>
       ) : (
@@ -399,10 +411,10 @@ export function TorrentActions({
           size="sm"
           variant="outline"
           className="max-sm:h-9"
-          onClick={() => (guarded ? setStopping(true) : run("stop"))}
+          onClick={() => (guarded ? setStopping(true) : run("stop", "toggle"))}
           disabled={act.isPending}
         >
-          {spin("stop", IconPlayerStop)}
+          {spin("toggle", IconPlayerStop)}
           Stop
         </Button>
       )}
@@ -411,11 +423,11 @@ export function TorrentActions({
           size="sm"
           variant="outline"
           className="max-sm:h-9"
-          onClick={() => run("start")}
+          onClick={() => run("start", "force")}
           disabled={act.isPending}
           title="Return to normal qBittorrent queue and seeding limits."
         >
-          {spin("start", IconBolt)}
+          {spin("force", IconBolt)}
           Stop forcing
         </Button>
       ) : (
@@ -423,11 +435,11 @@ export function TorrentActions({
           size="sm"
           variant="outline"
           className="max-sm:h-9"
-          onClick={() => run("force-start")}
+          onClick={() => run("force-start", "force")}
           disabled={act.isPending}
           title="Start immediately, ignoring qBittorrent queue and seeding limits."
         >
-          {spin("force-start", IconBolt)}
+          {spin("force", IconBolt)}
           Force start
         </Button>
       )}
@@ -435,7 +447,7 @@ export function TorrentActions({
         size="sm"
         variant="outline"
         className="max-sm:h-9"
-        onClick={() => run("reannounce")}
+        onClick={() => run("reannounce", "reannounce")}
         disabled={act.isPending}
         title="Ask all trackers for fresh peers now."
       >
@@ -470,7 +482,7 @@ export function TorrentActions({
         }
         confirmLabel="Stop torrent"
         destructive={false}
-        onConfirm={() => run("stop")}
+        onConfirm={() => run("stop", "toggle")}
       />
     </div>
   );

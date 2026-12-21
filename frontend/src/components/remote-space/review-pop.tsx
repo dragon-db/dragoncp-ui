@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   IconAlertTriangle,
+  IconArrowUp,
   IconCheck,
   IconFlask,
   IconLock,
@@ -30,7 +31,7 @@ import { cn } from "@/lib/utils";
 import { DOWNLOAD_RUN_STEPS, type HolderRow } from "@/lib/downloads-types";
 import { DownloadsReview } from "./downloads-review";
 import { PrivacyMark } from "./download-details";
-import { STATE_LABEL, percentAfter, torrentFacts } from "./vocab";
+import { STATE_LABEL, percentAfter, seedingWords, torrentRecord, uploadingNow } from "./vocab";
 
 /**
  * The page's one pop-up: the review of what was ticked, then the run, then
@@ -72,15 +73,31 @@ function offered(items: ReviewItem[]): HolderRow[] {
 }
 
 /**
- * Whether a ticked download takes its files with it. A torrent whose files
- * another torrent also seeds only does once every one of those is ticked too.
+ * Whether a ticked download takes its files with it. One whose files another
+ * torrent also seeds, or another download has hard links to, only does once
+ * every one of those is ticked too.
  */
 function filesGo(row: HolderRow, going: Set<string>): boolean {
-  return going.has(row.key) && (row.shared_keys ?? []).every((key) => going.has(key));
+  return (
+    going.has(row.key) &&
+    (row.shared_keys ?? []).every((key) => going.has(key)) &&
+    (row.linked_keys ?? []).every((key) => going.has(key))
+  );
+}
+
+/** What ticking these downloads frees on top of the seasons themselves. */
+function freedWith(holders: HolderRow[], going: Set<string>): number {
+  return holders.filter((row) => filesGo(row, going)).reduce((sum, row) => sum + row.bytes, 0);
 }
 
 /** What happens to one download that holds a season, as ticked right now. */
-function holderWords(row: HolderRow, offer: boolean, on: boolean, othersLeft: number): string {
+function holderWords(
+  row: HolderRow,
+  offer: boolean,
+  on: boolean,
+  othersLeft: number,
+  linksLeft: number
+): string {
   if (!offer) return row.why || "Kept.";
   if (row.only_history) {
     return on
@@ -93,12 +110,29 @@ function holderWords(row: HolderRow, offer: boolean, on: boolean, othersLeft: nu
       : "Its files moved into the library, but a folder of leftovers is still in SABnzbd's. Stays unless ticked.";
   }
   if (!on) return "Holds its files. Stays unless ticked.";
+  const links = linksLeft
+    ? `${
+        linksLeft === 1 ? "One other download has" : `${linksLeft} other downloads have`
+      } hard links to its files, so the space is freed when ${
+        linksLeft === 1 ? "it goes" : "they go"
+      } too.`
+    : "";
   if (othersLeft) {
     return `Taken off its client with the season. Its files stay: ${
       othersLeft === 1 ? "one other torrent on them is" : `${othersLeft} other torrents on them are`
-    } not being removed.`;
+    } not being removed.${links ? ` ${links}` : ""}`;
   }
-  return row.bytes ? `Removed with it, frees ${formatSize(row.bytes)}.` : "Removed with it.";
+  if (links) return `Taken off its client with the season. ${links}`;
+  const kept = row.linked_kept
+    ? ` ${
+        row.linked_kept === 1
+          ? "A download that is kept has"
+          : `${row.linked_kept} downloads that are kept have`
+      } hard links to its files, so that space stays.`
+    : "";
+  return (
+    (row.bytes ? `Removed with it, frees ${formatSize(row.bytes)}.` : "Removed with it.") + kept
+  );
 }
 
 /**
@@ -227,9 +261,10 @@ function Review({
   const going = new Set(holders.filter((row) => ticked.has(row.key)).map((row) => row.key));
   const also = going.size > 0;
   const allOn = holders.length > 0 && going.size === holders.length;
-  const extra = holders
-    .filter((row) => filesGo(row, going))
-    .reduce((sum, row) => sum + row.bytes, 0);
+  const extra = freedWith(holders, going);
+  const extraAll = freedWith(holders, new Set(holders.map((row) => row.key)));
+  // Usenet jobs with nothing left on the disk: only their lines in SABnzbd's history go.
+  const historyOnly = holders.length > 0 && holders.every((row) => row.only_history === true);
   const unheld = also ? released(can, going) : 0;
   const tick = (key: string, on: boolean) =>
     setTicked((now) => {
@@ -403,6 +438,12 @@ function Review({
                         const offer = row.action === "remove";
                         const on = offer && going.has(row.key);
                         const others = (row.shared_keys ?? []).filter((key) => !going.has(key));
+                        const links = (row.linked_keys ?? []).filter((key) => !going.has(key));
+                        const seeding = seedingWords({
+                          seeding: row.seeding ?? null,
+                          up_speed: row.up_speed ?? 0,
+                        });
+                        const live = uploadingNow(row);
                         const Row = offer ? "label" : "span";
                         return (
                           <li key={row.key} className={cn(!offer && "keep", on && "on")}>
@@ -419,10 +460,21 @@ function Review({
                               <span className="t">
                                 <span className="n">{row.name}</span>
                                 <span className="w">
-                                  {[row.client_name, torrentFacts(row)].filter(Boolean).join(" · ")}
+                                  {[row.client_name, torrentRecord(row)]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                  {seeding && (
+                                    <>
+                                      {" · "}
+                                      <span className={cn("sd", live && "active")}>
+                                        {live && <IconArrowUp className="ico" aria-hidden />}
+                                        {seeding}
+                                      </span>
+                                    </>
+                                  )}
                                 </span>
                                 <span className="w">
-                                  {holderWords(row, offer, on, others.length)}
+                                  {holderWords(row, offer, on, others.length, links.length)}
                                 </span>
                               </span>
                               {row.kind === "torrent" && <PrivacyMark item={row} />}
@@ -451,18 +503,41 @@ function Review({
               }
             />
             <span>
-              <b>
-                {holders.length === 1
-                  ? "Also remove the download that holds these files"
-                  : `Also remove all ${holders.length} downloads that hold these files`}
-              </b>
-              <span>
-                {also
-                  ? `${going.size} of ${holders.length} ticked, freeing ${formatSize(extra)} more. `
-                  : `Frees ${formatSize(holders.reduce((sum, row) => sum + row.bytes, 0))} more. Or tick them one by one above. `}
-                Each is removed from its download client, with its files, after the season or film
-                is confirmed gone. Private-tracker torrents are never removed.
-              </span>
+              {historyOnly ? (
+                <>
+                  <b>
+                    {holders.length === 1
+                      ? "Also take its usenet job off SABnzbd's history"
+                      : `Also take all ${holders.length} usenet jobs off SABnzbd's history`}
+                  </b>
+                  <span>
+                    {also
+                      ? `${going.size} of ${holders.length} ticked. `
+                      : holders.length > 1
+                        ? "Or tick them one by one above. "
+                        : ""}
+                    {holders.length === 1
+                      ? "Nothing of it is left on the remote server, so this frees no space. Only its line in SABnzbd's history goes"
+                      : "Nothing of them is left on the remote server, so this frees no space. Only their lines in SABnzbd's history go"}
+                    , after the season or film is confirmed gone.
+                  </span>
+                </>
+              ) : (
+                <>
+                  <b>
+                    {holders.length === 1
+                      ? "Also remove the download that holds these files"
+                      : `Also remove all ${holders.length} downloads that hold these files`}
+                  </b>
+                  <span>
+                    {also
+                      ? `${going.size} of ${holders.length} ticked, freeing ${formatSize(extra)} more. `
+                      : `Frees ${formatSize(extraAll)} more. Or tick them one by one above. `}
+                    Each is removed from its download client, with its files, after the season or
+                    film is confirmed gone. Private-tracker torrents are never removed.
+                  </span>
+                </>
+              )}
             </span>
           </label>
         )}

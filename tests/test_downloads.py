@@ -874,7 +874,8 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('changed in the last 24 hours', orphan['stop'])
         self.assertTrue(unknown['gone'])
         self.assertEqual(review['totals'], {'count': 1, 'bytes': 3000, 'frees_bytes': 3000,
-                                            'seeding_bytes': 0, 'seeding_known': True})
+                                            'stays_bytes': 0, 'seeding_bytes': 0,
+                                            'seeding_known': True})
         self.assertEqual(self.qbit.removed, [])
 
     def test_a_run_removes_what_was_picked_and_never_the_private_one(self):
@@ -1245,6 +1246,96 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.qbit.removed, ['cc'])
         self.assertEqual(service.remove_holder('qbittorrent:bb', False)['status'], 'kept')
 
+    # ---- cross-seeds on hard links, each torrent in a folder of its own
+
+    def copy(self, private=False):
+        """A second torrent with hard links to the pack's file, as a cross-seed tool makes."""
+        os.makedirs(f"{self.torrents}/Linked.Copy")
+        os.link(f"{self.torrents}/Linked.Pack/a.mkv", f"{self.torrents}/Linked.Copy/a.mkv")
+        self.qbit.add('dd', 'Linked.Copy', private=private)
+
+    def test_hard_linked_downloads_know_each_other(self):
+        self.copy()
+        service = self.measured()
+        items = {item['key']: item for item in service.overview()['items']}
+        self.assertEqual((items['qbittorrent:cc']['linked_with'],
+                          items['qbittorrent:dd']['linked_with']), (1, 1))
+        self.assertEqual(items['qbittorrent:cc']['shared_with'], 0)
+        details = service.details('qbittorrent:cc')
+        self.assertEqual([(other['key'], other['how']) for other in details['linked']],
+                         [('qbittorrent:dd', 'links')])
+        self.assertEqual(details['shared'], [])
+
+    def test_a_season_on_two_hard_linked_torrents_is_counted_once(self):
+        self.copy()
+        service = self.measured()
+        plan, ids = self.plan()
+        service.holders([plan], ids)
+        rows = {row['key']: row for row in plan['downloads']}
+        self.assertEqual({key: row['action'] for key, row in rows.items()},
+                         {'qbittorrent:cc': 'remove', 'qbittorrent:dd': 'remove'})
+        self.assertEqual(rows['qbittorrent:cc']['linked_keys'], ['qbittorrent:dd'])
+        self.assertEqual(rows['qbittorrent:cc']['linked_kept'], 0)
+        self.assertEqual(rows['qbittorrent:dd']['linked_keys'], ['qbittorrent:cc'])
+        self.assertEqual(rows['qbittorrent:cc']['shared_keys'], [])
+        # The file both hold is freed once, when both have gone.
+        self.assertEqual(sorted(row['bytes'] for row in rows.values()), [0, 5100])
+
+    def test_two_hard_linked_torrents_both_go_with_their_season(self):
+        self.copy()
+        service = self.measured()
+        # The season still has its name for the file: nothing goes yet.
+        self.assertEqual(service.remove_holder('qbittorrent:cc', False)['status'], 'pending')
+        os.remove(f"{self.season}/a.mkv")           # what Sonarr's delete does
+        first = service.remove_holder('qbittorrent:cc', False)
+        self.assertEqual((first['status'], first['freed']), ('removed', 100))
+        self.assertFalse(os.path.exists(f"{self.torrents}/Linked.Pack"))
+        self.assertTrue(os.path.exists(f"{self.torrents}/Linked.Copy/a.mkv"))
+        second = service.remove_holder('qbittorrent:dd', False)
+        self.assertEqual((second['status'], second['freed']), ('removed', 5000))
+        self.assertEqual(self.qbit.removed_with_files, {'cc': True, 'dd': True})
+
+    def test_a_private_torrent_on_hard_links_keeps_the_space_and_its_files(self):
+        self.copy(private=True)
+        service = self.measured()
+        plan, ids = self.plan()
+        service.holders([plan], ids)
+        rows = {row['key']: row for row in plan['downloads']}
+        self.assertEqual((rows['qbittorrent:dd']['action'], rows['qbittorrent:dd']['bytes']),
+                         ('keep', 0))
+        # The public one can go, and frees only what is its alone.
+        self.assertEqual((rows['qbittorrent:cc']['action'], rows['qbittorrent:cc']['bytes'],
+                          rows['qbittorrent:cc']['linked_keys'],
+                          rows['qbittorrent:cc']['linked_kept']),
+                         ('remove', 100, [], 1))
+        os.remove(f"{self.season}/a.mkv")
+        done = service.remove_holder('qbittorrent:cc', False)
+        self.assertEqual((done['status'], done['freed']), ('removed', 100))
+        self.assertEqual(service.remove_holder('qbittorrent:dd', False)['status'], 'kept')
+        self.assertEqual(self.qbit.removed, ['cc'])
+        self.assertTrue(os.path.exists(f"{self.torrents}/Linked.Copy/a.mkv"))
+
+    def test_a_name_no_download_accounts_for_still_holds_a_torrent_back(self):
+        self.copy()
+        elsewhere = f"{os.path.dirname(self.torrents)}/kept-by-hand"
+        os.makedirs(elsewhere)
+        os.link(f"{self.torrents}/Linked.Pack/a.mkv", f"{elsewhere}/a.mkv")
+        service = self.measured()
+        os.remove(f"{self.season}/a.mkv")
+        self.assertEqual(service.remove_holder('qbittorrent:cc', False)['status'], 'pending')
+        self.assertEqual(self.qbit.removed, [])
+
+    def test_the_review_says_what_really_stays_of_a_cross_seed(self):
+        self.qbit.add('dd', 'Old.Public')
+        service = self.measured()
+        both = service.review(['qbittorrent:aa', 'qbittorrent:dd'])['totals']
+        self.assertEqual((both['bytes'], both['frees_bytes'], both['stays_bytes']),
+                         (6000, 3000, 0))
+        one = service.review(['qbittorrent:aa'])['totals']
+        self.assertEqual((one['frees_bytes'], one['stays_bytes']), (0, 3000))
+        held = service.review([self.orphan])['totals']
+        self.assertEqual(held['stays_bytes'], 0)
+
     # ---- health
 
     def at(self, minutes):
@@ -1418,6 +1509,23 @@ class RouteTests(unittest.TestCase):
         self.service.overview.assert_called_with(refresh=False)
         self.client.get('/api/downloads?refresh=1')
         self.service.overview.assert_called_with(refresh=True)
+
+    def test_the_details_of_one_download(self):
+        import routes.downloads as routes
+        self.service.details.return_value = {'key': 'qbittorrent:aa', 'linked': []}
+        answer = self.client.get('/api/downloads/details?key=qbittorrent:aa')
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.get_json()['key'], 'qbittorrent:aa')
+        self.service.details.assert_called_once_with('qbittorrent:aa')
+        self.assertEqual(self.client.get('/api/downloads/details').status_code, 400)
+        self.service.details.side_effect = Refused('It is no longer on the list.', 404)
+        self.assertEqual(self.client.get('/api/downloads/details?key=gone:1').status_code, 404)
+        with mock.patch('auth.get_token_from_request', return_value=None):
+            self.assertEqual(
+                self.client.get('/api/downloads/details?key=qbittorrent:aa').status_code, 401)
+        routes.init_downloads_routes(None)
+        self.assertEqual(
+            self.client.get('/api/downloads/details?key=qbittorrent:aa').status_code, 503)
 
     def test_a_crash_is_a_sentence_not_a_blank_500(self):
         self.service.overview.side_effect = RuntimeError('boom')

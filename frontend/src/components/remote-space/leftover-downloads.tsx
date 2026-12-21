@@ -24,11 +24,11 @@ import { formatAgo, formatSize } from "@/components/dashboard/disk-utils";
 import { useDownloads, useDownloadsRefresh, useMeasure } from "@/hooks/useDownloads";
 import { errorText } from "@/lib/api-error";
 import type { DownloadItem, DownloadState } from "@/lib/downloads-types";
-import { ago } from "@/lib/time";
-import { formatBytes } from "@/lib/units";
+import { ago, dateTime } from "@/lib/time";
+import { formatBytes, formatDuration } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import { DownloadDetails, PrivacyMark } from "./download-details";
-import { seedingWords, trackerLabel } from "./vocab";
+import { seedingWords, trackerLabel, uploadingNow } from "./vocab";
 
 /**
  * Leftover downloads (2.4.1): every torrent, usenet job and loose folder in
@@ -510,11 +510,21 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
       {data && connected.some((one) => one.id === "qbittorrent") && (
         <p className="hint">
           <IconLock className="ico" aria-hidden />
-          {data.tracker_names.count > 0
-            ? `Private or public comes from qBittorrent, checked against the ${data.tracker_names.count} tracker sites Prowlarr lists${
-                data.tracker_names.at ? ` (read ${ago(data.tracker_names.at)})` : ""
-              }. Prowlarr can only add a lock, never lift one.`
-            : "Private or public comes from qBittorrent alone. Connect Prowlarr in Integrations to check each tracker against its list too."}
+          {data.tracker_names.count > 0 ? (
+            <span>
+              Private or public comes from qBittorrent, checked against the{" "}
+              {data.tracker_names.count} tracker sites Prowlarr lists
+              {data.tracker_names.at && (
+                <>
+                  {" (read "}
+                  <span title={dateTime(data.tracker_names.at)}>{ago(data.tracker_names.at)}</span>)
+                </>
+              )}
+              . Prowlarr can only add a lock, never lift one.
+            </span>
+          ) : (
+            "Private or public comes from qBittorrent alone. Connect Prowlarr in Integrations to check each tracker against its list too."
+          )}
         </p>
       )}
 
@@ -571,6 +581,16 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                 const on = picked.has(item.key) && !off;
                 const age = ageText(item.age_days);
                 const seeding = seedingWords(item);
+                const live = uploadingNow(item);
+                const seeded = formatDuration(item.seeding_seconds);
+                const links =
+                  item.linked_with > 0 ? (
+                    <span>
+                      {item.linked_with === 1
+                        ? "1 other download has hard links to its files"
+                        : `${item.linked_with} other downloads have hard links to its files`}
+                    </span>
+                  ) : null;
                 return (
                   <label
                     key={item.key}
@@ -604,6 +624,7 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                             <IconClock className="ico" aria-hidden /> {age}
                           </span>
                         )}
+                        {item.kind !== "torrent" && links}
                       </span>
                       {item.kind === "torrent" && (
                         <span className="meta seed">
@@ -615,11 +636,10 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                           {item.uploaded_bytes != null && (
                             <span>uploaded {formatBytes(item.uploaded_bytes)}</span>
                           )}
+                          {seeded && <span>seeded {seeded}</span>}
                           {seeding && (
-                            <span className={cn("sd", item.seeding)}>
-                              {item.seeding === "active" && (
-                                <IconArrowUp className="ico" aria-hidden />
-                              )}
+                            <span className={cn("sd", live && "active")}>
+                              {live && <IconArrowUp className="ico" aria-hidden />}
                               {seeding}
                             </span>
                           )}
@@ -630,6 +650,7 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                                 : `${item.shared_with} other torrents on the same files`}
                             </span>
                           )}
+                          {links}
                         </span>
                       )}
                     </span>
@@ -715,7 +736,7 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
 
       <DownloadDetails
         openKey={detail}
-        picked={detail != null && picked.has(detail)}
+        picked={picked}
         onPick={(keys, on) => {
           const items = keys.flatMap((key) => byKey.get(key) ?? []);
           if (on) tickMany(items);

@@ -26,8 +26,9 @@ from still held the same bytes. This is the other half: the download itself.
 
 ## Connecting the clients
 
-**Integrations → qBittorrent** and **Integrations → SABnzbd**, each with a
-**Downloads** tab and a **Connection** tab with a Test button.
+**Integrations → qBittorrent** (tabs **Torrents** and **Connection**) and
+**Integrations → SABnzbd** (tabs **Downloads**, **Problems** and
+**Connection**). Each Connection tab has a Test button.
 
 | Client | Needs | Notes |
 | --- | --- | --- |
@@ -37,13 +38,14 @@ from still held the same bytes. This is the other half: the download itself.
 Both are optional and independent. With neither connected the page explains
 that and nothing is measured on a clock.
 
-Each client's **Downloads** tab shows four figures (on the remote server,
-leftover or stuck, used by the library, and private or busy), any problem the
-client reports, and a link to the list.
+qBittorrent's **Torrents** tab and SABnzbd's **Downloads** tab each carry a
+**Disk** bar with four figures (on the remote server, leftover or stuck, used
+by the library, and private or busy), any problem the client reports, and a
+link to the list.
 
-Since 2.4.4 the clients' pages show more than these figures: SABnzbd's has
-its live queue, history, orphaned jobs and warnings. See
-`download-clients.md`.
+Since 2.4.4 the clients' pages show more than these figures: qBittorrent's
+has every torrent with its own buttons, SABnzbd's its live queue, history,
+orphaned jobs and warnings. See `download-clients.md`.
 
 ## The measurement
 
@@ -227,6 +229,7 @@ the same files, and says for each whether it would be removed or kept:
 | Private torrent, or tracker type not known | Kept. The season is still deleted; its space stays held |
 | Busy or not judged | Kept, with the reason |
 | Also used by a season or film that is not in this cleanup | Kept: "Also used by …, which is not in this cleanup" |
+| Public torrent with hard links to files another download also holds | Removed with it. The space is freed when every download holding those files has gone (2.4.4) |
 
 With a download ticked, the run gains a fifth step after "Confirming it is gone":
 **Removing its downloads**. It starts only once Sonarr or Radarr has deleted
@@ -339,4 +342,3 @@ should be a single small leftover on production, watched.
 
 - Deleting library titles Sonarr and Radarr do not manage.
 - Removing a title from Sonarr or Radarr completely.
-- A file manager for the media server (2.4.3).

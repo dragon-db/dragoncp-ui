@@ -1307,8 +1307,9 @@ class RemoteSpace:
     @staticmethod
     def _holder_result(job, item, row, result, counted: bool) -> None:
         row.update(status=result['status'], why=result.get('words') or '')
-        if result['status'] == 'removed':
+        if result['status'] == 'removed' and not row.get('only_history'):
             # False when the torrent went and its files stayed for another one.
+            # A usenet job with only a history line never had files to go.
             row['files_gone'] = int(result.get('freed') or 0) > 0
         if result['status'] == 'removed' and counted:
             freed = int(result.get('freed') or 0)

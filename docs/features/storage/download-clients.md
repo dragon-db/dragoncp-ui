@@ -183,10 +183,10 @@ torrent: they are what qBittorrent's own page offers.
 ### Delete
 
 Delete is offered only on a torrent that is public by both qBittorrent's and
-Prowlarr's word. Every other row says why in its place: **Private, never
-deleted**, **Kept as private, never deleted**, **Sonarr or Radarr is on it**,
-or **Not looked at yet** for a torrent added since DragonCP last read
-everything.
+Prowlarr's word. Every other row says why in its place: **Private tracker —
+protected**, **Tracker privacy unknown — protected**, **Active in Sonarr /
+Radarr** (also said while Sonarr or Radarr did not answer), or **Pending
+check** for a torrent added since DragonCP last read everything.
 
 The dialog asks for the password and has one box, **Also delete its files**,
 unticked. Left unticked, the torrent is taken off qBittorrent and its files
@@ -197,16 +197,27 @@ When it is pressed, the server, in this order:
 1. refuses while a remote cleanup is running;
 2. reads both clients, Sonarr and Radarr again;
 3. refuses a private torrent, one of unknown type, one Prowlarr lists as
-   private, and one Sonarr or Radarr is still downloading or importing;
+   private, and one Sonarr or Radarr is still downloading or importing. A
+   torrent is also refused while Sonarr or Radarr does not answer. This holds
+   for a torrent DragonCP has not measured yet, too;
 4. refuses deleting files that are inside the library folder;
-5. asks qBittorrent about that one torrent's private flag once more, and
-   looks at Prowlarr's list again;
+5. asks qBittorrent about that one torrent's private flag once more, then
+   reads its whole tracker list and looks every tracker up in Prowlarr's
+   list: a stopped torrent's row may name no tracker, and a second tracker
+   can be the private one. With Prowlarr's list in use, a torrent whose
+   trackers cannot be read at all is not removed;
 6. keeps the files when another torrent still seeds them, whatever was
-   ticked. The torrent goes; the files stay for the other one;
+   ticked. The torrent goes; the files stay for the other one. Where the
+   torrent is comes from the last measurement and from qBittorrent's own row
+   of that moment, so a torrent outside the measured folders, or added since
+   the last measurement, is compared too. When neither says which files are
+   its own (loose files qBittorrent cannot list), the files stay;
 7. reads qBittorrent again to see the torrent is gone.
 
 The dialog says beforehand when the files will stay: another torrent seeds
 them, qBittorrent cannot find them, or they are inside the library folder.
+A torrent tied to others only by hard links has file names of its own: its
+files can go with it, and the space is freed when the last of them goes.
 
 After a delete that removed files, the remote folders are measured again
 five minutes after the last one, so ten deletes in a row are one measurement.
@@ -275,8 +286,10 @@ about that torrent alone, and again every ten seconds while it is open:
   torrent. With several trackers, the first eight are listed, the named and
   the failing first.
 - **The other torrents on the same files**, each with its tracker, private
-  or public, ratio, uploaded and whether it seeds. When all of them can be
-  removed, **Tick all N on these files** ticks the group in one go.
+  or public, ratio, uploaded and whether it seeds. **Tick all N on these
+  files** ticks the group in one go when every one of them can be removed,
+  and **Tick the N that can be removed** when only some can. It is offered
+  as long as one that can be removed is still unticked.
 - **Other downloads with hard links to the same files**, in folders of
   their own. The space is only freed once every one of them is removed.
 - What in the library uses it, and where it is on the remote server.
@@ -329,7 +342,10 @@ by itself. Under such a torrent the review now lists every other torrent on
 the same files: its tracker, private or public, ratio, uploaded, whether it
 seeds, and whether it is in this review, could be, or is kept and why.
 **Review all N too** adds the ones that can go and reads the review again, so
-the whole group is decided at once. The space is freed by the last of them.
+the whole group is decided at once; **Review it too** on a row adds that one
+alone. A review holds at most 100 downloads: only as many as still fit are
+added, and the notice says so. The space is freed by the last of them, and
+**Shared, stays** counts the files of a group once.
 
 **Library review.** The single switch became one tick box per download. Each
 download that holds a ticked season or film is a row with the same details,
@@ -341,6 +357,13 @@ of them.
 - A torrent whose files another torrent also seeds only takes the files with
   it when every torrent on them is ticked. Ticked alone, its row says it is
   taken off its client and the files stay, and it adds nothing to the total.
+- Torrents in folders of their own with **hard links** to the same season
+  (what a cross-seed tool makes) follow the same rule: the space is freed
+  when every one of them is ticked, and it is counted on one row only. If
+  one of them is kept (a private torrent), the others can still go and free
+  only what is theirs alone. In the run each is removed with its own file
+  names; a name no download accounts for, such as another season's, still
+  holds a torrent back.
 - Only the ticked downloads are sent with the delete.
 
 Private torrents stay locked in 2.4.4: there is no way to tick one.
@@ -442,3 +465,9 @@ start, force start, reannounce or delete has been sent to the real
 qBittorrent: a test instance only rehearses. Whether a plain start leaves a
 forced torrent forced is not documented by qBittorrent, so Start always
 takes the force off first.
+
+Cross-seeds on hard links, the last-moment Prowlarr check on every tracker,
+keeping files when nothing says which are a torrent's own, and deleting more
+than 50 orphaned SABnzbd jobs in batches are covered by the test suite and
+were looked at on a throwaway copy with made-up data only. None of them has
+met a real hard-linked cross-seed yet.

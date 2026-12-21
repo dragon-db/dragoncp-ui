@@ -407,20 +407,9 @@ straight to it. Leftover downloads is
 | `components/remote-space/downloads-review.tsx` | The review for downloads, rendered inside `review-pop.tsx` when the pop-up is opened with `{kind: "downloads"}`: each download read again, what is left alone and why, the password, then the same live run view |
 | `hooks/useDownloads.ts` | The list (`["downloads"]`, refetched on the `downloads_changed` socket event), refresh, measure, review and remove, and `["downloads", "details", key]` for the pop-up (asked again every 10 s while a torrent's is open, never in a hidden tab) |
 | `components/remote-space/download-details.tsx` | The details pop-up of one download (2.4.4): right now, uploaded, seeded for, others on it; tracker name, health and who says it is private; the other torrents on the same files with **Tick all N on these files**. Reads only. Also `PrivacyMark`, the private or public mark the rows and reviews share |
-| `components/remote-space/vocab.ts` | Words shared by the tab and its pop-ups: `seedingWords`, `privacyWords`, `trackerLabel`, `torrentFacts` |
-| `lib/units.ts` | `formatSpeed`, `formatDuration`, `formatBytes`: binary units, as the clients count |
+| `lib/units.ts` | `formatSize`, `formatBytes`, `formatSpeed`, `formatDuration`: binary units, as the clients count. `formatDuration` is empty for no time at all. Imports nothing, so Node can test it (`lib/units.test.ts`); `dashboard/disk-utils.ts` re-exports `formatSize` from here |
 | `lib/downloads-types.ts` | The shapes for the list, the review, a holder row and the dashboard's breakdown |
-| `components/integrations/sabnzbd-live-panel.tsx` | SABnzbd's **Now** card on its Downloads tab (2.4.4): speed, what is left, each queue job with a bar, each job being unpacked. Shows only |
-| `components/integrations/sabnzbd-history-panel.tsx` | SABnzbd's History tab: a page of history with search and a Failed filter, **Try again** and **Take off history**, and what each job still holds on the remote server (joined to the `["downloads"]` list by key) |
-| `components/integrations/sabnzbd-problems-panel.tsx` | SABnzbd's Problems tab: orphaned jobs (**Put back in the queue**, **Delete** behind the password) and its warnings with **Clear** |
-| `components/integrations/sabnzbd-bits.tsx`, `sabnzbd-vocab.ts` | The off or not-answering notice, the "still on the remote server" link, SABnzbd's own size words and the toast after a change |
-| `hooks/useSabnzbd.ts`, `lib/sabnzbd-types.ts` | `["sabnzbd", "live"]` (asked every 4 s while something arrives, 15 s idle, never in a hidden tab), `["sabnzbd", "history", query]`, `["sabnzbd", "problems"]`, and the five changes. A change that was only rehearsed refetches nothing |
-| `components/integrations/qbittorrent-torrents-panel.tsx` | qBittorrent's **Torrents** tab (2.4.4): every torrent with private or public, state, category, ratio, tracker and its cross-seed mark; search, status and tracker-type filters, category, sort and paging, all done in the browser on the one list |
-| `components/integrations/qbittorrent-torrent-sheet.tsx` | One torrent's pop-up (from below on a phone): its facts, DHT/PeX/LSD and every tracker by site with what Prowlarr lists it as, the other torrents on the same files, and the row's buttons |
-| `components/integrations/qbittorrent-delete-dialog.tsx` | Delete one public torrent: the password, **Also delete its files** (unticked), and why the files will stay when they will |
-| `components/integrations/qbittorrent-bits.tsx`, `qbittorrent-vocab.ts` | `PrivacyBadge` (amber lock, blue globe, dashed not-known), `StatusChip`, `CrossMark`, `TorrentActions` (Stop/Start, Force start, Reannounce, Delete or the reason it is locked) and their wording |
-| `hooks/useQbittorrent.ts`, `lib/qbittorrent-types.ts` | `["qbittorrent", "torrents"]` (asked every 10 s while anything moves, 30 s when quiet, never in a hidden tab), `["qbittorrent", "torrent", hash]` while a pop-up is open, and the changes. A change that was only rehearsed refetches nothing |
-| `components/remote-space/vocab.ts` | State labels, list order, and `smallPoster`, which swaps Sonarr's and Radarr's full-size poster address for the image host's small one (the row falls back to the full one, then to a plain tile) |
+| `components/remote-space/vocab.ts` | State labels, list order, and `smallPoster`, which swaps Sonarr's and Radarr's full-size poster address for the image host's small one (the row falls back to the full one, then to a plain tile). Also the words the Leftover downloads tab and its pop-ups share: `seedingWords`, `uploadingNow`, `privacyWords`, `trackerLabel`, `torrentFacts` and `torrentRecord` (the facts without what it is doing now). Imports nothing that needs a browser; tested by `vocab.test.ts` |
 | `components/remote-space/remote-space.css` | Scoped to `.rs`, `.rs-pick` and `.rs-pop`, tokens `--rs-*`, same sizes as Media index |
 | `hooks/useRemoteSpace.ts` | The list (`["remote-space"]`), the seeding read, review, rename, delete, and `useSpaceJob`, which follows a run on the `remote_space_job` socket event with a 3-second poll behind it |
 
@@ -790,6 +779,27 @@ in `library-bits.tsx` were removed on 2026-10-12. `PageTabsList` tabs are 44px
 tall below `sm` and never shrink in a flex column (in the dialog, a long
 History list squeezed the tab bar to 8px).
 
+### The download clients' pages
+
+qBittorrent lists the view `qbit_torrents` (**Torrents**); SABnzbd lists
+`downloads` (**Downloads**, with its history on the same tab) and
+`sab_problems` (**Problems**). Behaviour:
+`../features/storage/download-clients.md`.
+
+| File | What it is |
+| --- | --- |
+| `components/integrations/download-client-panel.tsx` | What both clients' pages share: `ClientDiskStrip`, the one-line **Disk** bar read from the `["downloads"]` list (on disk, leftover, in library, private or busy, when it was measured, a link to Leftover downloads), and `ClientHealthWarnings` |
+| `components/integrations/qbittorrent-torrents-panel.tsx` | qBittorrent's **Torrents** tab (2.4.4): four summary cards, the Disk bar, then every torrent with private or public, state, category, ratio, tracker and its cross-seed mark; search, status and tracker-type filters, category, sort and paging, all done in the browser on the one list. The list and the Disk bar load apart, whichever answers first. A category filter whose category has gone resets itself |
+| `components/integrations/qbittorrent-torrent-sheet.tsx` | One torrent's pop-up (centered on a desktop, from below on a phone): its figures, the other torrents on its files, how its trackers answer in words, DHT/PeX/LSD and every tracker by site with what Prowlarr lists it as, where it is, and the row's buttons. What the list row already knows (why it is locked, how many cross-seeds) shows before the details arrive |
+| `components/integrations/qbittorrent-delete-dialog.tsx` | Delete one public torrent: the password, **Also delete its files** (unticked), and why the files will stay when they will. For a torrent tied to others only by hard links the box reads **Also delete this torrent's copies of the files**. Cannot be closed while the delete is on its way |
+| `components/integrations/qbittorrent-bits.tsx`, `qbittorrent-vocab.ts` | `PrivacyBadge` (amber lock, blue globe, dashed not-known), `StatusChip`, the cross-seed badge, `TorrentActions` (Start/Stop and a ⋯ menu in a row, full buttons in the pop-up; the spinner sits on the control that was pressed) and their wording: `LOCK_WORDS`, `FILES_STAY_WORDS`, `crossWords`, `crossHint`, `linkedOnly` |
+| `hooks/useQbittorrent.ts`, `lib/qbittorrent-types.ts` | `["qbittorrent", "torrents"]` (asked every 10 s while anything moves, 30 s when quiet, never in a hidden tab), `["qbittorrent", "torrent", hash]` while a pop-up is open (it stops asking once qBittorrent says the torrent is gone, and a delete drops it before anything is asked again), and the changes. A change that was only rehearsed refetches nothing |
+| `components/integrations/sabnzbd-live-panel.tsx` | SABnzbd's **Downloads** tab (2.4.4): four cards (status, downloaded, free space, warnings), the Disk bar, the active queue while something is arriving or being unpacked, and the history below, which stays mounted whatever the live read does. Shows only |
+| `components/integrations/sabnzbd-history-panel.tsx` | The history on that tab: a page of it with search and a Failed filter, **Try again** and **Take off history**, and what each job still holds on the remote server (joined to the `["downloads"]` list by key). A read that failed shows why with **Retry**; the page steps back when its last row goes |
+| `components/integrations/sabnzbd-problems-panel.tsx` | SABnzbd's Problems tab: orphaned jobs (**Put back in the queue**, **Delete** behind the password) and its warnings with **Clear**. Says so on a test instance. The delete cannot be closed while it runs |
+| `components/integrations/sabnzbd-bits.tsx`, `sabnzbd-vocab.ts` | The off or not-answering notice, the "still on the remote server" link, SABnzbd's own size words and the toast after a change: a warning that names what could not be deleted when only some went |
+| `hooks/useSabnzbd.ts`, `lib/sabnzbd-types.ts` | `["sabnzbd", "live"]` (asked every 4 s while something arrives, 15 s idle, never in a hidden tab), `["sabnzbd", "history", query]`, `["sabnzbd", "problems"]`, and the five changes. **Delete all** goes in calls of fifty with the one password and comes back as one answer. A change that was only rehearsed refetches nothing |
+
 On a query connector's settings tab, `integrations/scanner-status.tsx`
 (`ScannerStatus`) sits under the form. It looks for the scheduler job named
 `<connector>_auto_scanner` in `useSchedulerJobs()` and renders nothing when
@@ -908,7 +918,8 @@ No file but `lib/time.ts` may build a `Date`, call `Date.parse`, or format one;
 `npm run lint` fails on it. The old helpers are gone: `sinceText`, `clockText`,
 `stampText`, `timeAgo`, `parseTimestamp` and `formatWhen`. `npm test` runs
 `lib/time.test.ts` under Node in two non-IST zones, then
-`lib/upload-names.test.ts`.
+`lib/upload-names.test.ts`, `lib/units.test.ts` and
+`components/remote-space/vocab.test.ts`.
 
 `lib/dry-run.ts` and `lib/transfer-progress.ts` each export their own
 `formatBytes` and `formatDuration` with different signatures. Import from the

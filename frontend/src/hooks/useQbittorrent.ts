@@ -44,26 +44,43 @@ export function useQbitRefresh() {
   });
 }
 
+const torrentKey = (hash: string | null) => ["qbittorrent", "torrent", hash];
+
+/** qBittorrent no longer lists the torrent: asking again gets the same answer. */
+function isGone(error: unknown): boolean {
+  return (error as { response?: { status?: number } } | null)?.response?.status === 404;
+}
+
 /** One torrent with its tracker list, while its pop-up is open. */
 export function useQbitTorrent(hash: string | null) {
   return useQuery({
-    queryKey: ["qbittorrent", "torrent", hash],
+    queryKey: torrentKey(hash),
     queryFn: async () => (await api.get<QbitTorrentDetails>(`/qbittorrent/torrents/${hash}`)).data,
     enabled: Boolean(hash),
     staleTime: 4_000,
-    refetchInterval: 10_000,
+    refetchInterval: (query) => (isGone(query.state.error) ? false : 10_000),
     refetchIntervalInBackground: false,
     retry: false,
   });
 }
 
-function useQbitChange<T>(send: (vars: T) => Promise<QbitDone>) {
+function useQbitChange<T>(
+  send: (vars: T) => Promise<QbitDone>,
+  /** The torrent this change removes from qBittorrent, when it removes one. */
+  removes?: (vars: T) => string
+) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: send,
-    onSuccess: (done) => {
+    onSuccess: (done, vars) => {
       // A rehearsal changed nothing, so there is nothing new to read.
       if (done.rehearsal) return;
+      if (removes) {
+        // Its own read goes first: asked again, it would only answer "not found".
+        const queryKey = torrentKey(removes(vars));
+        queryClient.cancelQueries({ queryKey });
+        queryClient.removeQueries({ queryKey });
+      }
       queryClient.invalidateQueries({ queryKey: ["qbittorrent"] });
       queryClient.invalidateQueries({ queryKey: ["downloads"] });
     },
@@ -82,6 +99,7 @@ export function useQbitAct() {
 export function useQbitDelete() {
   return useQbitChange(
     async ({ hash, ...body }: { hash: string; with_files: boolean; password: string }) =>
-      (await api.post<QbitDone>(`/qbittorrent/torrents/${hash}/delete`, body)).data
+      (await api.post<QbitDone>(`/qbittorrent/torrents/${hash}/delete`, body)).data,
+    ({ hash }) => hash
   );
 }

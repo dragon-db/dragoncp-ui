@@ -8,8 +8,20 @@ export function sabSize(text: string | undefined): string {
   return /[KMGTP]$/i.test(value) ? `${value}iB` : value;
 }
 
-/** Say what a change did. On a test instance nothing was sent, and it says so. */
+/**
+ * Say what a change did. On a test instance nothing was sent, and it says so.
+ * When part of it did not happen, it is a warning that names what and why.
+ */
 export function sayDone(done: SabDone) {
-  if (done.rehearsal) toast.info(done.message);
+  const failed = done.failed ?? [];
+  if (failed.length) {
+    const lines = failed.slice(0, 3).map((row) => `${row.name}: ${row.why}`);
+    if (failed.length > lines.length) lines.push(`and ${failed.length - lines.length} more`);
+    toast.warning(done.message, {
+      description: lines.join("\n"),
+      descriptionClassName: "whitespace-pre-line [overflow-wrap:anywhere]",
+      duration: 12_000,
+    });
+  } else if (done.rehearsal) toast.info(done.message);
   else toast.success(done.message);
 }

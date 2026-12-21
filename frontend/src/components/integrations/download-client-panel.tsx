@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { IconAlertTriangle, IconChevronRight, IconDatabase } from "@tabler/icons-react";
-import { formatAgo, formatSize } from "@/components/dashboard/disk-utils";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DownloadItem, DownloadsOverview } from "@/lib/downloads-types";
+import { ago, dateTime } from "@/lib/time";
+import { formatBytes } from "@/lib/units";
 import { cn } from "@/lib/utils";
 
 type ClientId = "qbittorrent" | "sabnzbd";
@@ -96,25 +97,25 @@ export function ClientDiskStrip({
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
           <DiskMetric
             label="On disk"
-            value={formatSize(totalBytes)}
+            value={formatBytes(totalBytes)}
             count={mine.length}
             tone="default"
           />
           <DiskMetric
             label="Leftover"
-            value={formatSize(leftoverBytes)}
+            value={formatBytes(leftoverBytes)}
             count={leftover.length}
             tone={leftover.length > 0 ? "warn" : "muted"}
           />
           <DiskMetric
             label="In library"
-            value={formatSize(libraryBytes)}
+            value={formatBytes(libraryBytes)}
             count={library.length}
             tone="ok"
           />
           <DiskMetric
             label={client === "qbittorrent" ? "Private kept" : "Busy"}
-            value={formatSize(fourthBytes)}
+            value={formatBytes(fourthBytes)}
             count={fourth.length}
             tone="muted"
           />
@@ -127,8 +128,11 @@ export function ClientDiskStrip({
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:ml-auto">
         {data.measured_at && (
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            Measured {formatAgo(data.measure_age_seconds) || "just now"}
+          <span
+            className="font-mono text-[11px] text-muted-foreground tabular-nums"
+            title={dateTime(data.measured_at)}
+          >
+            Measured {ago(data.measured_at) || "just now"}
           </span>
         )}
         <Link

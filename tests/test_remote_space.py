@@ -1050,6 +1050,25 @@ def ready(source='sonarr'):
             'state': 'ready', 'source': source}
 
 
+class HolderResultTests(unittest.TestCase):
+    """What a cleanup writes on a download once it has been removed."""
+
+    def result(self, row, freed):
+        job, item = {'freed_bytes': 0}, {}
+        RemoteSpace._holder_result(job, item, row, {'status': 'removed', 'freed': freed,
+                                                    'words': ''}, counted=True)
+        return row
+
+    def test_a_torrent_says_whether_its_files_went(self):
+        self.assertIs(self.result({'key': 'qbittorrent:aa'}, 500)['files_gone'], True)
+        self.assertIs(self.result({'key': 'qbittorrent:aa'}, 0)['files_gone'], False)
+
+    def test_a_usenet_job_with_only_a_history_line_has_no_files_to_speak_of(self):
+        row = self.result({'key': 'sabnzbd:n1', 'only_history': True}, 0)
+        self.assertNotIn('files_gone', row)
+        self.assertEqual(row['status'], 'removed')
+
+
 class TitleTests(unittest.TestCase):
     setUp = RunTests.setUp
     seen = staticmethod(RunTests.seen)

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { IconAlertTriangle, IconFlask, IconPlus, IconRefresh } from "@tabler/icons-react";
 import { formatSize } from "@/components/dashboard/disk-utils";
-import { useDownloadsRemove, useDownloadsReview } from "@/hooks/useDownloads";
+import { useDownloads, useDownloadsRemove, useDownloadsReview } from "@/hooks/useDownloads";
 import { errorText } from "@/lib/api-error";
 import type { DownloadReviewItem, DownloadsReview as ReviewData } from "@/lib/downloads-types";
 import type { SpaceJob } from "@/lib/remote-space-types";
@@ -18,7 +18,8 @@ import { percentAfter, torrentFacts } from "./vocab";
  *
  * A torrent whose files another torrent also seeds frees nothing by itself.
  * The review names those other torrents (2.4.4), says which are kept, and
- * offers to add the ones that can go, so the whole group is decided at once.
+ * offers to add the ones that can go, all at once or one by one, so the whole
+ * group is decided together. It never adds more than one run takes.
  */
 
 function line(item: DownloadReviewItem): { text: string; stopped: boolean } {
@@ -43,6 +44,8 @@ export function DownloadsReview({
 }) {
   const review = useDownloadsReview();
   const start = useDownloadsRemove();
+  // The list this was opened from knows the most one run takes. It is not asked again.
+  const max = useDownloads(false).data?.max_items ?? 100;
   const [password, setPassword] = useState("");
   const [refused, setRefused] = useState<{ text: string; password: boolean } | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -104,7 +107,6 @@ export function DownloadsReview({
   const can = data.items.filter((item) => !item.stop && !item.gone);
   const left = data.items.length - can.length;
   const after = percentAfter(disk, data.totals.frees_bytes);
-  const shared = data.totals.bytes - data.totals.frees_bytes;
   const ready = can.length > 0 && password.length > 0 && !start.isPending && !review.isPending;
   // Torrents on the same files as one being removed, that could go and are not here.
   const addable = [
@@ -116,6 +118,10 @@ export function DownloadsReview({
       )
     ),
   ];
+  // The server refuses a review over its limit, so only as many as still fit are added.
+  const room = Math.max(0, max - keys.length);
+  const fits = addable.slice(0, room);
+  const leftOut = addable.length - fits.length;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -177,7 +183,7 @@ export function DownloadsReview({
           </div>
           <div className="fig">
             <span>Shared, stays</span>
-            <b>{formatSize(Math.max(0, shared))}</b>
+            <b>{formatSize(data.totals.stays_bytes)}</b>
             <small>files something else also has a name for</small>
           </div>
           <div className="fig">
@@ -188,6 +194,41 @@ export function DownloadsReview({
             </small>
           </div>
         </div>
+
+        {addable.length > 0 && (
+          <div className="addmore">
+            <IconAlertTriangle className="ico" aria-hidden />
+            <span>
+              <b>
+                {addable.length === 1
+                  ? "One other torrent seeds the same files"
+                  : `${addable.length} other torrents seed the same files`}
+              </b>
+              <span>
+                The files only leave the remote server when every torrent on them is removed.
+                {leftOut === 0
+                  ? addable.length > 1
+                    ? " Add them all here, or one by one below."
+                    : ""
+                  : fits.length > 0
+                    ? ` A run takes at most ${max} at a time, so only ${fits.length} of them ${
+                        fits.length === 1 ? "fits" : "fit"
+                      } in this one. The rest can go in the next run.`
+                    : ` A run takes at most ${max} at a time and this one is full. Remove these first, then review the others.`}
+              </span>
+            </span>
+            {fits.length > 0 && (
+              <button type="button" className="btn" onClick={() => onAdd(fits)}>
+                <IconPlus className="ico" aria-hidden />
+                {leftOut > 0
+                  ? `Review ${fits.length} more too`
+                  : fits.length === 1
+                    ? "Review it too"
+                    : `Review all ${fits.length} too`}
+              </button>
+            )}
+          </div>
+        )}
 
         <div>
           <h3>What happens to each</h3>
@@ -230,6 +271,16 @@ export function DownloadsReview({
                                     ? "Same files. Not picked, so the files stay for it."
                                     : `Same files. Kept, so the files stay: ${row.why}`}
                               </span>
+                              {room > 0 && addable.length > 1 && addable.includes(row.key) && (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => onAdd([row.key])}
+                                >
+                                  <IconPlus className="ico" aria-hidden />
+                                  Review it too<span className="sr">: {row.name}</span>
+                                </button>
+                              )}
                             </span>
                             <PrivacyMark item={row} />
                           </span>
@@ -242,25 +293,6 @@ export function DownloadsReview({
             })}
           </ul>
         </div>
-
-        {addable.length > 0 && (
-          <div className="addmore">
-            <span>
-              <b>
-                {addable.length === 1
-                  ? "One other torrent seeds the same files"
-                  : `${addable.length} other torrents seed the same files`}
-              </b>
-              <span>
-                The files only leave the remote server when every torrent on them is removed.
-              </span>
-            </span>
-            <button type="button" className="btn" onClick={() => onAdd(addable)}>
-              <IconPlus className="ico" aria-hidden />
-              {addable.length === 1 ? "Review it too" : `Review all ${addable.length} too`}
-            </button>
-          </div>
-        )}
 
         <p className="fine">
           Right before each one is removed, DragonCP asks its download client and reads the remote

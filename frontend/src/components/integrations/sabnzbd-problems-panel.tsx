@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
-import { ToneChip } from "@/components/integrations/library-bits";
+import { Notice, ToneChip } from "@/components/integrations/library-bits";
 import { HeldOnRemote, SabUnavailable } from "@/components/integrations/sabnzbd-bits";
 import { sayDone } from "@/components/integrations/sabnzbd-vocab";
 import { useDownloads } from "@/hooks/useDownloads";
@@ -32,6 +32,7 @@ import {
   useSabClearWarnings,
   useSabOrphanDelete,
   useSabOrphanRetry,
+  useSabOrphanRetrying,
   useSabProblems,
   useSabProblemsRefresh,
 } from "@/hooks/useSabnzbd";
@@ -57,6 +58,7 @@ export function SabnzbdProblemsPanel({ onOpenSettings }: { onOpenSettings: () =>
   const refresh = useSabProblemsRefresh();
   const downloads = useDownloads();
   const clear = useSabClearWarnings();
+  const retrying = useSabOrphanRetrying() > 0;
   const [deleting, setDeleting] = useState<string[] | null>(null);
   const data = problems.data;
 
@@ -93,8 +95,19 @@ export function SabnzbdProblemsPanel({ onOpenSettings }: { onOpenSettings: () =>
     }
   };
 
+  const runRefresh = () =>
+    refresh.mutate(undefined, {
+      onError: (failure) => toast.error(errorText(failure, "SABnzbd did not answer.")),
+    });
+
   return (
     <div className="space-y-4">
+      {data.rehearsal && (
+        <Notice tone="muted" icon={IconInfoCircle}>
+          Test mode is active — actions run every safety check without changing SABnzbd.
+        </Notice>
+      )}
+
       <SectionCard
         label={orphans.length > 0 ? `Orphaned jobs · ${orphans.length}` : "Orphaned jobs"}
         description="Folders left in SABnzbd's unfinished folder that are no longer in its queue."
@@ -106,6 +119,7 @@ export function SabnzbdProblemsPanel({ onOpenSettings }: { onOpenSettings: () =>
                 variant="outline"
                 className="h-8 border-border/70 bg-well/70 hover:bg-elevated dark:bg-well/70"
                 onClick={() => setDeleting(orphans.map((orphan) => orphan.name))}
+                disabled={retrying}
               >
                 <IconTrash className="size-3.5" />
                 Delete all
@@ -115,7 +129,7 @@ export function SabnzbdProblemsPanel({ onOpenSettings }: { onOpenSettings: () =>
               size="sm"
               variant="outline"
               className="h-8 border-border/70 bg-well/70 hover:bg-elevated dark:bg-well/70"
-              onClick={() => refresh.mutate()}
+              onClick={runRefresh}
               disabled={refresh.isPending}
             >
               <IconRefresh className={cn("size-3.5", refresh.isPending && "animate-spin")} />
@@ -236,6 +250,7 @@ function OrphanRow({
           variant="ghost"
           className="text-rose-300 hover:bg-rose-500/10 hover:text-rose-200"
           onClick={onDelete}
+          disabled={retry.isPending}
         >
           <IconTrash className="size-3.5" />
           Delete
@@ -314,7 +329,11 @@ function DeleteOrphans({
   };
 
   return (
-    <AlertDialog open={names !== null} onOpenChange={(open) => !open && close()}>
+    <AlertDialog
+      open={names !== null}
+      // Escape does not close it while SABnzbd is still deleting.
+      onOpenChange={(open) => !open && !remove.isPending && close()}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>

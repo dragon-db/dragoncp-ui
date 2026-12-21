@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   IconAlertTriangle,
@@ -19,7 +19,7 @@ import type {
   PrivacyBy,
   TrackerHealth,
 } from "@/lib/downloads-types";
-import { ago } from "@/lib/time";
+import { ago, dateTime } from "@/lib/time";
 import { formatBytes, formatDuration } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import { privacyLabel, privacyWords, seedingWords, torrentFacts, trackerLabel } from "./vocab";
@@ -97,6 +97,15 @@ function Body({ data, stale }: { data: Details; stale: boolean }) {
   };
   const health = data.trackers;
   const locked = data.shared.filter((row) => row.private !== false).length;
+  const where: ReactNode[] = [
+    data.added_at && <span title={dateTime(data.added_at)}>Added {ago(data.added_at)}</span>,
+    data.completed_at && (
+      <span title={dateTime(data.completed_at)}>finished {ago(data.completed_at)}</span>
+    ),
+    data.linked_bytes ? `${formatSize(data.linked_bytes)} shared with the library` : "",
+    data.can_pick ? `removing it frees ${formatSize(data.frees_bytes)}` : "",
+    stale ? "reading again…" : "",
+  ].filter(Boolean);
   return (
     <>
       <div>
@@ -151,7 +160,7 @@ function Body({ data, stale }: { data: Details; stale: boolean }) {
             <div className="fig">
               <span>Seeded for</span>
               <b>{formatDuration(now.seeding_seconds) || "—"}</b>
-              <small>
+              <small title={now.active_at ? dateTime(now.active_at) : undefined}>
                 {now.active_at ? `last active ${ago(now.active_at)}` : "since it finished"}
               </small>
             </div>
@@ -275,15 +284,12 @@ function Body({ data, stale }: { data: Details; stale: boolean }) {
         <h3>Where it is</h3>
         <p className="path">{data.path || "Not known"}</p>
         <p className="fine">
-          {[
-            data.added_at ? `Added ${ago(data.added_at)}` : "",
-            data.completed_at ? `finished ${ago(data.completed_at)}` : "",
-            data.linked_bytes ? `${formatSize(data.linked_bytes)} shared with the library` : "",
-            data.can_pick ? `removing it frees ${formatSize(data.frees_bytes)}` : "",
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-          {stale ? " · reading again…" : ""}
+          {where.map((part, index) => (
+            <Fragment key={index}>
+              {index > 0 && " · "}
+              {part}
+            </Fragment>
+          ))}
         </p>
       </div>
     </>
@@ -293,8 +299,8 @@ function Body({ data, stale }: { data: Details; stale: boolean }) {
 interface Props {
   /** The download to show, or null when closed. */
   openKey: string | null;
-  /** Ticked for the next review. */
-  picked: boolean;
+  /** Every download ticked for the next review. */
+  picked: ReadonlySet<string>;
   /** Tick or untick these. More than one when the whole group is taken. */
   onPick: (keys: string[], on: boolean) => void;
   onClose: () => void;
@@ -305,10 +311,13 @@ export function DownloadDetails({ openKey, picked, onPick, onClose }: Props) {
   const [shown, setShown] = useState(openKey);
   if (openKey && openKey !== shown) setShown(openKey);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const details = useDownloadDetails(openKey ? shown : null);
+  const details = useDownloadDetails(shown, openKey !== null);
   const data = details.data;
+  const on = data ? picked.has(data.key) : false;
   // The other torrents on its files that can go too: together they free the space.
-  const group = (data?.shared ?? []).filter((row) => row.can_pick).map((row) => row.key);
+  const others = data?.shared ?? [];
+  const group = others.filter((row) => row.can_pick).map((row) => row.key);
+  const groupOpen = group.some((key) => !picked.has(key));
 
   return (
     <Dialog.Root
@@ -350,7 +359,7 @@ export function DownloadDetails({ openKey, picked, onPick, onClose }: Props) {
                   ? "Ticking it adds it to the review. Nothing is removed from here."
                   : "Nothing is removed from here."}
               </p>
-              {data?.can_pick && group.length > 0 && !picked && (
+              {data?.can_pick && groupOpen && (
                 <button
                   type="button"
                   className="btn"
@@ -359,7 +368,9 @@ export function DownloadDetails({ openKey, picked, onPick, onClose }: Props) {
                     onClose();
                   }}
                 >
-                  Tick all {group.length + 1} on these files
+                  {group.length === others.length
+                    ? `Tick all ${group.length + 1} on these files`
+                    : `Tick the ${group.length + 1} that can be removed`}
                 </button>
               )}
               {data?.can_pick && (
@@ -367,11 +378,11 @@ export function DownloadDetails({ openKey, picked, onPick, onClose }: Props) {
                   type="button"
                   className="btn"
                   onClick={() => {
-                    onPick([data.key], !picked);
+                    onPick([data.key], !on);
                     onClose();
                   }}
                 >
-                  {picked ? "Untick it" : "Tick it for review"}
+                  {on ? "Untick it" : "Tick it for review"}
                 </button>
               )}
               <button type="button" className="btn primary" onClick={onClose}>

@@ -55,6 +55,15 @@ def _number(value: Any) -> float:
         return 0.0
 
 
+def _free_bytes(value: Any) -> Optional[int]:
+    """SABnzbd's free space, said in GiB. A full disk is 0; None is "not said"."""
+    try:
+        free = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(free * 1024 ** 3) if free >= 0 else None
+
+
 def _seconds(value: Any) -> Optional[int]:
     """SABnzbd's time left, `H:MM:SS` or `D:HH:MM:SS`, as seconds."""
     parts = str(value or '').strip().split(':')
@@ -237,7 +246,7 @@ class SabnzbdPage:
             'left_bytes': int(_number(data.get('mbleft')) * MB),
             'time_left_seconds': _seconds(data.get('timeleft')),
             'speed_limit_bytes': int(_number(data.get('speedlimit_abs'))) or None,
-            'free_bytes': int(_number(data.get('diskspace1')) * 1024 ** 3) or None,
+            'free_bytes': _free_bytes(data.get('diskspace1')),
             'waiting': int(_number(data.get('noofslots_total'))),
             'warnings': int(_number(data.get('have_warnings'))),
             'jobs': jobs,

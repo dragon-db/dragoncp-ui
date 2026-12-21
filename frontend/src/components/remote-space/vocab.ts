@@ -1,7 +1,8 @@
 import type { DownloadItem } from "@/lib/downloads-types";
 import type { ReviewState, SpaceLibrary, SpaceState } from "@/lib/remote-space-types";
 import type { StorageDisk } from "@/lib/storage-types";
-import { formatBytes, formatSpeed } from "@/lib/units";
+// A relative path with its ending, so `npm test` can load this file under Node.
+import { formatBytes, formatDuration, formatSpeed } from "../../lib/units.ts";
 
 export const STATE_LABEL: Record<ReviewState, string> = {
   clear: "Clear to delete",
@@ -54,7 +55,14 @@ export function seedingWords(item: SeedingFacts): string {
   if (item.seeding === "active") return `Seeding now · ${formatSpeed(item.up_speed)}`;
   if (item.seeding === "idle") return "Seeding, nobody downloading";
   if (item.seeding === "stopped") return "Stopped, not seeding";
+  // Not finished yet, and already handing on what it has.
+  if (item.up_speed > 0) return `Uploading now · ${formatSpeed(item.up_speed)}`;
   return "";
+}
+
+/** Uploading to someone this moment: what a row marks in green. */
+export function uploadingNow(item: Partial<SeedingFacts>): boolean {
+  return item.seeding === "active" || (item.up_speed ?? 0) > 0;
 }
 
 /** One word for the row. */
@@ -84,20 +92,34 @@ export function privacyWords(item: PrivacyFacts): string {
   return "Not known yet, so it is treated as private.";
 }
 
-/** "Alpha Tracker · ratio 1.25 · uploaded 37 GiB · Stopped, not seeding". */
-export function torrentFacts(row: {
+interface TorrentRow {
   tracker?: string;
   tracker_name?: string;
   ratio?: number | null;
   uploaded_bytes?: number | null;
+  seeding_seconds?: number | null;
   seeding?: DownloadItem["seeding"];
   up_speed?: number;
-}): string {
+}
+
+/** What a torrent has done so far: "Alpha Tracker · ratio 1.25 · uploaded 37 GiB · seeded 12 d 4 h". */
+export function torrentRecord(row: TorrentRow): string {
+  const seeded = formatDuration(row.seeding_seconds);
   return [
     trackerLabel(row),
     // qBittorrent answers -1 when nothing was downloaded through it.
     row.ratio != null && row.ratio >= 0 ? `ratio ${row.ratio.toFixed(2)}` : "",
     row.uploaded_bytes != null ? `uploaded ${formatBytes(row.uploaded_bytes)}` : "",
+    seeded ? `seeded ${seeded}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The same, ending in what it is doing now: "… · Stopped, not seeding". */
+export function torrentFacts(row: TorrentRow): string {
+  return [
+    torrentRecord(row),
     seedingWords({ seeding: row.seeding ?? null, up_speed: row.up_speed ?? 0 }),
   ]
     .filter(Boolean)

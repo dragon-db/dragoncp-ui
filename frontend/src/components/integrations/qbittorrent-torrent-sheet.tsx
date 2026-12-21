@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
+  IconAlertTriangle,
   IconArrowDown,
   IconArrowUp,
   IconCheck,
@@ -40,7 +41,10 @@ import {
   TorrentActions,
 } from "@/components/integrations/qbittorrent-bits";
 import {
+  FILES_STAY_WORDS,
+  LOCK_WORDS,
   VERDICT_META,
+  crossCount,
   privacySummary,
   statusLabel,
 } from "@/components/integrations/qbittorrent-vocab";
@@ -239,6 +243,12 @@ function TorrentBody({
   const goodRatio = hasRatio && (torrent.ratio ?? 0) >= 1;
   const moving = torrent.up_speed > 0 || torrent.down_speed > 0;
   const verdictMeta = full?.verdict ? VERDICT_META[full.verdict] : undefined;
+  // Until the details answer, the list row already says how many there are
+  // and why it cannot be deleted, in fewer words.
+  const crossed = full ? full.siblings.length : crossCount(torrent);
+  const refused = full?.delete_refused || (torrent.lock ? LOCK_WORDS[torrent.lock] : "");
+  const filesStay =
+    full?.files_stay_why || (torrent.files_stay ? FILES_STAY_WORDS[torrent.files_stay] : "");
 
   return (
     <>
@@ -274,9 +284,11 @@ function TorrentBody({
               <span>
                 {percent}% · {formatBytes(torrent.left_bytes)} left
               </span>
-              {torrent.eta_seconds != null && torrent.status === "downloading" && (
-                <span>ETA {formatDuration(torrent.eta_seconds)}</span>
-              )}
+              {torrent.eta_seconds != null &&
+                torrent.eta_seconds > 0 &&
+                torrent.status === "downloading" && (
+                  <span>ETA {formatDuration(torrent.eta_seconds)}</span>
+                )}
             </div>
           </div>
         )}
@@ -447,17 +459,27 @@ function TorrentBody({
 
           {/* Right column: Cross-seeds + Trackers */}
           <div className="space-y-5 lg:col-span-7">
-            {full && full.siblings.length > 0 && (
-              <Block title="Cross-seeds" aside={String(full.siblings.length)}>
-                <ul className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-well/35">
-                  {full.siblings.map((sibling) => (
-                    <Sibling key={sibling.hash} sibling={sibling} onOpen={onOpen} />
-                  ))}
-                </ul>
-                <p className="pt-2 text-[11.5px] text-muted-foreground">
-                  Deleting one cross-seed keeps the files on disk while another torrent still seeds
-                  them.
-                </p>
+            {crossed > 0 && (
+              <Block title="Cross-seeds" aside={String(crossed)}>
+                {full ? (
+                  <>
+                    <ul className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-well/35">
+                      {full.siblings.map((sibling) => (
+                        <Sibling key={sibling.hash} sibling={sibling} onOpen={onOpen} />
+                      ))}
+                    </ul>
+                    <p className="pt-2 text-[11.5px] text-muted-foreground">
+                      Deleting one cross-seed keeps the files on disk while another torrent still
+                      seeds them.
+                    </p>
+                  </>
+                ) : details.isError ? (
+                  <p className="text-[12.5px] text-muted-foreground">
+                    The other torrents on these files could not be loaded.
+                  </p>
+                ) : (
+                  <Skeleton className="h-20 w-full rounded-xl" />
+                )}
               </Block>
             )}
 
@@ -499,15 +521,15 @@ function TorrentBody({
       <div className="shrink-0 border-t border-border/70 bg-well/70 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 space-y-1">
-            {full?.delete_refused ? (
+            {refused ? (
               <p className="flex items-start gap-1.5 text-[12px] text-amber-300/90">
                 <IconLock className="mt-0.5 size-3.5 shrink-0" />
-                <span>{full.delete_refused}</span>
+                <span>{refused}</span>
               </p>
-            ) : full?.files_stay_why ? (
+            ) : filesStay ? (
               <p className="flex items-start gap-1.5 text-[12px] text-muted-foreground">
                 <IconInfoCircle className="mt-0.5 size-3.5 shrink-0" />
-                <span>{full.files_stay_why}</span>
+                <span>{filesStay}</span>
               </p>
             ) : null}
             {full?.rehearsal && (
@@ -613,9 +635,22 @@ function Trackers({ health }: { health: TrackerHealth }) {
   const allOff = special.length > 0 && special.every((row) => row.state === "off");
   const saysPrivate = allOff && special.some((row) => /private/i.test(row.message));
   const hidden = health.count - health.trackers.length;
+  const bad = health.state === "unregistered" || health.state === "down";
 
   return (
     <div className="space-y-3">
+      {health.words && (
+        <p
+          className={cn(
+            "flex items-start gap-1.5 text-[12.5px] leading-relaxed [overflow-wrap:anywhere]",
+            bad ? "text-rose-300" : "text-muted-foreground"
+          )}
+        >
+          {bad && <IconAlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
+          <span>{health.words}</span>
+        </p>
+      )}
+
       {special.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-border/70 bg-well/45 px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">

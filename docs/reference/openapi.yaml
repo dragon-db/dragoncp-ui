@@ -4175,9 +4175,13 @@ paths:
       responses:
         '200':
           description: >-
-            The item as on `GET /downloads`, plus `shared[]`, `live` and
-            `trackers` (both null for a usenet job, a folder, or when
-            qBittorrent did not answer)
+            The item as on `GET /downloads`, plus `shared[]` (the other
+            torrents on the same files), `linked[]` (downloads with hard
+            links to its files, in folders of their own; each row says `how`:
+            `same` or `links`), and `live` and `trackers` (both null for a
+            usenet job, a folder, or when qBittorrent did not answer)
+        '400':
+          description: No `key` was given
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -4358,7 +4362,11 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '409':
-          description: Not failed, not retryable, or no longer listed
+          description: >-
+            Not failed, not retryable, no longer listed, or SABnzbd is not
+            connected
+        '502':
+          description: SABnzbd did not answer, or did not try it again
 
   /sabnzbd/history/{job_id}/forget:
     post:
@@ -4379,7 +4387,9 @@ paths:
         '409':
           description: >-
             SABnzbd is still working on it, Sonarr or Radarr still holds it,
-            or one of them did not answer
+            one of them did not answer, or SABnzbd is not connected
+        '502':
+          description: SABnzbd did not answer, or did not take it off
 
   /sabnzbd/orphans/retry:
     post:
@@ -4400,8 +4410,13 @@ paths:
           description: '`message`, and `rehearsal` in test mode'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '400':
+          description: No orphaned job was named
         '409':
-          description: SABnzbd does not list it as orphaned now
+          description: >-
+            SABnzbd does not list it as orphaned now, or is not connected
+        '502':
+          description: SABnzbd did not answer, or did not put it back
 
   /sabnzbd/orphans/delete:
     post:
@@ -4430,13 +4445,20 @@ paths:
         '200':
           description: '`message`, `deleted[]` and `failed[]`'
         '400':
-          description: Not what the page sends, or no password
+          description: >-
+            Not what the page sends, more than 50 names, or no password
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           description: Wrong password
         '409':
-          description: None of them is listed as orphaned now
+          description: >-
+            None of them is listed as orphaned now, or SABnzbd is not
+            connected
+        '429':
+          description: Too many wrong passwords
+        '502':
+          description: SABnzbd did not answer, or deleted none of them
 
   /sabnzbd/warnings/clear:
     post:
@@ -4447,6 +4469,10 @@ paths:
           description: '`message`, and `rehearsal` in test mode'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: SABnzbd is not connected
+        '502':
+          description: SABnzbd did not clear them
 
   /qbittorrent/torrents:
     get:
@@ -4485,7 +4511,8 @@ paths:
         '200':
           description: >-
             The torrent's row, plus `trackers` (hosts only, with DHT, PeX
-            and LSD in `special[]`), `siblings[]` and `save_path`
+            and LSD in `special[]`), `siblings[]`, `save_path` and
+            `rehearsal`
         '400':
           description: Not a torrent hash
         '401':
@@ -4494,6 +4521,8 @@ paths:
           description: qBittorrent no longer lists it
         '409':
           description: qBittorrent is not connected
+        '502':
+          description: qBittorrent did not answer
 
   /qbittorrent/torrents/{hash}/{action}:
     post:
@@ -4502,9 +4531,11 @@ paths:
       description: >-
         `stop`, `start`, `force-start` and `reannounce` touch no file and
         take no body. `delete` needs the signed-in admin's password again and
-        is refused for a private torrent, one of unknown type, one Prowlarr
-        lists as private, and one Sonarr or Radarr is still on; files another
-        torrent seeds are kept. Nothing is sent in test mode.
+        is refused for a private torrent, one of unknown type, one with any
+        tracker Prowlarr lists as private, and one Sonarr or Radarr is still
+        on or could not be asked about. Files another torrent seeds are
+        kept, and so are files DragonCP cannot tell to be the torrent's own.
+        Nothing is sent in test mode.
       parameters:
         - name: hash
           in: path
@@ -4543,7 +4574,9 @@ paths:
         '404':
           description: Unknown action, or qBittorrent no longer lists it
         '409':
-          description: It may not be removed, or a remote cleanup is running
+          description: >-
+            It may not be removed, a remote cleanup is running, or
+            qBittorrent is not connected
         '429':
           description: Too many wrong passwords
         '502':

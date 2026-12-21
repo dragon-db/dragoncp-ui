@@ -102,6 +102,9 @@ def _new_entry(key: str, kind: str, client: str, name: str, path: str) -> Dict[s
         # own: what the cross-seed tools make. Each has its own names for the
         # bytes, so removing one never breaks another. Shown, never judged by.
         '_linked': set(), 'linked_with': 0,
+        # Why Sonarr, Radarr or a client still has a hand on it, whatever its
+        # verdict: an unread torrent can be mid-import too.
+        '_held': '',
     }
 
 
@@ -298,8 +301,10 @@ def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
                                     if other != key and other not in entry['_sharers'])
     for entry in entries.values():
         entry['linked_with'] = len(entry['_linked'])
+        # With nothing measured for it yet, where its client says it is.
         if any(inside(path, guarded) or inside(guarded, path)
-               for path in entry['_paths'] for guarded in protected):
+               for path in (entry['_paths'] or [entry['path']]) if path
+               for guarded in protected):
             entry['_protected'] = True
         _settle(entry, library)
     for entry in entries.values():
@@ -390,6 +395,18 @@ def _judge(entry: Dict[str, Any], tracked: Dict[str, Dict[str, Any]],
                              f"seed{'s' if others == 1 else ''} the same files: the space "
                              f"is freed when the last of them goes.")
 
+    # Worked out before any verdict, so a delete from qBittorrent's own page
+    # can ask it of a torrent that ends up unread.
+    track = tracked.get(str(entry['_id']).lower()) if kind != FOLDER else None
+    if track and track.get('holds'):
+        entry['_held'] = (f"{track.get('service') or 'Sonarr or Radarr'} is still "
+                          f"downloading or importing it.")
+    elif kind != FOLDER and tracked_unread:
+        entry['_held'] = (f"{' and '.join(tracked_unread)} did not answer, so DragonCP "
+                          f"cannot tell whether this is still being imported.")
+    elif entry['_protected']:
+        entry['_held'] = f"{client or 'A download client'} is still working on it."
+
     if kind == TORRENT and entry['_prowlarr_lock']:
         said = ('calls it public' if entry['_client_private'] is False
                 else 'has not said whether it is private')
@@ -434,15 +451,8 @@ def _judge(entry: Dict[str, Any], tracked: Dict[str, Dict[str, Any]],
         return say(UNCHECKED, 'Not yet known whether its tracker is private, so it is '
                               'treated as private.')
 
-    track = tracked.get(str(entry['_id']).lower()) if kind != FOLDER else None
-    if track and track.get('holds'):
-        return say(BUSY, f"{track.get('service') or 'Sonarr or Radarr'} is still downloading "
-                         f"or importing it.")
-    if kind != FOLDER and tracked_unread:
-        return say(BUSY, f"{' and '.join(tracked_unread)} did not answer, so DragonCP cannot "
-                         f"tell whether this is still being imported.")
-    if entry['_protected']:
-        return say(BUSY, f"{client or 'A download client'} is still working on it.")
+    if entry['_held']:
+        return say(BUSY, entry['_held'])
 
     if phase == c.WORKING:
         return say(BUSY, 'SABnzbd is still working on it.')

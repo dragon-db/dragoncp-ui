@@ -22,7 +22,9 @@ What a delete will never do, whatever was pressed:
     torrent again at the last moment;
   * delete files another torrent still seeds. The torrent goes, the files
     stay for the other one;
-  * remove a torrent Sonarr or Radarr is still downloading or importing.
+  * delete files when nothing says which files are the torrent's own;
+  * remove a torrent Sonarr or Radarr is still downloading or importing, or
+    one they could not be asked about.
 
 Each is a person pressing a button. In test mode every check is made and
 nothing is sent.
@@ -182,6 +184,13 @@ class QbittorrentPage:
             self._live = (self._monotonic(), rows)
         return rows
 
+    def _names(self) -> Dict[str, Dict[str, str]]:
+        """Prowlarr's list of trackers, read from the database after a restart."""
+        try:
+            return self.downloads.tracker_names() or {}
+        except Exception:  # noqa: BLE001 - the last list still locks
+            return self.downloads._tracker_map or {}
+
     def _judged(self, refresh: bool = False) -> Dict[str, Any]:
         """DragonCP's own list, for what it adds to each torrent. Never fatal."""
         try:
@@ -227,6 +236,9 @@ class QbittorrentPage:
             return 'unjudged', 'DragonCP has not looked at it yet. Refresh in a minute.'
         if entry['state'] == e.BUSY:
             return 'busy', entry['why']
+        if entry.get('_held'):
+            # Unread, and Sonarr or Radarr still has a hand on it (or is silent).
+            return 'busy', entry['_held']
         return '', ''
 
     def _in_library(self, paths: List[str]) -> bool:
@@ -342,7 +354,7 @@ class QbittorrentPage:
             return {'state': 'down',
                     'message': getattr(refused, 'message', '') or 'qBittorrent did not answer'}
         built = self._judged()
-        names = self.downloads._tracker_map or {}
+        names = self._names()
         same_path = self._same_path(rows)
         listed = [self._row(self._shape(
             row, built['by_key'].get(f"{c.QBITTORRENT}:{str(row.get('hash')).lower()}"),
@@ -385,7 +397,7 @@ class QbittorrentPage:
             raise self._refuse('qBittorrent no longer lists it.', 404)
         built = self._judged()
         entry = built['by_key'].get(f"{c.QBITTORRENT}:{wanted}")
-        names = self.downloads._tracker_map or {}
+        names = self._names()
         out = self._shape(row, entry, names, self._same_path(rows))
         out.update(same_count=len(out['same_files']), links_count=len(out['hard_links']))
         by_hash = {str(r.get('hash')).lower(): r for r in rows}
@@ -423,8 +435,12 @@ class QbittorrentPage:
         method, kind, did, rehearsed, said = _ACTIONS[action]
         adapter = self._need()
         wanted = self._hash(torrent_hash)
-        row = next((r for r in self._rows(adapter, fresh=True)
-                    if str(r.get('hash')).lower() == wanted), None)
+        # Only this one is asked for: its name, and that it is still there.
+        answer = adapter.torrents([wanted])
+        if not answer.ok:
+            raise self._refuse(answer.error or 'qBittorrent did not answer', 502)
+        row = next((r for r in answer.data if isinstance(r, dict)
+                    and str(r.get('hash')).lower() == wanted), None)
         if row is None:
             raise self._refuse('qBittorrent no longer lists it.', 404)
         name = str(row.get('name') or wanted)
@@ -473,7 +489,8 @@ class QbittorrentPage:
             return self._rehearsed(
                 f"Rehearsed removing {name} from qBittorrent",
                 'This torrent would have been removed'
-                + (', with its files unless another torrent still cross-seeds them.'
+                + (', with its files unless another torrent still cross-seeds them or '
+                   'DragonCP cannot tell which files are its own.'
                    if with_files else ', and its files left on disk.'),
                 wanted, name)
         # Asks qBittorrent once more whether it is private, looks at
@@ -499,6 +516,9 @@ class QbittorrentPage:
         if files_gone:
             self._measure_later()
             message = 'Removed from qBittorrent, with its files.'
+        elif with_files and entry.get('_kept_why') == 'unknown':
+            message = ('Removed from qBittorrent. Files kept on disk: DragonCP could not '
+                       'tell which files are its own.')
         elif with_files:
             message = ('Removed from qBittorrent. Files kept on disk: another torrent still '
                        'cross-seeds them.')

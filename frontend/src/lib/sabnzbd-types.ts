@@ -99,4 +99,7 @@ export interface SabProblems {
 export interface SabDone {
   message: string;
   rehearsal?: boolean;
+  /** Deleting orphaned jobs only: the folders that went, and those that would not. */
+  deleted?: string[];
+  failed?: { name: string; why: string }[];
 }

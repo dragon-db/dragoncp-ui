@@ -16,12 +16,13 @@ Newest first.
 The download clients, round two: more to see before deciding what goes.
 Nothing new is removed on its own.
 
-- **SABnzbd's page shows what it is doing.** A Now card with the speed, what
-  is left and each job's progress, including the ones being unpacked. It
-  updates by itself while something is arriving.
-- **SABnzbd's history is in DragonCP.** Search it, show only failed jobs, try
-  a failed one again, or take a job off the list. A job that still holds
-  space on the remote server says how much and links to Leftover downloads.
+- **SABnzbd's page shows what it is doing.** Its Downloads tab has the
+  status, speed and free space at the top, then each job's progress while
+  something is arriving or being unpacked. It updates by itself.
+- **SABnzbd's history is in DragonCP**, on the same tab. Search it, show only
+  failed jobs, try a failed one again, or take a job off the list. A job
+  that still holds space on the remote server says how much and links to
+  Leftover downloads.
 - **A Problems tab for SABnzbd.** Its orphaned jobs, which can be put back in
   the queue or deleted after your password, and its own warnings.
 - **qBittorrent has a Torrents tab.** Every torrent with Private or Public
@@ -31,7 +32,12 @@ Nothing new is removed on its own.
   box.
 - **Cross-seeds are marked.** A torrent on the same files as another says so
   on its row, there is a Cross-seeds filter, and deleting one never deletes
-  files another torrent still seeds.
+  files another torrent still seeds. That holds for a torrent DragonCP has
+  not measured yet, and when it cannot tell which files are a torrent's own
+  the files stay.
+- **Cross-seeds on hard links are understood.** Torrents in folders of their
+  own that hold the same data know each other, a season's review counts
+  their space once, and both can now be removed with the season.
 - **Open a torrent to check its trackers yourself.** The full tracker list
   by site, whether each answers, what Prowlarr lists it as, and whether DHT,
   PeX and LSD are off, which is how a private torrent looks.

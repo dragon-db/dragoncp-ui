@@ -12,6 +12,8 @@ What these hold down:
      the files stay.
   4. Deleting needs the admin's password again.
   5. No tracker address, with its passkey, reaches the browser.
+  6. A torrent DragonCP has not measured is held to the same rules: its
+     cross-seeds, Sonarr and Radarr, and Prowlarr's list are all still asked.
 
 Every name is made up.
 """
@@ -95,6 +97,20 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(call.call_count, 1)
 
 
+class FakeArr:
+    """Sonarr or Radarr: a queue that holds a download, or does not answer."""
+
+    def __init__(self, download_ids=(), answers=True):
+        self.rows = [{'downloadId': one} for one in download_ids]
+        self.answers = answers
+
+    def queue_all(self):
+        return self.answers, list(self.rows)
+
+    def classify_row(self, row):
+        return {'holds': True, 'why': ''}
+
+
 class FakeTimer:
     started = []
 
@@ -152,6 +168,12 @@ class PageTests(base.ServiceTests):
         if names is not None:
             service._tracker_map = names
             service.tracker_names = lambda refresh=False: names
+        return page.QbittorrentPage(service, monotonic=lambda: self.time, timer=FakeTimer)
+
+    def unmeasured(self, **adapters):
+        """The page before any measurement: nothing says where a torrent's files are."""
+        service = self.service(adapters=dict({'qbittorrent': self.qbit, 'sabnzbd': self.sab},
+                                             **adapters))
         return page.QbittorrentPage(service, monotonic=lambda: self.time, timer=FakeTimer)
 
     def listed(self, shown):
@@ -377,6 +399,130 @@ class PageTests(base.ServiceTests):
         self.assertEqual(self.qbit.removed_with_files, {PUBLIC: False})
         self.assertTrue(os.path.exists(f"{self.torrents}/Old.Public/x.mkv"))
 
+    def test_a_cross_seed_is_seen_without_a_measurement(self):
+        self.twin(private=True)
+        shown = self.unmeasured()
+        self.assertEqual(shown.downloads._current()['by_key'][f"qbittorrent:{PUBLIC}"]['_paths'],
+                         [])
+        answer = shown.delete(PUBLIC, True)
+        self.assertFalse(answer['files_gone'])
+        self.assertIn('another torrent', answer['message'])
+        self.assertEqual(self.qbit.removed_with_files, {PUBLIC: False})
+        self.assertTrue(os.path.exists(f"{self.torrents}/Old.Public/x.mkv"))
+
+    def test_an_unmeasured_torrent_alone_on_its_files_goes_with_them(self):
+        answer = self.unmeasured().delete(PUBLIC, True)
+        self.assertTrue(answer['files_gone'])
+        self.assertEqual(self.qbit.removed_with_files, {PUBLIC: True})
+
+    def test_files_stay_when_nothing_says_which_are_its_own(self):
+        # No folder of its own, and qBittorrent cannot list its files.
+        loose = 'e' * 40
+        self.qbit.add(loose, 'Loose.Files', content_path=self.torrents)
+        for shown in (self.unmeasured(), self.page()):
+            self.qbit.removed_with_files.clear()
+            if not any(row['hash'] == loose for row in self.qbit.rows):
+                self.qbit.add(loose, 'Loose.Files', content_path=self.torrents)
+            answer = shown.delete(loose, True)
+            self.assertFalse(answer['files_gone'])
+            self.assertIn('could not tell which files are its own', answer['message'])
+            self.assertEqual(self.qbit.removed_with_files, {loose: False})
+        self.assertTrue(os.path.exists(f"{self.torrents}/Old.Public/x.mkv"))
+
+    def test_loose_files_another_torrent_also_has_stay(self):
+        first, second = 'e' * 40, 'f' * 40
+        self.put(f"{self.torrents}/loose.mkv", 600)
+        for one in (first, second):
+            self.qbit.add(one, 'Loose.Files', content_path=self.torrents)
+            self.qbit.file_lists[one] = ['loose.mkv']
+        self.unmeasured().delete(first, True)
+        self.assertEqual(self.qbit.removed_with_files, {first: False})
+        self.assertTrue(os.path.exists(f"{self.torrents}/loose.mkv"))
+
+    def test_an_unread_torrent_sonarr_still_holds_is_not_deleted(self):
+        shown = self.unmeasured(sonarr=FakeArr([PUBLIC]))
+        entry = shown.downloads._current()['by_key'][f"qbittorrent:{PUBLIC}"]
+        self.assertEqual(entry['state'], e.UNREAD)
+        self.assertEqual(self.listed(shown)[PUBLIC]['lock'], 'busy')
+        for with_files in (True, False):
+            with self.assertRaises(Refused) as refused:
+                shown.delete(PUBLIC, with_files)
+            self.assertIn('Sonarr is still downloading or importing it',
+                          refused.exception.message)
+        self.assertEqual(self.qbit.removed, [])
+
+    def test_an_unread_torrent_is_not_deleted_while_radarr_is_silent(self):
+        shown = self.unmeasured(radarr=FakeArr(answers=False))
+        with self.assertRaises(Refused) as refused:
+            shown.delete(PUBLIC, False)
+        self.assertIn('Radarr did not answer', refused.exception.message)
+        self.assertEqual(self.qbit.removed, [])
+        # A torrent whose files qBittorrent cannot list is unread too.
+        loose = 'e' * 40
+        self.qbit.add(loose, 'Loose.Files', content_path=self.torrents)
+        measured = page.QbittorrentPage(
+            self.measured(adapters={'qbittorrent': self.qbit, 'sabnzbd': self.sab,
+                                    'sonarr': FakeArr([loose])}),
+            monotonic=lambda: self.time, timer=FakeTimer)
+        with self.assertRaises(Refused) as refused:
+            measured.delete(loose, False)
+        self.assertIn('Sonarr', refused.exception.message)
+        self.assertEqual(self.qbit.removed, [])
+
+    def test_prowlarr_is_asked_about_every_tracker_at_the_last_moment(self):
+        private = {'url': f"https://tracker.alpha.example/{PASSKEY}/announce", 'status': 2}
+        public = {'url': f"https://tracker.bravo.example/{PASSKEY}/announce", 'status': 2}
+        # A stopped torrent whose row names no tracker, then one whose row
+        # names its public tracker and whose second tracker is the private one.
+        for row_tracker, listed in (('', [private]), (public['url'], [public, private])):
+            self.qbit.rows[0]['tracker'] = row_tracker
+            self.qbit.trackers = lambda torrent_hash, listed=listed: Answer(True, data=[
+                {'url': '** [DHT] **', 'status': 2}] + listed)
+            shown = self.page(names=NAMES)
+            self.assertEqual(self.listed(shown)[PUBLIC]['lock'], '')
+            with self.assertRaises(Refused) as refused:
+                shown.delete(PUBLIC, True)
+            self.assertEqual(refused.exception.status, 502)
+            self.assertIn('Prowlarr lists its tracker, Alpha Tracker, as private',
+                          refused.exception.message)
+        self.assertEqual(self.qbit.removed, [])
+        self.assertTrue(os.path.exists(f"{self.torrents}/Old.Public/x.mkv"))
+
+    def test_a_torrent_with_no_tracker_to_check_is_not_deleted(self):
+        self.qbit.rows[0]['tracker'] = ''
+        self.qbit.trackers = lambda torrent_hash: Answer(False, error='no answer')
+        with self.assertRaises(Refused) as refused:
+            self.page(names=NAMES).delete(PUBLIC, True)
+        self.assertIn('did not list its trackers', refused.exception.message)
+        self.assertEqual(self.qbit.removed, [])
+        # With no list from Prowlarr there is nothing to check against.
+        self.page().delete(PUBLIC, True)
+        self.assertEqual(self.qbit.removed, [PUBLIC])
+
+    def test_prowlarrs_list_still_locks_after_a_restart(self):
+        self.qbit.rows[0]['tracker'] = f"https://tracker.alpha.example/{PASSKEY}/announce"
+        service = self.measured()
+        service.store.set_trackers({'at': service.clock().isoformat(), 'sites': NAMES})
+        self.assertIsNone(service._tracker_map)
+        shown = page.QbittorrentPage(service, monotonic=lambda: self.time, timer=FakeTimer)
+        # Even when DragonCP's own list cannot be built just now.
+        with mock.patch.object(service, '_current', side_effect=RuntimeError('boom')):
+            row = self.listed(shown)[PUBLIC]
+        self.assertEqual((row['private'], row['privacy_by'], row['lock']),
+                         (True, 'prowlarr', 'private'))
+
+    def test_a_button_asks_qbittorrent_for_that_one_torrent(self):
+        shown = self.page()
+        asked = []
+        real = self.qbit.torrents
+        self.qbit.torrents = lambda hashes=(): asked.append(list(hashes)) or real(hashes)
+        shown.act(PUBLIC, 'reannounce')
+        self.assertEqual(asked, [[PUBLIC]])
+        self.qbit.down = True
+        with self.assertRaises(Refused) as refused:
+            shown.act(PUBLIC, 'stop')
+        self.assertEqual(refused.exception.status, 502)
+
     def test_a_torrent_being_imported_is_not_deleted(self):
         shown = self.page()
         entry = shown.downloads._current(refresh=True)['by_key'][f"qbittorrent:{PUBLIC}"]
@@ -484,6 +630,24 @@ class RouteTests(unittest.TestCase):
         self.page.torrents.assert_called_with(fresh=True)
         import gzip
         self.assertEqual(json.loads(gzip.decompress(packed.data)), plain.get_json())
+
+    def test_what_qbittorrent_refused_and_a_locked_password_keep_their_status(self):
+        for path, method in ((f"/api/qbittorrent/torrents/{PUBLIC}", 'get'),
+                             (f"/api/qbittorrent/torrents/{PUBLIC}/stop", 'post')):
+            target = self.page.details if method == 'get' else self.page.act
+            target.side_effect = Refused('qBittorrent did not answer', 502)
+            self.assertEqual(getattr(self.client, method)(path).status_code, 502, path)
+        self.page.delete.side_effect = Refused('It was not removed.', 502)
+        delete = f"/api/qbittorrent/torrents/{PUBLIC}/delete"
+        self.assertEqual(self.client.post(delete, json={
+            'with_files': False, 'password': self.password}).status_code, 502)
+        # Too many wrong passwords lock the delete, whatever is typed next.
+        for _ in range(5):
+            self.client.post(delete, json={'with_files': False, 'password': 'typo'})
+        locked = self.client.post(delete, json={'with_files': False,
+                                                'password': self.password})
+        self.assertEqual(locked.status_code, 429)
+        self.assertEqual(self.page.delete.call_count, 1)
 
     def test_nothing_answers_without_a_sign_in(self):
         self.signed_in = False

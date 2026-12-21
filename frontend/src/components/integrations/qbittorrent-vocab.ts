@@ -14,11 +14,23 @@ export function crossWords(torrent: Pick<QbitTorrent, "same_count" | "links_coun
   return `Cross-seed +${others}`;
 }
 
+/**
+ * Only hard links tie it to the others: each torrent has file names of its
+ * own, so its files can be deleted without breaking the rest.
+ */
+export function linkedOnly(torrent: Pick<QbitTorrent, "same_count" | "links_count">): boolean {
+  return torrent.same_count === 0 && torrent.links_count > 0;
+}
+
 /** Tooltip text for a cross-seed badge. */
 export function crossHint(torrent: Pick<QbitTorrent, "same_count" | "links_count">): string {
   const others = crossCount(torrent);
   if (!others) return "";
-  return `Cross-seeded with ${others} other ${others === 1 ? "torrent" : "torrents"}. Deleting one keeps the files on disk.`;
+  const torrents = others === 1 ? "torrent" : "torrents";
+  if (linkedOnly(torrent)) {
+    return `${others} other ${torrents} ${others === 1 ? "holds" : "hold"} hard links to the same data. Deleting this one with its files removes only its own copies, and frees little or no space.`;
+  }
+  return `Cross-seeded with ${others} other ${torrents}. Deleting one keeps the files on disk.`;
 }
 
 /** Why Delete is disabled, short enough for a menu item or callout. */
