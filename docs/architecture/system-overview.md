@@ -189,7 +189,7 @@ Primary tables:
 - `rename_webhook`: rename operation outcomes.
 - `sync_run`, `sync_run_stage`, `sync_run_event`: one row per sync, its nine stages, and each stage's log lines (`models/sync_run.py`). Both webhook tables point at the sync a notification rides on through `sync_run_id`.
 - `alert`: what needs a person (`models/alert.py`); `scheduled_job`: each background job's last run.
-- `backup` and `backup_file`: per-transfer backup metadata and context-aware restore mapping.
+- `backup_capture`, `backup_capture_file`, `backup_capture_key`: the index of the backup tree (`models/backup_capture.py`).
 - `app_settings`: runtime toggles and notification configuration.
 
 The `SeriesWebhookNotification` docstring in `models/webhook.py` describes the

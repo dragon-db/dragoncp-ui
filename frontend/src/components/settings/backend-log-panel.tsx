@@ -16,6 +16,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { IconDownload, IconRefresh, IconSearch } from "@tabler/icons-react";
+import { dateTime } from "@/lib/time";
 
 const LEVELS: BackendLogLevel[] = ["ERROR", "WARNING", "INFO", "DEBUG", "ALL"];
 
@@ -122,7 +123,7 @@ export function BackendLogPanel() {
           {logsQuery.data?.line_count ?? 0} record{logsQuery.data?.line_count === 1 ? "" : "s"}
         </span>
         {logsQuery.data?.last_modified && (
-          <span>updated {new Date(logsQuery.data.last_modified).toLocaleString()}</span>
+          <span>updated {dateTime(logsQuery.data.last_modified)}</span>
         )}
       </p>
       <ScrollArea className="m-3 mt-2 h-[360px] rounded-lg border border-border bg-black/30">

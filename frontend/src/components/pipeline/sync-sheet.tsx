@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { errorText } from "@/lib/api-error";
-import { clockText, runStateTone, sinceText, TONE_BADGE } from "@/lib/pipeline";
+import { runStateTone, TONE_BADGE } from "@/lib/pipeline";
 import type { RunDetail } from "@/lib/sync-types";
 import { isLiveState, useSyncRun, useSyncRunAction, type RunAction } from "@/hooks/useSync";
 import { useRestartTransfer } from "@/hooks/useTransfers";
@@ -25,6 +25,7 @@ import {
   IconPlayerStop,
   IconShieldCheck,
 } from "@tabler/icons-react";
+import { ago, stamp } from "@/lib/time";
 
 const RELATION_LABEL: Record<string, string> = {
   follow_up: "Follow-up",
@@ -170,8 +171,8 @@ function SyncDetail({ run, onOpenRun }: { run: RunDetail; onOpenRun: (runId: str
         </div>
         <FactLine
           facts={[
-            `Started ${sinceText(run.created_at)}`,
-            run.finished_at ? `ended ${clockText(run.finished_at)}` : null,
+            `Started ${ago(run.created_at)}`,
+            run.finished_at ? `ended ${stamp(run.finished_at, { seconds: true })}` : null,
             <span key="id" className="select-all">
               {run.run_id}
             </span>,
@@ -300,7 +301,7 @@ function SyncDetail({ run, onOpenRun }: { run: RunDetail; onOpenRun: (runId: str
                         <RunStateBadge state={other.state} label={other.state_label} />
                       </span>
                       <span className="font-mono text-[10.5px] text-muted-foreground">
-                        {other.run_id} · {sinceText(other.created_at)}
+                        {other.run_id} · {ago(other.created_at)}
                       </span>
                     </span>
                     <IconChevronRight className="size-4 shrink-0 text-muted-foreground" />
@@ -344,7 +345,7 @@ function StateCallout({ run }: { run: RunDetail }) {
   if (!sentence) return null;
   const next =
     run.state === "waiting" && run.next_check_at
-      ? `Next step at ${clockText(run.next_check_at)}.`
+      ? `Next step at ${stamp(run.next_check_at, { seconds: true })}.`
       : "";
   return (
     <div className={cn("rounded-xl border px-4 py-3 text-sm text-pretty", TONE_BADGE[tone])}>

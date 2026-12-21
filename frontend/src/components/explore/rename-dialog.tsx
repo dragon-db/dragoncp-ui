@@ -19,7 +19,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FilenameDiff } from "@/components/webhooks/filename-diff";
 import { cn } from "@/lib/utils";
+import { applyLabel } from "@/lib/rename-types";
 import type { RenameItem, RenamePlan } from "@/lib/rename-types";
+import { TitleSourceTag } from "./explore-bits";
 
 /**
  * The review in front of a rename.
@@ -77,10 +79,10 @@ export function RenameDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] gap-0 overflow-hidden p-0 sm:max-w-3xl">
+      <DialogContent className="ex-dialog max-h-[88vh] gap-0 overflow-hidden p-0 sm:max-w-3xl">
         <DialogHeader className="border-b border-border px-5 py-4">
           <DialogTitle className="text-[15px]">Give these episodes their real titles</DialogTitle>
-          <DialogDescription className="text-[12.5px]">
+          <DialogDescription className="text-[0.8125rem]">
             Only the title part of each name changes. Subtitles, .nfo and artwork take the new name
             with their episode. Nothing is overwritten, and Undo is in Webhooks → Renames.
           </DialogDescription>
@@ -88,7 +90,7 @@ export function RenameDialog({
 
         <div className="max-h-[58vh] overflow-y-auto px-5 py-4">
           {loading ? (
-            <p className="text-[12.5px] text-muted-foreground">
+            <p className="text-[0.8125rem] text-muted-foreground">
               Asking Sonarr for this series’ titles…
             </p>
           ) : error ? (
@@ -104,7 +106,7 @@ export function RenameDialog({
               <SourceLine plan={plan} />
 
               {needsLink && (
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-violet-500/35 bg-violet-500/8 p-2.5 text-[12px] text-violet-100">
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-violet-500/35 bg-violet-500/8 p-2.5 text-[0.8125rem] text-violet-100">
                   <span className="min-w-0 flex-1">
                     This series is not in Sonarr. Find it on TMDB once, and its episodes get titles
                     from there.
@@ -144,12 +146,12 @@ export function RenameDialog({
 
               {waiting.length > 0 && (
                 <div className="rounded-md border border-border p-3">
-                  <p className="text-[12px] font-medium text-foreground-2">
+                  <p className="text-[0.8125rem] font-medium text-foreground-2">
                     {waiting.length} not renamed yet
                   </p>
                   <ul className="mt-1.5 flex flex-col gap-1">
                     {waiting.map((item) => (
-                      <li key={item.path} className="text-[11.5px] text-muted-foreground">
+                      <li key={item.path} className="text-[0.8125rem] text-muted-foreground">
                         <span className="font-mono text-foreground-2">{item.code}</span> —{" "}
                         <span className={cn(item.state === "skipped" && "text-amber-200/90")}>
                           {item.reason}
@@ -161,7 +163,7 @@ export function RenameDialog({
               )}
 
               {plan.items.length === 0 && (
-                <p className="text-[12.5px] text-muted-foreground">
+                <p className="text-[0.8125rem] text-muted-foreground">
                   Nothing here is named TBA any more.
                 </p>
               )}
@@ -171,7 +173,7 @@ export function RenameDialog({
 
         {/* `mx-0 mb-0` cancels the footer's `-mx-4 -mb-4`; see restore-dialog. */}
         <DialogFooter className="mx-0 mb-0 items-center gap-2 border-t border-border px-5 py-3 sm:justify-between">
-          <span className="min-w-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="min-w-0 font-mono text-[0.8125rem] text-muted-foreground tabular-nums">
             {[
               picked.length ? `${picked.length} here` : "",
               toSonarr ? `${toSonarr} in Sonarr` : "",
@@ -194,8 +196,10 @@ export function RenameDialog({
               }
             >
               {submitting
-                ? "Renaming…"
-                : `${rehearsal ? "Rehearse" : "Rename"} ${picked.length || ""}`.trim()}
+                ? "Applying…"
+                : rehearsal
+                  ? `Rehearse ${picked.length || ""}`.trim()
+                  : applyLabel(picked.length)}
             </Button>
           </div>
         </DialogFooter>
@@ -227,9 +231,9 @@ function ReadyRow({
         className="mt-1"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="font-mono font-semibold text-brand-hover">{item.code}</span>
-          <Chip>{item.source === "tmdb" ? "Title from TMDB" : "Title from Sonarr"}</Chip>
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.8125rem]">
+          <span className="font-mono font-medium text-brand-hover">{item.code}</span>
+          <TitleSourceTag source={item.source} full />
           {item.sonarr_rename && (
             <Chip tone="emerald">
               <IconCloudUpload className="size-3" />
@@ -241,7 +245,7 @@ function ReadyRow({
         <FilenameDiff before={item.old_name} after={item.new_name ?? ""} />
         {item.sidecars.length > 0 && (
           <p
-            className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+            className="flex items-center gap-1.5 text-[0.8125rem] text-muted-foreground"
             title={item.sidecars.map((s) => s.new).join("\n")}
           >
             <IconPaperclip className="size-3 flex-none opacity-70" />
@@ -263,7 +267,7 @@ function SourceLine({ plan }: { plan: RenamePlan }) {
     parts.push("No TMDB key");
   }
   return (
-    <p className="font-mono text-[10.5px] tracking-[0.04em] text-foreground-3 uppercase">
+    <p className="text-[0.8125rem] font-medium text-foreground-2">
       {parts.filter(Boolean).join(" · ")}
     </p>
   );
@@ -275,16 +279,14 @@ function sidecarKind(sidecar: string, video: string): string {
   return sidecar.startsWith(stem) ? sidecar.slice(stem.length) : sidecar;
 }
 
-function Chip({ children, tone }: { children: React.ReactNode; tone?: "emerald" | "violet" }) {
+function Chip({ children, tone }: { children: React.ReactNode; tone: "emerald" | "violet" }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded border px-1.5 py-px font-mono text-[9.5px] tracking-[0.04em] uppercase",
+        "inline-flex items-center gap-1 rounded border px-1.5 py-px text-[0.8125rem]",
         tone === "emerald"
-          ? "border-emerald-500/40 text-emerald-300"
-          : tone === "violet"
-            ? "border-violet-500/40 text-violet-300"
-            : "border-border/70 text-foreground-3"
+          ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-200"
+          : "border-violet-400/45 bg-violet-400/15 text-violet-200"
       )}
     >
       {children}
@@ -311,7 +313,7 @@ function Notice({
   return (
     <p
       className={cn(
-        "flex items-start gap-2 rounded-md border p-2.5 text-[12.5px]",
+        "flex items-start gap-2 rounded-md border p-2.5 text-[0.8125rem]",
         NOTICE_TONES[tone]
       )}
     >

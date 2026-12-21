@@ -1,5 +1,6 @@
 import { useStorage } from "@/hooks/useStorage";
 import type { StorageDisk, StorageOverview } from "@/lib/storage-types";
+import { day } from "@/lib/time";
 
 /** Every disk the storage monitor reads, with the lines the alerts use. */
 export function useDisks(): {
@@ -89,8 +90,5 @@ export function fullInText(days: number | null | undefined): string {
 }
 
 export function dayText(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  return day(iso, { year: false });
 }

@@ -27,20 +27,12 @@ place the base is resolved, and it raises rather than inventing a path.
 `tests/test_backups.py::BackupPathFailsClosedTests` fails the build if a
 fallback reappears.
 
-### `migrate_v1_to_v2.py` will erase a v2 database — **verified**
+### ~~`migrate_v1_to_v2.py` will erase a v2 database~~ — **removed**
 
-`scripts/migrate_v1_to_v2.py:111` runs `DROP TABLE IF EXISTS` over a table list
-that includes `transfers` and `app_settings`, both of which also exist in v2.
-There is no check anywhere in the script that the target database is actually
-v1 (zero guard references).
-
-Run against an already-migrated install it drops all transfer history and
-settings. The v2-only tables survive, so the result is a half-empty database
-that still looks structurally valid.
-
-Related: the script always exits `0` even when its own validation fails, and it
-swallows extraction errors — a `--migrate-data` run can warn, report success,
-and have carried nothing across.
+The v1 to v2 migration script dropped tables that v2 also uses and did not
+check that the database was v1. It, its schema check
+(`verify_v2_schema.py`) and its test were deleted in 2.4.3: the only
+installation has been v2 since 2.0.0 and no other one exists.
 
 ### ~~`TEST_MODE=true` runs real transfers~~ — **fixed**
 
@@ -674,8 +666,6 @@ What remains:
 - ~~**`--backup` is ignored unless `--apply` is also passed.**~~ Fixed: it now
   says so rather than passing silently. A report writes nothing, so there is
   genuinely nothing to back up.
-- **`verify_v2_schema.py` always exits 0**, even when checks print ✗, and it
-  never inspects `sonarr_webhook` or `rename_webhook`.
 - **`pytest` is not in `requirements.txt`**, so a virtualenv built by
   `start.py` cannot run the test suite.
 - **`tests/` has no `__init__.py`**, so `python -m unittest discover` fails;

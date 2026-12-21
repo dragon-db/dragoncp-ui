@@ -17,8 +17,6 @@ This document describes the current SQLite schema used by DragonCP.
 - `radarr_webhook`
 - `sonarr_webhook`
 - `rename_webhook`
-- `backup` *(legacy — read by the backups migration, written by nothing)*
-- `backup_file` *(legacy — as above)*
 - `backup_capture`
 - `backup_capture_file`
 - `backup_capture_key`
@@ -30,6 +28,7 @@ This document describes the current SQLite schema used by DragonCP.
 - `scheduled_job` *(the scheduler, 2.3.0)*
 - `storage_reading`, `storage_state` *(the storage monitor, 2.4.0)*
 - `remote_cleanup_job` *(delete runs from the Remote space page, 2.4.0)*
+- `local_file_job` *(runs from Explore's Local view, 2.4.3)*
 - `download_privacy` *(which torrents are from a private tracker, 2.4.1)*
 - `sweep_finding` *(gaps the auto-scanner has seen)*
 - `title_check`, `episode_title` *(renames from Explore)*
@@ -860,25 +859,10 @@ to schedule and the table cannot grow between sweeps.
 
 ---
 
-## Table: `backup` *(legacy)*
+## Tables `backup` and `backup_file` *(removed)*
 
-**Purpose:** the previous per-transfer backup records. **No longer written to.**
-The backups migration reads them for provenance and nothing else; see
-`../features/backups/README.md`. Retained until the migration has run and been
-trusted for a while.
-
----
-
-## Table: `backup_file` *(legacy)*
-
-**Purpose:** files within a legacy backup record. As above: read by the
-migration, written by nothing.
-
-The `context_*` columns on this table are why it is superseded. They stored a
-series title parsed by splitting the filename at the first `" - "`, so a title
-containing one was recorded as only its first word and its own backups became
-invisible to it. Identity now comes from the library folder and the episode
-code, and is never parsed out of a filename.
+The previous per-transfer backup records. Since 2.4.3 the app no longer
+creates, reads or writes them, and they were dropped from both databases.
 
 ---
 
@@ -1137,8 +1121,8 @@ CREATE TABLE transfer_file (
 
 **Model:** `ExploreStore` in `services/explore/store.py`
 
-Distinct from `backup_file`: this records what a run *did*, keyed by transfer;
-`backup_file` indexes what is *on disk* in a backup directory, keyed by backup.
+Distinct from `backup_capture_file`: this records what a run *did*, keyed by
+transfer; `backup_capture_file` indexes what is *on disk* in the backup tree.
 
 ---
 
@@ -1714,6 +1698,54 @@ CREATE TABLE remote_cleanup_job (
   when nothing was deleted or the disk could not be read
 
 ---
+
+
+## Table: `local_file_job`
+
+**Purpose:** One row per run started from Explore's Local view (a rename,
+move, copy, merge, new folder or delete on the media server), so a run can be
+followed live, read back later, and closed properly after a restart. See
+`../features/storage/file-manager.md`.
+
+**Schema:**
+```sql
+CREATE TABLE local_file_job (
+    job_id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL,
+    rehearsal INTEGER NOT NULL DEFAULT 0,
+    actor_name TEXT,
+    actor_account_id INTEGER,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    title TEXT,
+    steps TEXT NOT NULL,
+    progress TEXT,
+    message TEXT
+)
+```
+
+**Column Descriptions:**
+- `action` - `rename`, `move`, `copy`, `merge`, `mkdir` or `delete`
+- `status` - `running`, `done`, or `interrupted` (a restart cut it short;
+  nothing is resumed)
+- `rehearsal` - 1 for a test-mode run, which changes nothing
+- `actor_name`, `actor_account_id` - the admin who started it
+- `created_at`, `finished_at` - UTC, zone-marked (`2026-12-06T07:29:00Z`)
+- `title` - the run in one line, as the review headed it
+- `steps` - JSON list, one entry per file or folder: where it was and where
+  it went (each as library, path and readable text), files, bytes, `status`
+  (`waiting`, `running`, `done`, `skipped`, `failed`) and `message`. Paths
+  are inside a library, never absolute
+- `progress` - JSON, bytes copied so far while files go to another disk;
+  empty once the run is over
+- `message` - the run's closing sentence
+
+**Notes:**
+- One run at a time. `LocalFilesStore.interrupt_running()` runs at start-up:
+  a step left `running` becomes `failed` ("check it by hand"), a step left
+  `waiting` becomes `skipped`.
+- Rows are kept; nothing prunes them.
 
 ## Table: `download_privacy`
 
@@ -2563,31 +2595,15 @@ All indexes are created with `CREATE INDEX IF NOT EXISTS` to allow safe re-execu
 - `idx_jellyfin_play_open` on `jellyfin_play(ended_at)` where `ended_at IS NULL` - Open plays
 - `idx_jellyfin_play_item` on `jellyfin_play(item_id)` - Plays of one item
 
-**Backup Indexes:**
-- `idx_backup_transfer_id` on `backup(transfer_id)` - Transfer linking
-- `idx_backup_file_backup_id` on `backup_file(backup_id)` - File lookup by backup
-- `idx_backup_file_context_key` on `backup_file(context_key)` - Context-aware restore queries
-
----
-
-## Legacy/Migration Notes
-
-Older v1-to-v2 migration guidance, including destructive migration assumptions, has been moved out of this live schema reference.
-
-See `../archive/v1-to-v2-migration-notes.md` for legacy migration context.
-
----
 
 ## Related Documentation
 
-- **Legacy migration notes:** `../archive/v1-to-v2-migration-notes.md`
 - **Database Manager:** `models/database.py`
 - **Transfer Model:** `models/transfer.py`
-- **Backup Model:** `models/backup.py`
+- **Backup Model:** `models/backup_capture.py`
 - **Webhook Models:** `models/webhook.py`
 - **Settings Model:** `models/settings.py`
 - **Sync Run Store:** `models/sync_run.py`
 - **Alert Store:** `models/alert.py`
 - **Scheduler:** `services/scheduler.py` (owns `scheduled_job`)
 - **Sync engine, auto-scanner, scheduler and alerts:** `../features/sync-engine/README.md`
-- **Migration Script:** `scripts/migrate_v1_to_v2.py`

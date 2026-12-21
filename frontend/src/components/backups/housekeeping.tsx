@@ -1,8 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import {
-  IconAlertTriangle,
-  IconArrowsShuffle,
   IconDatabaseCog,
   IconDeviceFloppy,
   IconFolderQuestion,
@@ -22,18 +20,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/explore-format";
-import {
-  useMigrationApply,
-  useMigrationPlan,
-  useRetentionApply,
-  useRetentionPreview,
-  useSaveRetention,
-} from "@/hooks/useBackups";
-import type { DiskUsage, MigrationReport, RetentionRule } from "@/lib/backup-types";
+import { useRetentionApply, useRetentionPreview, useSaveRetention } from "@/hooks/useBackups";
+import type { DiskUsage, RetentionRule } from "@/lib/backup-types";
 import { RealDataWarning } from "@/components/backups/real-data-warning";
 
 /**
- * Disk pressure, the retention rule, and the one-off migration.
+ * Disk pressure and the retention rule.
  *
  * Disk usage is shown and never acted on: pruning keyed to free space fires at
  * unpredictable moments, which for a recovery tool is exactly the wrong
@@ -266,170 +258,6 @@ export function RetentionDialog({
   );
 }
 
-export function MigrationDialog({
-  open,
-  onOpenChange,
-  legacyFolders,
-  testMode,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  legacyFolders: number;
-  /** Test mode is on: the move is still real, and the dialog must say so. */
-  testMode: boolean;
-}) {
-  const [report, setReport] = useState<MigrationReport | null>(null);
-  const [acknowledged, setAcknowledged] = useState(false);
-  const plan = useMigrationPlan();
-  const apply = useMigrationApply();
-
-  const blocked = report?.blocked ?? null;
-  const movable = Boolean(report) && !blocked && !report?.applied;
-
-  function changeOpen(next: boolean) {
-    if (!next) setAcknowledged(false);
-    onOpenChange(next);
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Adopt the old backup folders</DialogTitle>
-          <DialogDescription className="text-[12.5px]">
-            {legacyFolders} folder(s) from the previous per-transfer layout are still on the disk.
-            This identifies what is in them and files each one under the movie or episode it belongs
-            to. Preview first — nothing moves until you say so. Moving re-reads the disk, so a
-            folder that appeared or changed since the preview is handled as it is then; nothing is
-            deleted either way.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
-          {blocked && (
-            <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-3 py-2.5 text-[12.5px] text-amber-400">
-              <IconAlertTriangle className="mt-px size-4 flex-none" />
-              <span>{blocked}</span>
-            </div>
-          )}
-
-          {report && !blocked && (
-            <>
-              {report.active_folder_count > 0 && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-3 py-2.5 text-[12.5px] text-amber-400">
-                  <IconAlertTriangle className="mt-px size-4 flex-none" />
-                  <span>
-                    {report.active_folder_count} folder(s) were written to in the last few minutes
-                    and were left alone. If another instance shares this backup disk, wait until it
-                    is idle and preview again.
-                  </span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {[
-                  { label: "Folders", value: report.folders_seen },
-                  { label: "Empty", value: report.empty_folder_count },
-                  { label: "Identified", value: report.move_count },
-                  { label: "Unidentified", value: report.unidentified_count },
-                ].map((tile) => (
-                  <div key={tile.label} className="rounded-lg border border-border px-3 py-2">
-                    <div className="font-mono text-[9.5px] tracking-[0.06em] text-muted-foreground uppercase">
-                      {tile.label}
-                    </div>
-                    <div className="font-display text-lg font-semibold tabular-nums">
-                      {tile.value}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <p className="text-[12.5px] text-muted-foreground">
-                {formatBytes(report.total_size)} in total. Anything unidentified is kept and listed
-                separately — nothing is deleted for not being recognised.
-              </p>
-
-              {report.moves.length > 0 && (
-                <div className="rounded-lg border border-border">
-                  <div className="border-b border-border/70 px-3 py-1.5 font-mono text-[10px] tracking-[0.1em] text-muted-foreground uppercase">
-                    Where they would go
-                  </div>
-                  <ul className="max-h-52 divide-y divide-border/50 overflow-y-auto">
-                    {report.moves.slice(0, 100).map((move) => (
-                      <li key={move.source} className="px-3 py-1.5 text-[12px]">
-                        <div className="truncate font-medium">{move.display}</div>
-                        <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                          {move.target}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {report.errors.length > 0 && (
-                <div className="rounded-lg border border-rose-500/35 bg-rose-500/[0.07] px-3 py-2 text-[12px] text-rose-300">
-                  {report.errors.slice(0, 5).map((error) => (
-                    <div key={error}>{error}</div>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        {testMode && movable && (
-          <RealDataWarning
-            consequence="move real folders on the backup disk"
-            detail="Syncs, restores and repairs are only rehearsed here; this is not. The folders move on the real backup disk, and when production uses the same folder, it sees them moved too."
-            acknowledgement="I understand these folders are moved for real"
-            acknowledged={acknowledged}
-            onAcknowledge={setAcknowledged}
-          />
-        )}
-
-        <DialogFooter className="gap-2">
-          <Button
-            variant="outline"
-            disabled={plan.isPending}
-            onClick={() =>
-              plan.mutate(undefined, {
-                onSuccess: setReport,
-                onError: () => toast.error("Could not read the old folders"),
-              })
-            }
-          >
-            {plan.isPending ? "Reading…" : "Preview"}
-          </Button>
-          <Button
-            disabled={!movable || apply.isPending || (testMode && !acknowledged)}
-            onClick={() =>
-              apply.mutate(undefined, {
-                onSuccess: (result) => {
-                  setReport(result);
-                  toast.success(result.message);
-                },
-                onError: (error: unknown) => {
-                  // A refusal comes back 409 with the reason — a transfer is
-                  // running, or the disk could not be checked. Say which.
-                  const body = (
-                    error as { response?: { data?: { message?: string } & MigrationReport } }
-                  )?.response?.data;
-                  if (body) setReport(body as MigrationReport);
-                  toast.error(body?.message ?? "Migration failed");
-                },
-              })
-            }
-          >
-            <IconArrowsShuffle className="size-4" />
-            {apply.isPending ? "Moving…" : "Move them"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 /**
  * The Backups page's two standing actions, on the title's row: as buttons
  * from `sm` up, in a "⋯" menu on a phone, so the title and its controls share
@@ -480,34 +308,15 @@ export function HousekeepingActions({
   );
 }
 
-/**
- * What needs doing once, under the page's description: old folders to adopt,
- * and backups nobody could identify. Nothing when there is neither.
- */
-export function HousekeepingNotices({
-  legacyFolders,
-  unsortedCount,
-  onOpenMigration,
-}: {
-  legacyFolders: number;
-  unsortedCount: number;
-  onOpenMigration: () => void;
-}) {
-  if (legacyFolders <= 0 && unsortedCount <= 0) return null;
+/** Under the page's description: backups nobody could identify. Nothing when there are none. */
+export function HousekeepingNotices({ unsortedCount }: { unsortedCount: number }) {
+  if (unsortedCount <= 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {legacyFolders > 0 && (
-        <Button variant="outline" size="sm" onClick={onOpenMigration}>
-          <IconArrowsShuffle className="size-4" />
-          Adopt {legacyFolders} old folder{legacyFolders === 1 ? "" : "s"}
-        </Button>
-      )}
-      {unsortedCount > 0 && (
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-400">
-          <IconFolderQuestion className="size-3.5" />
-          {unsortedCount} unidentified
-        </span>
-      )}
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-400">
+        <IconFolderQuestion className="size-3.5" />
+        {unsortedCount} unidentified
+      </span>
     </div>
   );
 }

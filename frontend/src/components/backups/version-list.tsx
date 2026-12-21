@@ -10,11 +10,12 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { formatBytes, formatWhen } from "@/lib/explore-format";
+import { formatBytes } from "@/lib/explore-format";
 import { REASON_LABELS, type Capture, type CurrentOccupant } from "@/lib/backup-types";
 import { SectionEmpty } from "@/components/layout/section-card";
 import { ActorBadge } from "@/components/activity/actor-badge";
 import { FullPath } from "@/components/layout/full-path";
+import { dateTime } from "@/lib/time";
 
 /**
  * One item's version history.
@@ -190,7 +191,7 @@ export function VersionRow({
         <Checkbox
           checked={selected}
           onCheckedChange={() => onToggle(capture)}
-          aria-label={`Select the version kept ${formatWhen(capture.captured_at)} for deletion`}
+          aria-label={`Select the version kept ${dateTime(capture.captured_at) || "—"} for deletion`}
           className="mt-0.5 flex-none"
         />
 
@@ -205,7 +206,9 @@ export function VersionRow({
                 Older
               </span>
             )}
-            <span className="text-[12.5px] font-medium">{formatWhen(capture.captured_at)}</span>
+            <span className="text-[12.5px] font-medium">
+              {dateTime(capture.captured_at) || "—"}
+            </span>
             <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
               {formatBytes(capture.total_size)}
             </span>

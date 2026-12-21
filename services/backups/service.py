@@ -2,7 +2,7 @@
 """
 The facade routes and the coordinator talk to.
 
-Holds the wiring — layout, index, sorter, planner, retention, migration — and
+Holds the wiring — layout, index, sorter, planner, retention — and
 the two operations that need more than one of them: sorting a finished
 transfer, and running a restore.
 
@@ -13,6 +13,7 @@ library folder while a sync was writing the same one.
 """
 
 import os
+import time
 import shutil
 import threading
 from datetime import datetime
@@ -24,9 +25,8 @@ from .identity import (
     SlotIdentity, identify, media_type_for_library, new_capture_id, parse_capture_id,
 )
 from . import preserve
-from .indexer import BackupIndexer
+from .indexer import BackupIndexer, FILE_MANAGER_REASON, FILE_MANAGER_SOURCE_REF
 from .layout import BackupLayout, BackupPathNotConfigured, utc_now
-from .migrate import LegacyMigration
 from .reporting import (
     describe_capture, describe_files, summarise, summarise_created, summary_line,
 )
@@ -38,11 +38,6 @@ from security import PathTraversalError
 from actor import AUTO_BACKUP, AUTO_RETENTION, acting_as, current_actor
 from services.media_files import recorder as media_files_recorder
 
-#: What counts as "still using the disk". Mirrors the transfer model's own
-#: definition; stated here so the guard does not depend on a helper's name
-#: matching what it actually returns.
-_ACTIVE_STATUSES = frozenset({'running', 'pending', 'queued', 'paused'})
-
 #: Versions a delete preview spells out file by file. The dialog lists the first
 #: hundred and summarises the rest, so reading file rows past that is work
 #: nobody sees — and a sweep can select thousands.
@@ -53,8 +48,7 @@ class BackupsService:
     """Everything the Backups feature does, in one place."""
 
     def __init__(self, config, db_manager, capture_model, transfer_model,
-                 socketio=None, coordinator=None, settings=None,
-                 legacy_backup_model=None):
+                 socketio=None, coordinator=None, settings=None):
         self.config = config
         self.db = db_manager
         self.captures = capture_model
@@ -68,9 +62,6 @@ class BackupsService:
         self.sorter = BackupSorter(config, self.layout)
         self.planner = RestorePlanner(config, self.layout, capture_model)
         self.retention = RetentionPolicy(config, self.layout, capture_model, settings)
-        self.migration = LegacyMigration(
-            config, self.layout, legacy_backup_model, transfer_model, self.indexer,
-        )
 
         self._restores_running: Dict[str, str] = {}
         self._lock = threading.Lock()
@@ -166,6 +157,57 @@ class BackupsService:
             self._apply_retention_quietly()
 
         return summary
+
+    # ---- kept when an admin deletes from a library --------------------------
+
+    @staticmethod
+    def removal_ref(job_id: str) -> str:
+        """The staging name for one file manager run. Its ending is what marks
+        the captures as an admin's delete, in the folder name itself."""
+        return f"{job_id}-{FILE_MANAGER_SOURCE_REF}"
+
+    def keep_removed(self, ref: str, media_type: str, library_root: str,
+                     summary: str, reason: str = FILE_MANAGER_REASON) -> Dict:
+        """
+        File what was moved out of a library into `staging_dir(ref)`.
+
+        For a delete an admin made in Explore's Local view. The caller has
+        already moved each file into the staging folder, under the path it had
+        inside the library; this sorts them into captures the same way a
+        sync's displaced files are sorted, and indexes them.
+
+        Two differences from `sort_after_transfer`: there is no transfer row
+        behind it, and retention is NOT applied. Deleting one thing must never
+        remove an older version of something else as a side effect.
+
+        Returns `kept` (the path each file had in the library -> its capture
+        id), `kinds` (how many files went to each kind of capture), `skipped`
+        (staging-relative paths the sorter could not place; they are still in
+        the staging folder and the caller puts them back) and `errors`.
+        """
+        out: Dict = {'kept': {}, 'kinds': {'slot': 0, 'extras': 0, 'unsorted': 0},
+                     'skipped': [], 'errors': [], 'captures': []}
+        # A capture id is the clock to the millisecond plus the ref, and the
+        # ref is the same for every step of one run. Two steps must not land
+        # in the same millisecond, or the second would take the first's row.
+        time.sleep(0.002)
+        result: SortResult = self.sorter.sort_transfer(
+            {'transfer_id': ref, 'media_type': media_type, 'dest_path': library_root},
+            reason=reason)
+        for capture in result.captures:
+            try:
+                self.index_sorted(capture)
+                out['captures'].append(capture.capture_id)
+            except Exception as error:  # noqa: BLE001 - files are placed; index is rebuildable
+                out['errors'].append(f"{capture.capture_id}: {error}")
+            out['kinds'][capture.kind] = out['kinds'].get(capture.kind, 0) + len(capture.files)
+            for kept in capture.files:
+                if kept.get('original_path'):
+                    out['kept'][os.path.normpath(kept['original_path'])] = capture.capture_id
+        out['skipped'] = list(result.skipped)
+        out['errors'].extend(result.errors)
+        self.record_captures_created(out['captures'], summary, source=ref)
+        return out
 
     def record_captures_created(self, capture_ids: List[str], summary: str,
                                 source: Optional[str] = None) -> None:
@@ -365,7 +407,6 @@ class BackupsService:
             'disk': self.retention.disk_usage(),
             'retention': self.retention.describe(),
             'libraries': self._library_summary(),
-            'legacy_folders': len(self.layout.legacy_folders()),
         }
 
     def _library_summary(self) -> List[Dict]:
@@ -1102,65 +1143,3 @@ class BackupsService:
             })
         except Exception as error:  # noqa: BLE001 - see docstring
             print(f"⚠️  Could not send the backup retention notification: {error}")
-
-    def migration_plan(self) -> Dict:
-        report = self.migration.plan().as_dict()
-        report['blocked'] = self._migration_blocker()
-        return report
-
-    def migration_apply(self) -> Dict:
-        blocker = self._migration_blocker()
-        if blocker:
-            return {
-                'applied': False, 'blocked': blocker, 'moved_count': 0,
-                'removed_folders': 0, 'errors': [blocker],
-                'moves': [], 'unidentified': [], 'empty_folders': [],
-                'folders_seen': 0, 'move_count': 0, 'unidentified_count': 0,
-                'empty_folder_count': 0, 'total_size': 0, 'warnings': [],
-            }
-        return self.migration.apply().as_dict()
-
-    def _migration_blocker(self) -> Optional[str]:
-        """
-        Why migration must not run right now.
-
-        A transfer that is running — or queued or paused, either of which can
-        start writing at any moment — is using the same disk this is about to
-        reorganise. The old folders are not going anywhere; waiting is free.
-
-        The statuses are named here rather than trusting a helper. The first
-        version of this called `get_active()`, whose name and docstring promised
-        active transfers and whose body returned the entire table, so a database
-        holding ten *completed* transfers reported ten still running.
-
-        Not being able to answer the question blocks too. This is the guard in
-        front of an operation that moves files across the whole backup disk, so
-        "the database did not respond" has to mean wait, not proceed.
-        """
-        try:
-            active = [
-                transfer for transfer in self.transfer_model.get_active()
-                if (transfer.get('status') or '') in _ACTIVE_STATUSES
-            ]
-        except Exception as error:  # noqa: BLE001 - cannot tell, so refuse
-            return (
-                f"Could not check whether any transfers are running ({error}). "
-                'Migration moves files across the whole backup disk, so it only '
-                'runs when the system is known to be idle.'
-            )
-
-        if not active:
-            return None
-
-        count = len(active)
-        noun = 'transfer is' if count == 1 else 'transfers are'
-        names = ', '.join(
-            sorted({
-                (t.get('folder_name') or t.get('transfer_id') or 'unknown')
-                for t in active
-            })[:3]
-        )
-        return (
-            f"{count} {noun} still active ({names}). Migration moves files across "
-            'the whole backup disk, so it waits until nothing is using it.'
-        )

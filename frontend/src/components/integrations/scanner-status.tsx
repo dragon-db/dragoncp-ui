@@ -2,11 +2,12 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { errorText } from "@/lib/api-error";
-import { clockText, formatSpan, sinceText } from "@/lib/pipeline";
+import { formatSpan } from "@/lib/pipeline";
 import { useRunJob, useSchedulerJobs } from "@/hooks/useSync";
 import { SectionCard } from "@/components/layout/section-card";
 import { Button } from "@/components/ui/button";
 import { IconAlertTriangle, IconCheck, IconLoader2, IconRadar } from "@tabler/icons-react";
+import { ago, stamp } from "@/lib/time";
 
 interface ScanDecision {
   action: string;
@@ -113,7 +114,7 @@ export function ScannerStatus({
           {mode === "sync"
             ? "syncs what it finds"
             : `Alert only, looks back ${lookbackDays} day${lookbackDays === 1 ? "" : "s"}, copies nothing`}
-          {job.next_run_at && <> · next scan at {clockText(job.next_run_at)}</>}
+          {job.next_run_at && <> · next scan at {stamp(job.next_run_at)}</>}
         </p>
       )}
 
@@ -133,7 +134,7 @@ export function ScannerStatus({
           )}
           <span>
             <span className="font-semibold text-foreground/90">
-              Last scan {sinceText(job.last_run_at)}:
+              Last scan {ago(job.last_run_at)}:
             </span>{" "}
             {String(result.summary ?? (job.last_ok ? "Finished." : "Failed."))}
             {job.consecutive_failures > 1 && ` Failed ${job.consecutive_failures} times in a row.`}

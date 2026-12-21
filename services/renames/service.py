@@ -1295,14 +1295,14 @@ class RenamesService:
         if len(fresh) > 4:
             names += f" and {len(fresh) - 4} more"
         message = (f"{count} episode(s) still named TBA can get their real titles: {names}. "
-                   'Open Explore, filter by Needs titles, and press Rename. Nothing is '
+                   'Open Explore, filter by Needs titles, and press Apply all ready. Nothing is '
                    'renamed by itself.')
         media_type = fresh[0][0]
         if self.alerts is not None:
             self.alerts.raise_alert(
                 'titles_ready', f"Titles ready to rename: {count} episode(s)", message,
                 'info', dedupe_key='titles_ready',
-                link=f"/media/{media_type}?filter=titles",
+                link=f"/media/{media_type}?view=local&filter=titles",
                 data={'explore': {'media_type': media_type, 'series': fresh[0][1],
                                   'filter': 'titles'}})
         try:
@@ -1444,7 +1444,7 @@ class RenamesService:
             raise RenamesError('Pick at least one series', 400)
         run = self._library_runs.get(media_type)
         if run and run.get('running'):
-            raise RenamesError('Rename all is already running for this library', 409)
+            raise RenamesError('Apply all ready is already running for this library', 409)
         run = {'id': f"{media_type}-{int(time.time() * 1000)}", 'running': True, 'done': 0,
                'total': len(chosen), 'results': []}
         self._library_runs[media_type] = run

@@ -29,6 +29,7 @@ import {
   dayText,
 } from "@/components/dashboard/disk-utils";
 import type { StorageDisk, StorageOverview } from "@/lib/storage-types";
+import { dateTime } from "@/lib/time";
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -266,13 +267,7 @@ export function StorageDialog({
                       Disk API:{" "}
                       {api.down_since ? (
                         <span className="text-amber-300">
-                          not answering since{" "}
-                          {new Date(api.down_since).toLocaleString(undefined, {
-                            day: "numeric",
-                            month: "short",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          not answering since {dateTime(api.down_since, { year: "auto" })}
                           {api.error ? ` (${api.error})` : ""}
                         </span>
                       ) : api.answered_at ? (

@@ -10,18 +10,18 @@ import {
   groupStatus,
   itemDetail,
   formatSize,
-  timeAgo,
   seasonBytes,
   type WebhookItem,
 } from "@/lib/webhook-grouping";
 import { WebhookPoster, StatusBadge, MediaBadge } from "@/components/webhooks/webhook-bits";
+import { ago } from "@/lib/time";
 
 function WebhookRow({ item }: { item: WebhookItem }) {
   const status = groupStatus(item.notifications);
   const meta = [
     item.requestedBy,
     formatSize(seasonBytes(item.notifications)),
-    timeAgo(item.createdAt),
+    ago(item.createdAt, { short: true }),
   ]
     .filter(Boolean)
     .join(" · ");

@@ -44,7 +44,7 @@ function CleanRow({ action }: { action: ExploreRepairAction }) {
         <IconArrowNarrowRight className="mt-3 size-3.5 flex-none text-emerald-300" />
         <FullPath label="Moves to" value={action.destination} tone="ok" className="flex-1" />
       </div>
-      <p className="flex items-center gap-1.5 pl-1 font-mono text-[10px] tracking-[0.06em] text-muted-foreground uppercase">
+      <p className="flex items-center gap-1.5 pl-1 font-mono text-[0.8125rem] tracking-[0.06em] text-muted-foreground uppercase">
         <IconFolderOff className="size-3 flex-none opacity-60" />
         the folder it was buried in comes down
       </p>
@@ -75,7 +75,7 @@ function ContestedRow({
 
   return (
     <li className="rounded-md border border-amber-500/35 bg-amber-500/[0.05] p-2.5">
-      <p className="flex items-center gap-1.5 text-[11px] font-medium text-amber-100">
+      <p className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-amber-100">
         <IconAlertTriangle className="size-3.5 flex-none" />
         This is already in your library — keep one
       </p>
@@ -86,19 +86,19 @@ function ContestedRow({
           aria-pressed={existingWins}
           onClick={() => onDecide(existingWins ? undefined : "keep_existing")}
           className={cn(
-            "flex min-w-0 items-center gap-2 rounded border px-2 py-1.5 text-left text-[12px] transition-colors",
+            "flex min-w-0 items-center gap-2 rounded border px-2 py-1.5 text-left text-[0.8125rem] transition-colors",
             existingWins
               ? "border-emerald-500/50 bg-emerald-500/10"
               : "border-border hover:bg-accent/40"
           )}
         >
-          <span className="min-w-0 flex-1 font-mono text-[11.5px] leading-[1.45] break-all">
+          <span className="min-w-0 flex-1 font-mono text-[0.8125rem] leading-[1.45] break-all">
             {rival.relative_path}
           </span>
-          <span className="flex-none font-mono text-[10px] tabular-nums opacity-70">
+          <span className="flex-none font-mono text-[0.8125rem] tabular-nums opacity-70">
             {formatBytes(rival.size)}
           </span>
-          <span className="flex-none font-mono text-[9.5px] tracking-[0.08em] uppercase opacity-60">
+          <span className="flex-none font-mono text-[0.8125rem] tracking-[0.08em] uppercase opacity-60">
             in place
           </span>
         </button>
@@ -108,25 +108,25 @@ function ContestedRow({
           aria-pressed={strandedWins}
           onClick={() => onDecide(strandedWins ? undefined : "replace")}
           className={cn(
-            "flex min-w-0 items-center gap-2 rounded border px-2 py-1.5 text-left text-[12px] transition-colors",
+            "flex min-w-0 items-center gap-2 rounded border px-2 py-1.5 text-left text-[0.8125rem] transition-colors",
             strandedWins
               ? "border-emerald-500/50 bg-emerald-500/10"
               : "border-border hover:bg-accent/40"
           )}
         >
-          <span className="min-w-0 flex-1 font-mono text-[11.5px] leading-[1.45] break-all">
+          <span className="min-w-0 flex-1 font-mono text-[0.8125rem] leading-[1.45] break-all">
             {action.relative_path}
           </span>
-          <span className="flex-none font-mono text-[10px] tabular-nums opacity-70">
+          <span className="flex-none font-mono text-[0.8125rem] tabular-nums opacity-70">
             {formatBytes(action.size)}
           </span>
-          <span className="flex-none font-mono text-[9.5px] tracking-[0.08em] uppercase opacity-60">
+          <span className="flex-none font-mono text-[0.8125rem] tracking-[0.08em] uppercase opacity-60">
             stranded
           </span>
         </button>
       </div>
 
-      <p className="mt-1.5 text-[11px] text-muted-foreground">
+      <p className="mt-1.5 text-[0.8125rem] text-muted-foreground">
         {existingWins ? (
           <>
             Keeping the one in place. The stranded copy is removed — {formatBytes(action.size)}{" "}
@@ -191,10 +191,10 @@ export function RepairDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      <DialogContent className="ex-dialog max-h-[85vh] gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="border-b border-border px-5 py-4">
           <DialogTitle className="text-[15px]">Put these files back where they belong</DialogTitle>
-          <DialogDescription className="text-[12.5px]">
+          <DialogDescription className="text-[0.8125rem]">
             Each one is nested a level too deep, inside a folder named after itself, which is why
             your media server cannot see it. Nothing is renamed, and anything removed is kept in
             Backups first.
@@ -203,14 +203,14 @@ export function RepairDialog({
 
         <div className="max-h-[52vh] overflow-y-auto px-5 py-4">
           {loading ? (
-            <p className="text-[12.5px] text-muted-foreground">Checking what is out of place…</p>
+            <p className="text-[0.8125rem] text-muted-foreground">Checking what is out of place…</p>
           ) : error ? (
-            <p className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/8 p-3 text-[12.5px] text-rose-100">
+            <p className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/8 p-3 text-[0.8125rem] text-rose-100">
               <IconAlertTriangle className="mt-px size-4 flex-none" />
               {error}
             </p>
           ) : blocker ? (
-            <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/8 p-3 text-[12.5px] text-amber-100">
+            <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/8 p-3 text-[0.8125rem] text-amber-100">
               <IconAlertTriangle className="mt-px size-4 flex-none" />
               {blocker}
             </p>
@@ -239,13 +239,13 @@ export function RepairDialog({
 
               {blocked.length > 0 && (
                 <div className="rounded-md border border-amber-500/35 bg-amber-500/8 p-3">
-                  <p className="flex items-center gap-2 text-[12px] font-medium text-amber-100">
+                  <p className="flex items-center gap-2 text-[0.8125rem] font-medium text-amber-100">
                     <IconAlertTriangle className="size-3.5 flex-none" />
                     {blocked.length} left alone
                   </p>
                   <ul className="mt-1.5 flex flex-col gap-1">
                     {blocked.map((entry) => (
-                      <li key={entry.relative_path} className="text-[11.5px] text-amber-50/80">
+                      <li key={entry.relative_path} className="text-[0.8125rem] text-amber-50/80">
                         <span className="text-amber-50">{basename(entry.relative_path)}</span> —{" "}
                         {entry.reason}
                       </li>
@@ -255,7 +255,7 @@ export function RepairDialog({
               )}
 
               {actions.length === 0 && blocked.length === 0 && (
-                <p className="text-[12.5px] text-muted-foreground">
+                <p className="text-[0.8125rem] text-muted-foreground">
                   Nothing is out of place here any more.
                 </p>
               )}
@@ -265,7 +265,7 @@ export function RepairDialog({
 
         {/* `mx-0 mb-0` cancels the footer's `-mx-4 -mb-4`; see restore-dialog. */}
         <DialogFooter className="mx-0 mb-0 items-center gap-2 border-t border-border px-5 py-3 sm:justify-between">
-          <span className="min-w-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="min-w-0 font-mono text-[0.8125rem] text-muted-foreground tabular-nums">
             {undecided > 0
               ? `${undecided} still need a choice`
               : [

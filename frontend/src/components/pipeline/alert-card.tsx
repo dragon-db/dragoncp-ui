@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { errorText } from "@/lib/api-error";
-import { sinceText, TONE_BADGE, type PipelineTone } from "@/lib/pipeline";
+import { TONE_BADGE, type PipelineTone } from "@/lib/pipeline";
 import type { Alert } from "@/lib/sync-types";
 import { useAlertAction } from "@/hooks/useSync";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
   IconCircleCheck,
   IconShieldExclamation,
 } from "@tabler/icons-react";
+import { ago } from "@/lib/time";
 
 const SEVERITY_TONE: Record<string, PipelineTone> = {
   failure: "crit",
@@ -159,7 +160,7 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
               search={exploreSearch(explore)}
               className="inline-flex items-center gap-1 text-xs font-medium text-brand-hover hover:underline"
             >
-              {explore.filter === "titles" ? "Rename in Explore" : "Open in Explore"}
+              {explore.filter === "titles" ? "Episode titles in Explore" : "Open in Explore"}
               <IconArrowRight className="size-3.5" />
             </Link>
           )}
@@ -177,12 +178,12 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
 
           <span className="ml-auto font-mono text-[10.5px] text-muted-foreground">
             {open
-              ? sinceText(alert.updated_at)
+              ? ago(alert.updated_at)
               : `${CLOSED_AS[alert.state] ?? "Closed"}${
                   alert.resolved_by_name && alert.resolved_by_name !== "system"
                     ? ` by ${alert.resolved_by_name}`
                     : ""
-                } · ${sinceText(alert.resolved_at)}`}
+                } · ${ago(alert.resolved_at)}`}
           </span>
         </div>
       </div>

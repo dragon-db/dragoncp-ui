@@ -22,6 +22,7 @@ import {
   IconHistory,
   IconSearch,
 } from "@tabler/icons-react";
+import { ago, dateTime } from "@/lib/time";
 
 const PAGE_SIZE = 50;
 
@@ -57,21 +58,11 @@ const OUTCOMES = [
 ];
 
 function whenText(iso: string): string {
-  // Stored as UTC by SQLite's CURRENT_TIMESTAMP without a zone marker.
-  const at = new Date(iso.includes("T") ? iso : `${iso.replace(" ", "T")}Z`);
-  if (Number.isNaN(at.getTime())) return iso;
-
-  const seconds = Math.round((Date.now() - at.getTime()) / 1000);
-  if (seconds < 60) return "just now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
-  return at.toLocaleDateString();
+  return ago(iso, { short: true, dateAfterDays: 7 }) || iso;
 }
 
 function exactWhen(iso: string): string {
-  const at = new Date(iso.includes("T") ? iso : `${iso.replace(" ", "T")}Z`);
-  return Number.isNaN(at.getTime()) ? iso : at.toLocaleString();
+  return dateTime(iso) || iso;
 }
 
 export function ActivityPage() {

@@ -462,9 +462,7 @@ class ConfigRouteTests(unittest.TestCase):
         def api_config():
             from flask import jsonify, request
             if request.method == 'GET':
-                return jsonify({
-                    'status': 'success', **service.flat(), **service.describe(),
-                })
+                return jsonify({'status': 'success', **service.describe()})
             saved, refused, errors = service.set_many(request.json or {})
             if errors:
                 return jsonify({'status': 'error', 'message': '; '.join(errors)}), 400
@@ -534,14 +532,11 @@ class ConfigRouteTests(unittest.TestCase):
         keys = [s['key'] for g in body['groups'] for s in g['settings']]
         self.assertIn('WEBSOCKET_TIMEOUT_MINUTES', keys)
 
-    def test_the_flat_shape_the_legacy_ui_reads_is_still_returned(self):
-        """
-        The deprecated compatibility client reads a flat key -> value
-        map and would show an empty settings form without one.
-        """
+    def test_only_the_grouped_shape_is_returned(self):
+        """The retired page's flat key -> value map is gone."""
         body = self.client.get('/api/config').get_json()
-        self.assertEqual(body['REMOTE_IP'], '10.0.0.1')
-        self.assertIn('BACKUP_RETENTION_KEEP', body)
+        self.assertEqual(set(body), {'status', 'groups', 'stores'})
+        self.assertNotIn('REMOTE_IP', body)
 
 
 class StartupLoggingTests(unittest.TestCase):

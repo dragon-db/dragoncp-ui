@@ -4,6 +4,7 @@ import {
   IconArrowBackUp,
   IconArrowRight,
   IconBadgeCc,
+  IconChevronDown,
   IconCircleCheck,
   IconCircleX,
   IconClockHour4,
@@ -56,7 +57,9 @@ import type {
   WordSuggestion,
 } from "@/lib/media-tools-types";
 import { cn } from "@/lib/utils";
-import { timeAgo } from "@/lib/webhook-grouping";
+import { ago } from "@/lib/time";
+import { CodeInName } from "./explore-bits";
+import "./track-edit.css";
 
 /**
  * Edit tracks: tidy track names and remove subtitle tracks, for one file, the
@@ -91,15 +94,21 @@ const MODE_LABEL: Record<NameMode, string> = {
 
 const MODE_HELP: Record<NameMode, string> = {
   keep: "Names stay as they are.",
-  clean: "Drops release groups, sites and credits; keeps SDH, Forced, Commentary.",
-  rewrite: "Built from language and kind: English, English (SDH), Portuguese (Brazil).",
+  clean: "Keeps SDH, Forced and Commentary. Drops credits and sites.",
+  rewrite: "Uses language and kind, such as English (SDH).",
   clear: "No name. Players show the language and format instead.",
+};
+
+const TITLE_HELP: Record<TitleMode, string> = {
+  keep: "Stays as it is.",
+  clean: "Keeps plain titles. Clears release names and credits.",
+  clear: "Cleared in every file, even a plain name.",
 };
 
 const VIDEO_HELP: Partial<Record<NameMode, string>> = {
   keep: "Names stay as they are.",
   clean: "Drops release groups, sites and credits.",
-  clear: "No name. Video names are almost always encoder credits.",
+  clear: "Removes the video track name.",
 };
 
 export function TrackEditDialog({
@@ -118,8 +127,9 @@ export function TrackEditDialog({
   jobId: string | null;
   onJobStarted: (jobId: string) => void;
 }) {
+  const [pane, setPane] = useState<"options" | "preview">("options");
   const [names, setNames] = useState<EditRecipe["names"]>(DEFAULT_NAMES);
-  const [title, setTitle] = useState<TitleMode>("clear");
+  const [title, setTitle] = useState<TitleMode>("clean");
   const [channels, setChannels] = useState(false);
   // null until the operator ticks or unticks a word: until then the ticks
   // are the ones the media server suggests (release group, words removed
@@ -199,6 +209,7 @@ export function TrackEditDialog({
   };
 
   const backToEdit = () => {
+    setPane("options");
     setOverrides({});
     setWatching(null);
     setPhase("edit");
@@ -224,18 +235,31 @@ export function TrackEditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(92vh,940px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl">
-        <DialogHeader className="gap-1 border-b border-border px-5 py-4 pr-12">
-          <p className="font-mono text-[10px] tracking-[0.14em] text-foreground-3 uppercase">
-            Edit tracks
-          </p>
-          <DialogTitle className="font-display text-[17px] leading-tight font-semibold">
+      <DialogContent
+        className="ex-dialog track-editor flex flex-col gap-0 overflow-hidden p-0"
+        data-pane={phase === "confirm" ? "preview" : pane}
+      >
+        <DialogHeader className="gap-1 border-b border-border bg-sidebar px-4 py-3 pr-12">
+          <div className="flex flex-wrap items-center gap-2 text-[0.8125rem] text-foreground-2">
+            <span>Edit tracks</span>
+            {scope && (
+              <span className="rounded border border-violet-400/40 bg-violet-400/10 px-1.5 text-violet-200">
+                {scope.label}
+              </span>
+            )}
+            {phase !== "job" && data?.test_mode && (
+              <span className="inline-flex items-center gap-1 text-amber-300">
+                <IconFlask className="size-4" aria-hidden />
+                Test mode · No files will change
+              </span>
+            )}
+          </div>
+          <DialogTitle className="leading-tight" title={scope?.title}>
             {scope?.title}
-            {scope && <span className="text-brand-hover"> · {scope.label}</span>}
           </DialogTitle>
-          <DialogDescription className="text-[12.5px]">
-            Tidy track names and remove subtitles on the media server. Nothing changes until you
-            press Apply, and Undo puts it back.
+          <DialogDescription className="sr-only">
+            Review changes to track names, embedded titles and subtitles before applying them. Undo
+            is available after an edit.
           </DialogDescription>
         </DialogHeader>
 
@@ -250,8 +274,26 @@ export function TrackEditDialog({
           />
         ) : (
           <>
-            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[340px_minmax(0,1fr)] lg:overflow-hidden">
-              <aside className="flex flex-col gap-5 border-border px-5 py-4 lg:overflow-y-auto lg:border-r">
+            {phase === "edit" && (
+              <div role="group" aria-label="Track editor" className="track-switch">
+                <button
+                  type="button"
+                  aria-pressed={pane === "options"}
+                  onClick={() => setPane("options")}
+                >
+                  Options
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={pane === "preview"}
+                  onClick={() => setPane("preview")}
+                >
+                  Preview{data && !settling && ` · ${data.totals.changed_files} changed`}
+                </button>
+              </div>
+            )}
+            <div className="track-body">
+              <aside className="track-options" aria-label="Track options">
                 <NamesSection
                   names={names}
                   onNames={setNames}
@@ -274,7 +316,7 @@ export function TrackEditDialog({
                 />
                 <ReplaceSection rules={rules} onRules={setRules} />
               </aside>
-              <section className="flex min-h-0 flex-col lg:overflow-y-auto">
+              <section className="track-preview" aria-label="Edit preview">
                 {lastEdit?.can_undo && (
                   <LastEditStrip
                     job={lastEdit}
@@ -288,7 +330,6 @@ export function TrackEditDialog({
                     preview.isError ? errorText(preview.error, "Could not read the files.") : null
                   }
                   settling={settling}
-                  codes={scope?.codes ?? {}}
                   onRename={(path, key, name) => setOverride(path, key, { name })}
                   onRemove={(path, key, value) => setOverride(path, key, { remove: value })}
                   onRetry={() => void preview.refetch()}
@@ -296,6 +337,14 @@ export function TrackEditDialog({
               </section>
             </div>
 
+            <div className="track-next">
+              <Button size="sm" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button size="sm" onClick={() => setPane("preview")}>
+                Preview changes <IconArrowRight className="size-4" />
+              </Button>
+            </div>
             <Footer
               preview={data ?? null}
               ready={ready}
@@ -324,10 +373,8 @@ export function TrackEditDialog({
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: React.ReactNode }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
-      <p className="font-mono text-[10px] font-semibold tracking-[0.14em] text-foreground-3 uppercase">
-        {children}
-      </p>
-      {hint && <span className="text-[11px] text-foreground-3">{hint}</span>}
+      <p className="text-[0.9375rem] text-foreground">{children}</p>
+      {hint && <span className="text-[0.8125rem] text-foreground-3">{hint}</span>}
     </div>
   );
 }
@@ -347,7 +394,7 @@ function Segmented<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className="flex rounded-md border border-border bg-well p-0.5"
+      className="flex min-w-0 rounded-lg border border-border bg-well p-0.5"
     >
       {options.map((option) => (
         <button
@@ -357,9 +404,9 @@ function Segmented<T extends string>({
           aria-checked={value === option}
           onClick={() => onChange(option)}
           className={cn(
-            "h-7 flex-1 rounded-[5px] px-2 text-[12px] font-medium transition-colors",
+            "min-h-7 flex-auto rounded-[5px] px-1 text-[0.8125rem] transition-colors",
             value === option
-              ? "bg-elevated text-foreground shadow-[0_1px_0_rgba(255,255,255,0.04),0_2px_8px_-4px_rgba(0,0,0,0.6)]"
+              ? "bg-brand/20 text-foreground ring-1 ring-brand/55 ring-inset"
               : "text-muted-foreground hover:text-foreground"
           )}
         >
@@ -391,8 +438,8 @@ function NamesSection({
     Icon: typeof IconMovie,
     options: readonly NameMode[]
   ) => (
-    <div className="flex flex-col gap-1.5">
-      <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+    <div className="track-choice">
+      <p className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-foreground">
         <Icon className="size-3.5 text-muted-foreground" aria-hidden />
         {label}
       </p>
@@ -402,7 +449,7 @@ function NamesSection({
         options={options}
         onChange={(mode) => onNames({ ...names, [kind]: mode } as EditRecipe["names"])}
       />
-      <p className="text-[11px] leading-snug text-foreground-3">
+      <p className="text-[0.8125rem] leading-snug text-foreground-3">
         {kind === "video" ? VIDEO_HELP[names[kind]] : MODE_HELP[names[kind]]}
       </p>
     </div>
@@ -413,24 +460,25 @@ function NamesSection({
       {row("video", "Video", IconMovie, ["keep", "clean", "clear"])}
       {row("audio", "Audio", IconVolume, ["keep", "clean", "rewrite", "clear"])}
       {names.audio === "rewrite" && (
-        <label className="-mt-1 flex items-center gap-2 text-[12px] text-foreground-2">
+        <label className="-mt-1 flex items-center gap-2 text-[0.8125rem] text-foreground-2">
           <Checkbox checked={channels} onCheckedChange={(value) => onChannels(Boolean(value))} />
           Add the channels: English 5.1
         </label>
       )}
       {row("subtitles", "Subtitles", IconBadgeCc, ["keep", "clean", "rewrite", "clear"])}
-      <div className="flex flex-col gap-1.5">
-        <p className="text-[12.5px] font-medium text-foreground">File title</p>
+      <div className="track-choice">
+        <p className="flex items-center gap-1.5 text-[0.8125rem] text-foreground">
+          <IconFileText className="size-3.5 text-muted-foreground" aria-hidden />
+          Embedded title
+        </p>
         <Segmented
-          label="File title"
+          label="Embedded title"
           value={title}
-          options={["keep", "clear"] as const}
+          options={["keep", "clean", "clear"] as const}
           onChange={onTitle}
         />
-        <p className="text-[11px] leading-snug text-foreground-3">
-          {title === "clear"
-            ? "Usually the release name. Jellyfin names episodes from their file and metadata."
-            : "The title inside the file stays as it is."}
+        <p className="text-[0.8125rem] leading-snug text-foreground-3">
+          {TITLE_HELP[title]} Filenames stay the same.
         </p>
       </div>
     </section>
@@ -489,9 +537,9 @@ function WordsSection({
   return (
     <section className="flex flex-col gap-2.5">
       <SectionTitle hint={words ? `${words.length} ticked` : null}>Words to remove</SectionTitle>
-      <p className="-mt-1 text-[11px] leading-snug text-foreground-3">
-        Removed from every name with the brackets around them. Pre-ticked: release groups and
-        credits in brackets, and words you removed before.
+      <p className="-mt-1 text-[0.8125rem] leading-snug text-foreground-3">
+        Selected words and their brackets are removed. Suggested ticks include release groups,
+        credits and past choices.
       </p>
       {loading ? (
         <div className="flex flex-wrap gap-1.5">
@@ -500,7 +548,9 @@ function WordsSection({
           ))}
         </div>
       ) : list.length === 0 ? (
-        <p className="text-[12px] text-muted-foreground italic">No release words in these names.</p>
+        <p className="text-[0.8125rem] text-muted-foreground italic">
+          No release words in these names.
+        </p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {shown.map((s) => {
@@ -513,7 +563,7 @@ function WordsSection({
                 title={`${SOURCE_HINT[s.source]}${s.files ? ` · ${s.files} file${s.files === 1 ? "" : "s"}` : ""}`}
                 onClick={() => toggle(s.word)}
                 className={cn(
-                  "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] transition-colors",
+                  "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[0.8125rem] transition-colors",
                   on
                     ? "border-brand/50 bg-brand/15 text-foreground"
                     : "border-border text-muted-foreground hover:border-foreground-3 hover:text-foreground"
@@ -526,7 +576,7 @@ function WordsSection({
                 )}
                 <span className="truncate font-mono">{s.word}</span>
                 {s.files > 0 && (
-                  <span className="font-mono text-[10px] text-foreground-3">{s.files}</span>
+                  <span className="font-mono text-[0.8125rem] text-foreground-3">{s.files}</span>
                 )}
               </button>
             );
@@ -535,7 +585,7 @@ function WordsSection({
             <button
               type="button"
               onClick={() => setAll((v) => !v)}
-              className="px-1 text-[12px] font-medium text-brand-hover hover:underline"
+              className="px-1 text-[0.8125rem] font-medium text-brand-hover hover:underline"
             >
               {all ? "Fewer" : `${list.length - 14} more`}
             </button>
@@ -553,7 +603,7 @@ function WordsSection({
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           placeholder="Add a word"
-          className="h-8 text-[12.5px]"
+          className="h-8 text-[0.8125rem]"
           maxLength={60}
         />
         <Button type="submit" size="sm" variant="outline" className="h-8" disabled={!draft.trim()}>
@@ -594,7 +644,9 @@ function RemoveSection({
       {loading ? (
         <Skeleton className="h-20 w-full" />
       ) : groups.length === 0 ? (
-        <p className="text-[12px] text-muted-foreground italic">These files have no subtitles.</p>
+        <p className="text-[0.8125rem] text-muted-foreground italic">
+          These files have no subtitles.
+        </p>
       ) : (
         <ul className="flex flex-col overflow-hidden rounded-lg border border-border">
           {sorted.map((group) => {
@@ -603,7 +655,7 @@ function RemoveSection({
               <li key={group.key} className="border-b border-border/70 last:border-b-0">
                 <label
                   className={cn(
-                    "flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12.5px] transition-colors",
+                    "flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[0.8125rem] transition-colors",
                     on ? "bg-rose-500/8" : "hover:bg-accent"
                   )}
                 >
@@ -615,12 +667,7 @@ function RemoveSection({
                       )
                     }
                   />
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate",
-                      on ? "text-rose-200" : "text-foreground"
-                    )}
-                  >
+                  <span className={cn("min-w-0 flex-1", on ? "text-rose-200" : "text-foreground")}>
                     {group.language}
                     {group.kind !== "full" && (
                       <span className="ml-1.5 text-foreground-3">· {group.kind_label}</span>
@@ -629,12 +676,12 @@ function RemoveSection({
                   {group.default_tracks > 0 && (
                     <span
                       title="Players pick this subtitle by default"
-                      className="flex-none rounded border border-brand/40 bg-brand/12 px-1 font-mono text-[9.5px] leading-[14px] text-brand-foreground"
+                      className="flex-none rounded border border-brand/40 bg-brand/12 px-1 font-mono text-[0.8125rem] leading-[14px] text-brand-foreground"
                     >
                       default
                     </span>
                   )}
-                  <span className="flex-none font-mono text-[10.5px] text-foreground-3">
+                  <span className="flex-none font-mono text-[0.8125rem] text-foreground-3">
                     {group.files} file{group.files === 1 ? "" : "s"}
                   </span>
                 </label>
@@ -643,9 +690,8 @@ function RemoveSection({
           })}
         </ul>
       )}
-      <p className="text-[11px] leading-snug text-foreground-3">
-        Removing a track rewrites the file. The original is kept in Backups. Fonts and chapters
-        always stay.
+      <p className="text-[0.8125rem] leading-snug text-foreground-3">
+        Removal rewrites the file and keeps the original in Backups. Fonts and chapters stay.
       </p>
     </section>
   );
@@ -673,11 +719,11 @@ function ReplaceSection({
         aria-expanded={open}
       >
         <SectionTitle>Find and replace</SectionTitle>
-        <span className="text-[11px] text-brand-hover">{open ? "Hide" : "Show"}</span>
+        <span className="text-[0.8125rem] text-brand-hover">{open ? "Hide" : "Show"}</span>
       </button>
       {open && (
         <>
-          <p className="-mt-1 text-[11px] leading-snug text-foreground-3">
+          <p className="-mt-1 text-[0.8125rem] leading-snug text-foreground-3">
             Runs on the new names, in order. Leave “with” empty to delete the text.
           </p>
           {rules.map((rule, index) => (
@@ -687,7 +733,7 @@ function ReplaceSection({
                   value={rule.find}
                   onChange={(event) => update(index, { find: event.target.value })}
                   placeholder="Find"
-                  className="h-8 font-mono text-[12px]"
+                  className="h-8 font-mono text-[0.8125rem]"
                   maxLength={200}
                 />
                 <IconArrowRight className="size-3.5 flex-none text-foreground-3" aria-hidden />
@@ -695,7 +741,7 @@ function ReplaceSection({
                   value={rule.replace}
                   onChange={(event) => update(index, { replace: event.target.value })}
                   placeholder="with"
-                  className="h-8 font-mono text-[12px]"
+                  className="h-8 font-mono text-[0.8125rem]"
                   maxLength={200}
                 />
                 <button
@@ -707,7 +753,7 @@ function ReplaceSection({
                   <IconTrash className="size-3.5" />
                 </button>
               </div>
-              <label className="flex items-center gap-2 text-[11.5px] text-foreground-3">
+              <label className="flex items-center gap-2 text-[0.8125rem] text-foreground-3">
                 <Checkbox
                   checked={rule.regex}
                   onCheckedChange={(value) => update(index, { regex: Boolean(value) })}
@@ -720,7 +766,7 @@ function ReplaceSection({
             <Button
               size="sm"
               variant="outline"
-              className="h-7 self-start text-[12px]"
+              className="h-7 self-start text-[0.8125rem]"
               onClick={() => onRules([...rules, { find: "", replace: "", regex: false }])}
             >
               <IconPlus className="size-3.5" />
@@ -745,19 +791,19 @@ function LastEditStrip({
   undoing: boolean;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-well px-5 py-2.5 text-[12px]">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-well px-5 py-2.5 text-[0.8125rem]">
       <IconClockHour4 className="size-4 flex-none text-muted-foreground" aria-hidden />
       <span className="min-w-0 flex-1 text-foreground-2">
         Last edit of this title: {job.summary ?? `${job.done} files`}{" "}
         <span className="text-foreground-3">
-          {timeAgo(job.finished_at ?? job.started_at)}
+          {ago(job.finished_at ?? job.started_at, { short: true })}
           {job.actor ? ` · ${job.actor}` : ""}
         </span>
       </span>
       <Button
         size="sm"
         variant="outline"
-        className="h-7 text-[12px]"
+        className="h-7 text-[0.8125rem]"
         onClick={onUndo}
         disabled={undoing}
       >
@@ -772,7 +818,6 @@ function PreviewPane({
   preview,
   error,
   settling,
-  codes,
   onRename,
   onRemove,
   onRetry,
@@ -780,7 +825,6 @@ function PreviewPane({
   preview: EditPreview | null;
   error: string | null;
   settling: boolean;
-  codes: Record<string, string>;
   onRename: (path: string, key: string, name: string | null | undefined) => void;
   onRemove: (path: string, key: string, value: boolean | undefined) => void;
   onRetry: () => void;
@@ -789,8 +833,8 @@ function PreviewPane({
   if (error && !preview) {
     return (
       <div className="m-5 flex flex-col items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/8 px-4 py-3">
-        <p className="text-[12.5px] text-rose-200">{error}</p>
-        <Button size="sm" variant="outline" className="h-7 text-[12px]" onClick={onRetry}>
+        <p className="text-[0.8125rem] text-rose-200">{error}</p>
+        <Button size="sm" variant="outline" className="h-7 text-[0.8125rem]" onClick={onRetry}>
           <IconRefresh className="size-3.5" />
           Try again
         </Button>
@@ -800,7 +844,7 @@ function PreviewPane({
   if (!preview) {
     return (
       <div className="flex flex-col gap-3 px-5 py-4">
-        <p className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+        <p className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
           <IconLoader2 className="size-4 animate-spin" />
           Reading the files on the media server…
         </p>
@@ -813,45 +857,50 @@ function PreviewPane({
   const t = preview.totals;
   const changing = preview.files.filter((f) => f.action !== "none" || f.blocked);
   const unchanged = preview.files.length - changing.length;
-  const visible = everything ? preview.files : changing;
+  const visible = everything || !changing.length ? preview.files : changing;
 
   return (
-    <div
-      className={cn("flex flex-col gap-3 px-5 py-4 transition-opacity", settling && "opacity-60")}
-    >
-      {preview.test_mode && (
-        <p className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-[12px] text-amber-100">
-          <IconFlask className="mt-px size-4 flex-none text-amber-300" aria-hidden />
-          Test mode is on: Apply rehearses every step and writes nothing.
-        </p>
-      )}
+    <div className={cn("flex flex-col gap-3 p-4 transition-opacity", settling && "opacity-60")}>
       {preview.blocker && (
-        <p className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/8 px-3 py-2 text-[12px] text-rose-100">
+        <p className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/8 px-3 py-2 text-[0.8125rem] text-rose-100">
           <IconAlertTriangle className="mt-px size-4 flex-none text-rose-300" aria-hidden />
           {preview.blocker}
         </p>
       )}
 
-      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div>
-          <p className="font-display text-[15px] font-semibold text-foreground">
+          <p role="status" className="text-[0.9375rem] text-foreground">
             {t.changed_files === 0
-              ? "Nothing would change"
+              ? t.blocked > 0
+                ? "No changes available"
+                : `${t.files} file${t.files === 1 ? "" : "s"} unchanged`
               : `${t.changed_files} of ${t.files} file${t.files === 1 ? "" : "s"} change`}
             {settling && (
               <IconLoader2 className="ml-2 inline size-3.5 animate-spin text-muted-foreground" />
             )}
           </p>
-          <p className="mt-0.5 flex flex-wrap gap-x-3 text-[12px] text-foreground-3">
-            {t.renames > 0 && <span>{t.renames} names</span>}
-            {t.title_changes > 0 && <span>{t.title_changes} file titles</span>}
+          <p className="mt-0.5 flex flex-wrap gap-x-3 text-[0.8125rem] text-foreground-3">
+            {!changing.length && !everything && <span>Choose a track to edit its name.</span>}
+            {t.renames > 0 && (
+              <span className="text-sky-300">
+                {t.renames} {t.renames === 1 ? "name" : "names"}
+              </span>
+            )}
+            {t.title_changes > 0 && (
+              <span>
+                {t.title_changes} embedded {t.title_changes === 1 ? "title" : "titles"}
+              </span>
+            )}
             {t.removals > 0 && (
-              <span className="text-rose-300">{t.removals} subtitles removed</span>
+              <span className="text-rose-300">
+                {t.removals} subtitle{t.removals === 1 ? "" : "s"} removed
+              </span>
             )}
             {t.blocked > 0 && <span className="text-amber-300">{t.blocked} can’t be edited</span>}
           </p>
         </div>
-        <label className="flex items-center gap-2 text-[12px] text-foreground-3">
+        <label className="flex items-center gap-2 text-[0.8125rem] text-foreground-3">
           <Checkbox
             checked={everything}
             onCheckedChange={(value) => setEverything(Boolean(value))}
@@ -861,7 +910,7 @@ function PreviewPane({
       </div>
 
       {t.remux_files > 0 ? (
-        <p className="rounded-lg border border-border bg-well px-3 py-2 text-[12px] leading-snug text-foreground-2">
+        <p className="rounded-lg border border-border bg-well px-3 py-2 text-[0.8125rem] leading-snug text-foreground-2">
           <span className="font-medium text-foreground">
             {t.remux_files} file{t.remux_files === 1 ? "" : "s"} rewritten
           </span>{" "}
@@ -871,25 +920,25 @@ function PreviewPane({
           {t.propedit_files > 0 && ` The other ${t.propedit_files} are edited in place in seconds.`}
         </p>
       ) : t.propedit_files > 0 ? (
-        <p className="text-[12px] text-foreground-3">
+        <p className="text-[0.8125rem] text-foreground-3">
           Names only: edited in place, a few seconds for all of them.
         </p>
       ) : null}
 
       <ul className="flex flex-col gap-2">
-        {visible.map((file) => (
+        {visible.map((file, index) => (
           <FileCard
             key={file.path}
             file={file}
-            code={codes[file.path]}
+            initiallyExpanded={!changing.length && index === 0}
             everything={everything}
             onRename={(key, name) => onRename(file.path, key, name)}
             onRemove={(key, value) => onRemove(file.path, key, value)}
           />
         ))}
       </ul>
-      {!everything && unchanged > 0 && (
-        <p className="text-[12px] text-foreground-3">
+      {!everything && changing.length > 0 && unchanged > 0 && (
+        <p className="text-[0.8125rem] text-foreground-3">
           {unchanged} file{unchanged === 1 ? "" : "s"} would not change.
         </p>
       )}
@@ -912,34 +961,43 @@ const ACTION_TAG: Record<EditFile["action"], { text: string; tone: string }> = {
 
 function FileCard({
   file,
-  code,
+  initiallyExpanded,
   everything,
   onRename,
   onRemove,
 }: {
   file: EditFile;
-  code?: string;
+  initiallyExpanded: boolean;
   everything: boolean;
   onRename: (key: string, name: string | null | undefined) => void;
   onRemove: (key: string, value: boolean | undefined) => void;
 }) {
-  const tracks = everything
+  const [expanded, setExpanded] = useState(initiallyExpanded);
+  const compact = !everything && !file.blocked && file.action === "none";
+  const showAll = everything || (compact && expanded);
+  const tracks = showAll
     ? file.tracks
     : file.tracks.filter((t) => t.changed || t.remove || t.overridden);
   const tag = ACTION_TAG[file.action];
   return (
     <li className="overflow-hidden rounded-lg border border-border bg-card">
-      <div className="flex items-center gap-2.5 border-b border-border/70 px-3 py-2">
-        {code && (
-          <span className="flex-none font-mono text-[11.5px] font-semibold text-brand-hover">
-            {code}
-          </span>
-        )}
-        <span className="min-w-0 flex-1 truncate text-[12px] text-foreground-2" title={file.name}>
-          {file.name}
+      <div className="track-file-heading">
+        <span className="min-w-0 flex-1 text-[0.8125rem] text-foreground" title={file.name}>
+          <CodeInName name={file.name} />
         </span>
-        {file.blocked ? (
-          <span className="flex-none rounded border border-amber-500/40 bg-amber-500/12 px-1.5 font-mono text-[10px] leading-[16px] text-amber-200">
+        {compact ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={`Tracks in ${file.name}`}
+            onClick={() => setExpanded(!expanded)}
+            className="inline-flex shrink-0 items-center gap-1 text-[0.8125rem] text-sky-300"
+          >
+            {file.tracks.length} {file.tracks.length === 1 ? "track" : "tracks"}
+            <IconChevronDown className={cn("size-4", expanded && "rotate-180")} aria-hidden />
+          </button>
+        ) : file.blocked ? (
+          <span className="flex-none rounded border border-amber-500/40 bg-amber-500/12 px-1.5 font-mono text-[0.8125rem] leading-[16px] text-amber-200">
             Can’t edit
           </span>
         ) : (
@@ -952,7 +1010,7 @@ function FileCard({
                 : undefined
             }
             className={cn(
-              "flex-none rounded border px-1.5 font-mono text-[10px] leading-[16px]",
+              "flex-none rounded border px-1.5 font-mono text-[0.8125rem] leading-[16px]",
               tag.tone
             )}
           >
@@ -961,13 +1019,13 @@ function FileCard({
         )}
       </div>
       {file.blocked ? (
-        <p className="px-3 py-2 text-[12px] text-amber-200/90">{file.blocked}</p>
-      ) : (
-        <div className="flex flex-col py-1">
-          {(file.title.changed || everything) && (
+        <p className="px-3 py-2 text-[0.8125rem] text-amber-200/90">{file.blocked}</p>
+      ) : compact && !expanded ? null : (
+        <div className="flex flex-col border-t border-border py-1">
+          {(file.title.changed || showAll) && (
             <NameRow
               icon={<IconFileText className="size-4 flex-none text-muted-foreground" aria-hidden />}
-              meta="File title"
+              meta="Embedded title"
               oldName={file.title.old}
               newName={file.title.new}
               changed={file.title.changed}
@@ -982,7 +1040,7 @@ function FileCard({
             />
           ))}
           {tracks.length === 0 && !file.title.changed && (
-            <p className="px-3 py-1.5 text-[12px] text-foreground-3">No track changes.</p>
+            <p className="px-3 py-1.5 text-[0.8125rem] text-foreground-3">No track changes.</p>
           )}
         </div>
       )}
@@ -1069,15 +1127,15 @@ function NameRow({
   return (
     <div
       className={cn(
-        "group/row grid grid-cols-[20px_minmax(0,1fr)] items-start gap-x-2 gap-y-0.5 px-3 py-1.5 sm:grid-cols-[20px_150px_minmax(0,1fr)_auto]",
+        "track-row group/row grid items-start gap-x-2 gap-y-0.5 px-3 py-2",
         removed && "bg-rose-500/[0.06]"
       )}
     >
       <span className="mt-0.5">{icon}</span>
-      <span className="mt-px truncate text-[11.5px] text-foreground-3 sm:text-[12px]" title={meta}>
+      <span className="mt-px text-[0.8125rem] text-foreground-3" title={meta}>
         {meta}
       </span>
-      <div className="col-start-2 min-w-0 text-[12.5px] sm:col-start-3">
+      <div className="track-name min-w-0 text-[0.8125rem]">
         {editing ? (
           <form
             className="flex items-center gap-1.5"
@@ -1098,10 +1156,10 @@ function NameRow({
                 }
               }}
               placeholder="No name"
-              className="h-7 text-[12.5px]"
+              className="h-7 text-[0.8125rem]"
               maxLength={200}
             />
-            <Button type="submit" size="sm" className="h-7 px-2 text-[12px]">
+            <Button type="submit" size="sm" className="h-7 px-2 text-[0.8125rem]">
               Set
             </Button>
           </form>
@@ -1110,7 +1168,7 @@ function NameRow({
             <span className="break-words text-rose-200/80 line-through decoration-rose-300/60">
               {oldName ?? "no name"}
             </span>
-            <span className="rounded border border-rose-500/40 bg-rose-500/12 px-1 font-mono text-[9.5px] leading-[14px] text-rose-200">
+            <span className="rounded border border-rose-500/40 bg-rose-500/12 px-1 font-mono text-[0.8125rem] leading-[14px] text-rose-200">
               removed
             </span>
           </span>
@@ -1120,15 +1178,15 @@ function NameRow({
               {oldName ?? "no name"}
             </span>
             <IconArrowRight className="size-3 flex-none self-center text-brand-hover" aria-hidden />
-            <span className="font-medium break-words text-foreground">{newName ?? <NoName />}</span>
-            {overridden && <span className="font-mono text-[9.5px] text-sky-300">by hand</span>}
+            <span className="break-words text-emerald-200">{newName ?? <NoName />}</span>
+            {overridden && <span className="font-mono text-[0.8125rem] text-sky-300">by hand</span>}
           </span>
         ) : (
           <span className="break-words text-foreground-2">{oldName ?? <NoName />}</span>
         )}
       </div>
       {!editing && (onRename || onRemove) && (
-        <div className="col-start-2 flex items-center gap-1 sm:col-start-4 sm:row-start-1 pointer-fine:opacity-0 pointer-fine:group-hover/row:opacity-100 pointer-fine:focus-within:opacity-100">
+        <div className="track-controls flex flex-wrap items-center gap-1">
           {onRename && !removed && (
             <button
               type="button"
@@ -1136,7 +1194,7 @@ function NameRow({
                 setDraft(newName ?? "");
                 setEditing(true);
               }}
-              className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[0.8125rem] text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <IconPencil className="size-3" />
               Name
@@ -1147,7 +1205,7 @@ function NameRow({
               type="button"
               onClick={() => onRemove(!removed)}
               className={cn(
-                "inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-accent",
+                "inline-flex h-6 items-center gap-1 rounded px-1.5 text-[0.8125rem] hover:bg-accent",
                 removed ? "text-foreground" : "text-muted-foreground hover:text-rose-200"
               )}
             >
@@ -1162,7 +1220,7 @@ function NameRow({
                 onRename(undefined);
                 onRemove?.(undefined);
               }}
-              className="inline-flex h-6 items-center rounded px-1.5 text-[11px] text-sky-300 hover:bg-accent"
+              className="inline-flex h-6 items-center rounded px-1.5 text-[0.8125rem] text-sky-300 hover:bg-accent"
             >
               Reset
             </button>
@@ -1196,23 +1254,23 @@ function Footer({
   const files = t?.changed_files ?? 0;
   const verb = preview?.test_mode ? "Rehearse" : "Apply to";
   return (
-    <div className="flex flex-none flex-col gap-2 border-t border-border bg-well px-5 py-3 sm:flex-row sm:items-center">
+    <div className="track-footer flex flex-none flex-col gap-2 border-t border-border bg-well px-4 py-3 sm:flex-row sm:items-center">
       {confirming && t ? (
-        <p className="flex-1 text-[12.5px] leading-snug text-amber-100">
+        <p className="flex-1 text-[0.8125rem] leading-snug text-amber-100">
           <IconAlertTriangle className="mr-1.5 inline size-4 text-amber-300" aria-hidden />
           Rewrites {t.remux_files} file{t.remux_files === 1 ? "" : "s"} (
-          {formatBytes(t.remux_bytes)}, about {duration(t.remux_seconds)}). Each original is kept in
+          {formatBytes(t.remux_bytes)}, {duration(t.remux_seconds)}). Each original is kept in
           Backups, and syncs into this title wait until it finishes.
         </p>
       ) : (
-        <p className="flex-1 text-[12px] text-foreground-3">
+        <p className="flex-1 text-[0.8125rem] text-foreground-3">
           {!preview
             ? "Reading the files…"
             : preview.blocker
               ? "Apply is not available right now."
               : files
                 ? `Every file is checked again just before it is edited.`
-                : "Change a choice on the left to see what would happen."}
+                : "Adjust the options or edit a track in the preview."}
         </p>
       )}
       <div className="flex flex-none justify-end gap-2">
@@ -1262,7 +1320,7 @@ function JobView({
 }) {
   if (!job) {
     return (
-      <div className="flex flex-1 items-center justify-center gap-2 text-[12.5px] text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center gap-2 text-[0.8125rem] text-muted-foreground">
         <IconLoader2 className="size-4 animate-spin" />
         Starting…
       </div>
@@ -1288,7 +1346,7 @@ function JobView({
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <section className={cn("rounded-lg border px-4 py-3", box)}>
-          <p className="flex items-center gap-2 font-display text-[14.5px] font-semibold text-foreground">
+          <p className="flex items-center gap-2 font-display text-[14.5px] font-medium text-foreground">
             {running ? (
               <IconLoader2 className="size-[18px] animate-spin text-brand-hover" />
             ) : job.status === "done" ? (
@@ -1310,12 +1368,12 @@ function JobView({
             />
           </div>
           {running && (
-            <p className="mt-2 text-[12px] text-foreground-3">
+            <p className="mt-2 text-[0.8125rem] text-foreground-3">
               You can close this window. The edit carries on, and Explore tells you when it ends.
             </p>
           )}
           {!running && job.undone_by && (
-            <p className="mt-2 text-[12px] text-foreground-3">This edit has been undone.</p>
+            <p className="mt-2 text-[0.8125rem] text-foreground-3">This edit has been undone.</p>
           )}
         </section>
 
@@ -1328,18 +1386,18 @@ function JobView({
                 <div className="flex items-center gap-2.5">
                   <meta.Icon className={cn("size-4 flex-none", meta.tone)} aria-hidden />
                   {codes[file.path] && (
-                    <span className="flex-none font-mono text-[11.5px] font-semibold text-brand-hover">
+                    <span className="flex-none font-mono text-[0.8125rem] font-medium text-brand-hover">
                       {codes[file.path]}
                     </span>
                   )}
                   <span
-                    className="min-w-0 flex-1 truncate text-[12px] text-foreground-2"
+                    className="min-w-0 flex-1 text-[0.8125rem] text-foreground"
                     title={file.name}
                   >
                     {file.name}
                   </span>
                   {current && file.action === "remux" && (
-                    <span className="flex-none font-mono text-[11px] text-foreground-3">
+                    <span className="flex-none font-mono text-[0.8125rem] text-foreground-3">
                       {job.current?.progress ?? 0}%
                     </span>
                   )}
@@ -1347,7 +1405,7 @@ function JobView({
                 {file.message && (
                   <p
                     className={cn(
-                      "pl-[26px] text-[11.5px] leading-snug",
+                      "pl-[26px] text-[0.8125rem] leading-snug",
                       file.status === "failed"
                         ? "text-rose-200"
                         : file.status === "skipped"

@@ -47,6 +47,7 @@ from services.renames.naming import is_placeholder
 from services.sync_engine import stages as S
 from services.sync_engine.coverage import last_copies
 from services.sync_engine.units import unit_key
+import timeutil
 
 #: Media types that come from Sonarr. Anime is a separate library here but the
 #: same service upstream, which is why source and media_type are separate
@@ -1410,28 +1411,13 @@ def _status(label: str, detail: str, tone: str) -> Dict[str, Any]:
 
 def _parse_iso(value) -> Optional[datetime]:
     """A service timestamp, or None. Never raises on a shape it did not expect."""
-    if not value:
-        return None
-    try:
-        text = str(value).replace('Z', '+00:00')
-        parsed = datetime.fromisoformat(text)
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
-        return None
+    return timeutil.parse(value, assume='utc')
 
 
 def _parse_local(value) -> Optional[datetime]:
-    """A timestamp written in this machine's local time with no zone — the
-    transfers table's — as an aware moment."""
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    return parsed.astimezone(timezone.utc)
+    """A transfers-table timestamp as an aware moment: `start_time` and
+    `end_time` are server local with no zone, `created_at` is SQLite's UTC."""
+    return timeutil.parse(value)
 
 
 def _int_or_none(value) -> Optional[int]:
@@ -1473,7 +1459,7 @@ def _nested_reason(first: Dict[str, Any]) -> str:
             f"{'is' if count == 1 else 'are'} {where}")
 
 def _when(moment: Optional[datetime]) -> str:
-    return moment.astimezone().strftime('%Y-%m-%d %H:%M') if moment else ''
+    return timeutil.date_time(moment) if moment else ''
 
 
 def _sync_lookup(synced: Dict[str, datetime], folder: Optional[Dict[str, Any]]) \

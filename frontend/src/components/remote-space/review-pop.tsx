@@ -10,6 +10,7 @@ import {
   useSpaceReview,
 } from "@/hooks/useRemoteSpace";
 import { errorText } from "@/lib/api-error";
+import { applyLabel } from "@/lib/rename-types";
 import {
   RUN_STEPS,
   type JobItem,
@@ -443,10 +444,10 @@ function Review({
                         onClick={() => renameFirst(item)}
                       >
                         {rename.isPending && rename.variables === item.key
-                          ? "Renaming…"
+                          ? "Applying…"
                           : data.rehearsal
-                            ? `Rehearse renaming ${item.titles.ready}`
-                            : `Rename ${item.titles.ready} first`}
+                            ? `Rehearse ${item.titles.ready} ${item.titles.ready === 1 ? "title" : "titles"}`
+                            : `${applyLabel(item.titles.ready)} first`}
                       </button>
                       <p className="r">
                         Renames the files on the media server and Sonarr's copies, then checks

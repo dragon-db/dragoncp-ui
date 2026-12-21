@@ -16,7 +16,12 @@ export type BackupLibrary = "movies" | "shows" | "anime";
 export type CaptureKind = "slot" | "extras" | "unsorted";
 
 export type CaptureReason =
-  "sync_replace" | "sync_delete" | "restore_swap" | "explore_prune" | "track_edit";
+  | "sync_replace"
+  | "sync_delete"
+  | "restore_swap"
+  | "explore_prune"
+  | "track_edit"
+  | "file_manager_delete";
 
 export interface CaptureFile {
   relative_path: string;
@@ -215,8 +220,6 @@ export interface BackupsOverview {
     capture_count: number;
     total_size: number;
   }>;
-  /** Old per-transfer folders still awaiting migration. */
-  legacy_folders: number;
 }
 
 export interface PruneCandidate {
@@ -239,38 +242,6 @@ export interface RetentionResult {
   deleted_count: number;
   reclaimed: number;
   errors: string[];
-}
-
-export interface MigrationMove {
-  source: string;
-  library: string;
-  title: string;
-  slot: string | null;
-  display: string;
-  target: string;
-  size: number;
-  identified: boolean;
-}
-
-export interface MigrationReport {
-  applied: boolean;
-  folders_seen: number;
-  empty_folder_count: number;
-  empty_folders: string[];
-  /** Skipped because something wrote to them recently — likely another instance. */
-  active_folder_count: number;
-  active_folders: string[];
-  move_count: number;
-  moves: MigrationMove[];
-  unidentified_count: number;
-  unidentified: MigrationMove[];
-  total_size: number;
-  moved_count: number;
-  removed_folders: number;
-  warnings: string[];
-  errors: string[];
-  /** Set when migration must wait — a transfer is still writing to the disk. */
-  blocked?: string | null;
 }
 
 export interface RebuildResult {
@@ -415,6 +386,7 @@ export const REASON_LABELS: Record<string, string> = {
   explore_prune: "Removed from Explore",
   explore_repair: "Set aside by a repair",
   track_edit: "Kept before a track edit",
+  file_manager_delete: "Deleted in Explore",
 };
 
 /** "Season 01", "Specials", or nothing for a movie. */

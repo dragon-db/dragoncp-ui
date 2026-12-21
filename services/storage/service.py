@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from services.storage import readers
 from services.storage.readers import Reading, percent_used
+import timeutil
 
 log = logging.getLogger('dragoncp.storage')
 
@@ -383,7 +384,7 @@ class StorageMonitor:
         slot = self.due_slot(now)
         if slot is None:
             return
-        name = slot.strftime('%Y-%m-%d %H:%M')
+        name = slot.strftime('%Y-%m-%d %H:%M')  # not-display-time: stored slot key
         last = monitor.get('last_reminder_slot')
         if last is not None and name <= last:
             return
@@ -447,7 +448,7 @@ class StorageMonitor:
     # ------------------------------------------------------------ announcing
 
     def _clock_text(self, moment: datetime) -> str:
-        return self._local(moment).strftime('%d %b %H:%M')
+        return timeutil.date_time(moment, year=False)
 
     def _disk_fields(self, disk: Disk, reading: Reading, now: datetime) -> List[Tuple[str, str]]:
         fields = [
@@ -568,7 +569,7 @@ class StorageMonitor:
         reset = _parse(traffic.get('next_reset'))
         title = f"Remote traffic is {used:g}% used"
         message = f"It crossed the traffic warning line ({line}%) for this period."
-        fields = [('Resets', self._local(reset).strftime('%d %b %Y'))] if reset else []
+        fields = [('Resets', timeutil.day(reset))] if reset else []
         self._open_alert('traffic', title, message + (
             f" It resets on {fields[0][1]}." if fields else ''), 'warning')
         self._send_event('storage.traffic', 'warning', title, message, fields,

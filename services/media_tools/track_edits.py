@@ -72,7 +72,9 @@ NAME_MODES: Dict[str, Tuple[str, ...]] = {
     'audio': ('keep', 'clean', 'rewrite', 'clear'),
     'subtitles': ('keep', 'clean', 'rewrite', 'clear'),
 }
-TITLE_MODES = ('keep', 'clear')
+#: The title stored inside the file. `clean` clears it only when it is a
+#: release name or a credit; a plain name stays.
+TITLE_MODES = ('keep', 'clean', 'clear')
 
 READ_TIMEOUT = 60
 PROPEDIT_TIMEOUT = 120
@@ -91,7 +93,7 @@ BACKUP_REF = 'tracks'
 
 DEFAULT_RECIPE: Dict[str, Any] = {
     'names': {'video': 'clear', 'audio': 'clean', 'subtitles': 'clean'},
-    'title': 'clear',
+    'title': 'clean',
     'channels': False,
     'words': [],
     'replace': [],
@@ -417,7 +419,10 @@ class TrackEditService:
         entry['duration_seconds'] = summary.get('duration_seconds')
 
         old_title = summary.get('title')
-        new_title = None if recipe['title'] == 'clear' else old_title
+        new_title = old_title
+        if recipe['title'] == 'clear' or (
+                recipe['title'] == 'clean' and tn.release_title(old_title, recipe['words'])):
+            new_title = None
         entry['title'] = {'old': old_title, 'new': new_title,
                           'changed': (new_title or None) != (old_title or None)}
 

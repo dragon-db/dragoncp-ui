@@ -74,7 +74,7 @@ export function PlanDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-3xl">
+      <DialogContent className="ex-dialog ex-plan flex max-h-[85vh] flex-col sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Review before it runs</DialogTitle>
           <DialogDescription>
@@ -112,7 +112,7 @@ export function PlanDialog({
               )}
               <div className="min-w-0">
                 <p className="text-sm font-medium text-foreground">{plan.verdict}</p>
-                <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                <p className="mt-1 font-mono text-[0.8125rem] text-muted-foreground">
                   {formatBytes(plan.counts.incoming_bytes)} to download
                   {plan.counts.backup_bytes > 0 &&
                     ` · ${formatBytes(plan.counts.backup_bytes)} moved to backup`}
@@ -121,7 +121,7 @@ export function PlanDialog({
             </div>
 
             {plan.warnings.map((warning) => (
-              <p key={warning} className="text-[12px] text-muted-foreground">
+              <p key={warning} className="text-[0.8125rem] text-muted-foreground">
                 {warning}
               </p>
             ))}
@@ -147,7 +147,7 @@ export function PlanDialog({
                 <div
                   className={cn("rounded-lg border border-border", !plan.checks.length && "hidden")}
                 >
-                  <p className="border-b border-border px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-muted-foreground uppercase">
+                  <p className="border-b border-border px-3 py-2 font-mono text-[0.8125rem] tracking-[0.12em] text-muted-foreground uppercase">
                     Safety checks
                   </p>
                   <ul className="divide-y divide-border/60">
@@ -159,8 +159,10 @@ export function PlanDialog({
                           <IconX className="mt-0.5 size-3.5 flex-none text-rose-400" />
                         )}
                         <span className="min-w-0">
-                          <span className="block text-[12.5px] text-foreground">{check.label}</span>
-                          <span className="block font-mono text-[10.5px] text-muted-foreground">
+                          <span className="block text-[0.8125rem] text-foreground">
+                            {check.label}
+                          </span>
+                          <span className="block font-mono text-[0.8125rem] text-muted-foreground">
                             {check.detail}
                           </span>
                         </span>
@@ -173,9 +175,9 @@ export function PlanDialog({
 
             {needsOverride && !plan.is_empty && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-500/8 p-3">
-                <p className="text-[12.5px] text-amber-100">
+                <p className="text-[0.8125rem] text-amber-100">
                   This did not pass its checks. To run it anyway, type{" "}
-                  <span className="font-mono font-semibold">{expected}</span> below. A file that is
+                  <span className="font-mono font-medium">{expected}</span> below. A file that is
                   replaced is moved to backup first and can be restored.
                 </p>
                 <Input
@@ -250,11 +252,11 @@ function DryRunCard({
     >
       <div className="flex items-center gap-3 border-b border-border px-3 py-2">
         <IconTestPipe className="size-3.5 flex-none text-muted-foreground" />
-        <span className="text-[13px] font-semibold text-foreground">Dry run</span>
+        <span className="text-sm font-medium text-foreground">Dry run</span>
         <Button
           size="sm"
           variant="outline"
-          className="ml-auto h-6 px-2 text-[11px]"
+          className="ml-auto h-6 px-2 text-[0.8125rem]"
           disabled={loading || disabled}
           onClick={onRun}
         >
@@ -273,19 +275,19 @@ function DryRunCard({
 
       <div className="px-3 py-2.5">
         {error ? (
-          <p className="text-[12px] text-rose-200">{error}</p>
+          <p className="text-[0.8125rem] text-rose-200">{error}</p>
         ) : loading ? (
           <Skeleton className="h-10 w-full" />
         ) : !report ? (
-          <p className="text-[12px] text-muted-foreground">
+          <p className="text-[0.8125rem] text-muted-foreground">
             {disabled
               ? "There is nothing to rehearse — this plan does nothing."
               : "Runs rsync against the remote without copying anything, and reports back what it would do. Nothing is moved and this plan stays runnable."}
           </p>
         ) : (
           <div className="flex flex-col gap-2">
-            <p className="text-[12.5px] text-foreground">{report.verdict}</p>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10.5px] text-muted-foreground">
+            <p className="text-[0.8125rem] text-foreground">{report.verdict}</p>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[0.8125rem] text-muted-foreground">
               <Stat label="download" value={report.summary.new} />
               <Stat label="replace" value={report.summary.replaced} />
               <Stat label="untouched" value={report.summary.unchanged} />
@@ -296,7 +298,10 @@ function DryRunCard({
             </div>
 
             {disagreements.map((warning) => (
-              <p key={warning} className="flex items-start gap-1.5 text-[11.5px] text-amber-100/90">
+              <p
+                key={warning}
+                className="flex items-start gap-1.5 text-[0.8125rem] text-amber-100/90"
+              >
                 <IconAlertTriangle className="mt-0.5 size-3 flex-none text-amber-400" />
                 {warning}
               </p>
@@ -307,11 +312,11 @@ function DryRunCard({
                 {report.files.map((file, index) => (
                   <li
                     key={`${file.rel}-${index}`}
-                    className="flex items-start gap-2 px-2.5 py-1 text-[11.5px]"
+                    className="flex items-start gap-2 px-2.5 py-1 text-[0.8125rem]"
                   >
                     <span
                       className={cn(
-                        "mt-px w-[68px] flex-none font-mono text-[9.5px] tracking-[0.08em] uppercase",
+                        "mt-px w-[68px] flex-none font-mono text-[0.8125rem] tracking-[0.08em] uppercase",
                         file.change === "new" && "text-amber-400",
                         file.change === "replaced" && "text-brand-hover",
                         file.change === "deleted" && "text-rose-300",
@@ -321,10 +326,10 @@ function DryRunCard({
                     >
                       {file.change}
                     </span>
-                    <span className="min-w-0 flex-1 font-mono text-[11px] leading-[1.45] break-all text-foreground">
+                    <span className="min-w-0 flex-1 font-mono text-[0.8125rem] leading-[1.45] break-all text-foreground">
                       {file.rel}
                     </span>
-                    <span className="flex-none font-mono text-[10px] text-muted-foreground">
+                    <span className="flex-none font-mono text-[0.8125rem] text-muted-foreground">
                       {formatBytes(file.size)}
                     </span>
                   </li>
@@ -333,11 +338,11 @@ function DryRunCard({
             )}
 
             {report.raw_tail && (
-              <details className="text-[11px]">
+              <details className="text-[0.8125rem]">
                 <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
                   What rsync printed
                 </summary>
-                <pre className="mt-1.5 max-h-40 overflow-auto rounded-md border border-border bg-well p-2 font-mono text-[10px] leading-[15px] whitespace-pre-wrap text-foreground-3">
+                <pre className="mt-1.5 max-h-40 overflow-auto rounded-md border border-border bg-well p-2 font-mono text-[0.8125rem] leading-[15px] whitespace-pre-wrap text-foreground-3">
                   {report.raw_tail}
                 </pre>
               </details>
@@ -362,10 +367,10 @@ function PlanGroupCard({ group }: { group: ExplorePlanGroup }) {
   return (
     <div className="rounded-lg border border-border">
       <div className="flex items-center gap-3 border-b border-border px-3 py-2">
-        <span className="text-[13px] font-semibold text-foreground">
+        <span className="text-sm font-medium text-foreground">
           {group.season_label || "This folder"}
         </span>
-        <span className="ml-auto flex items-center gap-3 font-mono text-[10.5px]">
+        <span className="ml-auto flex items-center gap-3 font-mono text-[0.8125rem]">
           {group.fetch > 0 && <span className="text-amber-400">{group.fetch} download</span>}
           {group.supersede > 0 && (
             <span className="text-brand-foreground">{group.supersede} replace</span>
@@ -389,7 +394,7 @@ function PlanGroupCard({ group }: { group: ExplorePlanGroup }) {
                 {/* A movie has no episode number, so its "code" is the filename.
                     Printing that as a code chip repeats the name beside it. */}
                 {isEpisodeCode(action.code) && (
-                  <span className="mt-px flex-none font-mono text-[10.5px] font-semibold text-brand-hover">
+                  <span className="mt-px flex-none font-mono text-[0.8125rem] font-medium text-brand-hover">
                     {action.code}
                   </span>
                 )}
@@ -397,17 +402,17 @@ function PlanGroupCard({ group }: { group: ExplorePlanGroup }) {
                     operator approves before files are written into their
                     library, and two files with the same name in different
                     season folders are exactly the pair worth telling apart. */}
-                <span className="min-w-0 flex-1 font-mono text-[11.5px] leading-[1.45] break-all text-foreground">
+                <span className="min-w-0 flex-1 font-mono text-[0.8125rem] leading-[1.45] break-all text-foreground">
                   {action.rel || action.local_rel || ""}
                 </span>
               </span>
               {action.action === "supersede" && action.local_rel && (
-                <span className="mt-0.5 block font-mono text-[10px] break-all text-muted-foreground">
+                <span className="mt-0.5 block font-mono text-[0.8125rem] break-all text-muted-foreground">
                   replaces {action.local_rel} → backup
                 </span>
               )}
             </span>
-            <span className="flex-none font-mono text-[10.5px] text-muted-foreground">
+            <span className="flex-none font-mono text-[0.8125rem] text-muted-foreground">
               {formatBytes(action.size || action.local_size)}
             </span>
           </li>

@@ -59,6 +59,7 @@ from services.explore.identity import parse_absolute_number
 from services.local_library import VIDEO_EXTENSIONS, LocalLibrary, year_of
 from services.media_files.fingerprint import read_file, stamp_of
 from services.media_titles import without_year
+import timeutil
 
 log = logging.getLogger('dragoncp.media_files')
 
@@ -150,13 +151,8 @@ def _changed_at(path: str) -> Optional[float]:
 
 
 def _epoch(text: Any) -> Optional[float]:
-    """A stored local ISO time as epoch seconds, or None."""
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(str(text)).timestamp()
-    except ValueError:
-        return None
+    """A stored time as epoch seconds, or None."""
+    return timeutil.epoch(text)
 
 
 def is_video(name: str) -> bool:
@@ -335,9 +331,11 @@ class MediaFilesService:
             facts = self.facts(media_type, rel, read=False)
             if facts is None:
                 return None
-            before = old[1] if old is not None and old[0] == media_type else None
-            if before is not None and before != rel:
-                row = self.store.get_by_path(media_type, before)
+            # A move to another library takes the row along: one file, one history.
+            before = old[1] if old is not None else None
+            type_before = old[0] if old is not None and old[0] != media_type else None
+            if before is not None and (before != rel or type_before):
+                row = self.store.get_by_path(old[0], before)
                 if row is not None and row['state'] != STATE_REMOVED and \
                         _still_holds(row, old_path):
                     log.warning('Not recorded as renamed: %s is still on disk', old_path)
@@ -349,7 +347,7 @@ class MediaFilesService:
                     facts = self.facts(media_type, rel) or facts
             return self.store.record(KIND_RENAMED, media_type, rel, facts, actor=actor,
                                      summary=summary, path_before=before, links=links,
-                                     detail=detail)
+                                     detail=detail, type_before=type_before)
         return self._safe('a rename', run)
 
     def edited(self, path: str, *, actor: Actor, edit_job_id: Optional[str] = None,

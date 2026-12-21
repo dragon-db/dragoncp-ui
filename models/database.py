@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
 """
-DragonCP Database Manager (v2)
+DragonCP Database Manager
 Provides SQLite database initialization and connection management
-
-Schema v2 Changes:
-- Table renames: radarr_webhook, sonarr_webhook, rename_webhook, backup, backup_file
-- Removed: episode_name, parsed_episode from transfers
-- Renamed: transfer_type → operation_type, process_id → rsync_process_id
-- Renamed: backup_dir → backup_path
-- Renamed: synced_at → completed_at, processed_at → completed_at
-- Added: updated_at to webhook and backup tables
 """
 
 import json
@@ -948,6 +940,26 @@ class DatabaseManager:
         # 2.4.1: a run is either seasons and films ('library') or downloads
         # ('downloads'). One table, so only one of either runs at a time.
         self._ensure_column(conn, 'remote_cleanup_job', 'kind', "TEXT NOT NULL DEFAULT 'library'")
+        # File manager (2.4.3): one row per rename, move, merge, new folder or
+        # delete an admin ran on the media server. `steps` is the JSON list of
+        # what it did to each file or folder. A run left `running` by a restart
+        # is marked `interrupted` at start-up and never resumed.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS local_file_job (
+                job_id TEXT PRIMARY KEY,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL,
+                rehearsal INTEGER NOT NULL DEFAULT 0,
+                actor_name TEXT,
+                actor_account_id INTEGER,
+                created_at TEXT NOT NULL,
+                finished_at TEXT,
+                title TEXT,
+                steps TEXT NOT NULL,
+                progress TEXT,
+                message TEXT
+            )
+        ''')
         # Leftover downloads (2.4.1): whether each torrent is from a private
         # tracker, once asked. A private one is never removed.
         conn.execute('''
@@ -1254,53 +1266,6 @@ class DatabaseManager:
             ''')
             
             # ==========================================
-            # Table: backup (rsync backup records)
-            # ==========================================
-            conn.execute('''
-                CREATE TABLE IF NOT EXISTS backup (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    backup_id TEXT UNIQUE NOT NULL,
-                    transfer_id TEXT NOT NULL,
-                    media_type TEXT,
-                    folder_name TEXT,
-                    season_name TEXT,
-                    source_path TEXT NOT NULL,
-                    dest_path TEXT NOT NULL,
-                    backup_path TEXT NOT NULL,
-                    file_count INTEGER DEFAULT 0,
-                    total_size INTEGER DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'ready',
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    restored_at DATETIME,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
-            
-            # ==========================================
-            # Table: backup_file (individual backup files)
-            # ==========================================
-            conn.execute('''
-                CREATE TABLE IF NOT EXISTS backup_file (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    backup_id TEXT NOT NULL,
-                    relative_path TEXT NOT NULL,
-                    original_path TEXT NOT NULL,
-                    file_size INTEGER,
-                    modified_time INTEGER,
-                    context_media_type TEXT,
-                    context_title TEXT,
-                    context_release_year TEXT,
-                    context_series_title TEXT,
-                    context_season TEXT,
-                    context_episode TEXT,
-                    context_absolute TEXT,
-                    context_key TEXT,
-                    context_display TEXT,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
-            
-            # ==========================================
             # Table: backup_capture (one displaced copy, at one moment)
             # ==========================================
             # The tree under BACKUP_PATH is the source of truth for these three
@@ -1399,11 +1364,6 @@ class DatabaseManager:
             conn.execute('CREATE INDEX IF NOT EXISTS idx_rename_webhook_status ON rename_webhook(status)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_rename_webhook_created_at ON rename_webhook(created_at)')
             
-            # Backup indexes
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_transfer_id ON backup(transfer_id)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_file_backup_id ON backup_file(backup_id)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_file_context_key ON backup_file(context_key)')
-
             # Backward-compatible schema additions
             self._ensure_column(conn, 'transfers', 'queue_reason', "TEXT")
 

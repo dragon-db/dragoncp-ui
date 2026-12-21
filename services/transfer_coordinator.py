@@ -49,13 +49,12 @@ class TransferCoordinator:
         
         # Import models
         from models import (
-            Transfer, Backup, BackupCapture, WebhookNotification,
+            Transfer, BackupCapture, WebhookNotification,
             SeriesWebhookNotification, AppSettings,
         )
 
         # Initialize models
         self.transfer_model = Transfer(db_manager)
-        self.backup_model = Backup(db_manager)
         self.capture_model = BackupCapture(db_manager)
         self.webhook_model = WebhookNotification(db_manager)
         self.series_webhook_model = SeriesWebhookNotification(db_manager)
@@ -70,12 +69,9 @@ class TransferCoordinator:
         
         # Initialize services
         self.path_service = PathService(config)
-        # `backup_model` is the legacy per-transfer table. Nothing writes to it
-        # any more; the migration reads it for provenance and that is all.
         self.backups = BackupsService(
             config, db_manager, self.capture_model, self.transfer_model,
             socketio=socketio, coordinator=self, settings=self.settings_service,
-            legacy_backup_model=self.backup_model,
         )
         # The transfer server on the remote host — the fast route past SSH's own
         # speed limit. Built here rather than in the application so that the

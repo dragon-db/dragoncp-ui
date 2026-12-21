@@ -65,8 +65,8 @@ media.
 | Destination directory creation | `services/transfer_service.py:497` | Printed, not created |
 | Backup staging directory and its `.rsync-partial` | `services/transfer_service.py:555` | Printed, not created |
 | Rename webhook — `os.rename` on a local media file, and on the subtitles and info files beside it | `services/rename_service.py` (`_execute_renames`) | Skipped; reported as `Renamed successfully (dry run)` with `dry_run` set |
-| Explore **Rename** — a TBA episode and its subtitles and info files renamed to the real title | `services/renames/service.py` (`_rename_one`) | Rehearsed (added 2026-10-23): the same plan and report, `dry_run: true`, nothing renamed, no title recorded, no Discord message |
-| Explore **Rename** — asking Sonarr to rename its copies (`RenameFiles`) or fetch fresh titles (`RefreshSeries`) | `services/connectors/adapters/_arr.py` (`command`) | Not sent; answered `Test mode: Sonarr was not asked`. Sonarr's library is a real one even on a test instance |
+| Explore **Episode titles** (Apply titles) — a TBA episode and its subtitles and info files renamed to the real title | `services/renames/service.py` (`_rename_one`) | Rehearsed (added 2026-10-23): the same plan and report, `dry_run: true`, nothing renamed, no title recorded, no Discord message |
+| Explore **Episode titles** — asking Sonarr to rename its copies (`RenameFiles`) or fetch fresh titles (`RefreshSeries`) | `services/connectors/adapters/_arr.py` (`command`) | Not sent; answered `Test mode: Sonarr was not asked`. Sonarr's library is a real one even on a test instance |
 | Rename **Undo** — putting the old names back | `services/renames/service.py` (`undo`) | Rehearsed: the same checks, the message says what would have been put back, nothing renamed |
 | Restore — keeping the file it is about to replace | `services/backups/restore.py` (`_capture_current`) | Skipped; logged as `would store N replaced file(s)` |
 | Restore — writing the restored file | `services/backups/restore.py` (`_restore_one`) | Skipped; logged as `would write <path>` |
@@ -132,10 +132,9 @@ differs. Test mode keeps the library safe — every copy is a dry run — and th
 backup area mostly safe, because a dry copy displaces nothing, so nothing is
 sorted and retention never runs on its own. What it does not cover there:
 
-- **The Backups page's delete, retention and adopt actions are real.** Deleting
-  a version, deleting unsorted files, applying retention by hand, or adopting
-  old folders on the test instance changes the backup folder production uses
-  too. With test mode on, the page says so in a banner, and each of those
+- **The Backups page's delete and retention actions are real.** Deleting
+  a version, deleting unsorted files or applying retention by hand on the
+  test instance changes the backup folder production uses too. With test mode on, the page says so in a banner, and each of those
   confirmations carries a red "This WILL delete real backups" notice whose
   button stays off until its tick-box is ticked.
 - **Restore is a rehearsal**, so it is safe to try.

@@ -36,9 +36,14 @@ RESTORE_SOURCE_REF = 'restore'
 #: rewritten to drop subtitles, kept before the new one takes its place).
 TRACK_EDIT_SOURCE_REF = 'tracks'
 
+#: The reference a delete in Explore's Local view writes (the file manager:
+#: what an admin deleted from a library, kept so it can be put back).
+FILE_MANAGER_SOURCE_REF = 'fmremove'
+
 DEFAULT_REASON = 'sync_replace'
 RESTORE_REASON = 'restore_swap'
 TRACK_EDIT_REASON = 'track_edit'
+FILE_MANAGER_REASON = 'file_manager_delete'
 
 
 def reason_from(location: CaptureLocation) -> str:
@@ -61,6 +66,8 @@ def reason_from(location: CaptureLocation) -> str:
         return RESTORE_REASON
     if ref == TRACK_EDIT_SOURCE_REF:
         return TRACK_EDIT_REASON
+    if ref == FILE_MANAGER_SOURCE_REF:
+        return FILE_MANAGER_REASON
     return DEFAULT_REASON
 
 

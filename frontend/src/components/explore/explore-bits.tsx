@@ -2,13 +2,18 @@ import {
   IconAlertTriangle,
   IconCheck,
   IconCircleArrowUp,
+  IconCircleHalf2,
+  IconCloud,
   IconCloudOff,
+  IconCloudQuestion,
+  IconDownload,
   IconFolderExclamation,
-  IconStack2,
   IconTool,
 } from "@tabler/icons-react";
+import { EPISODE_CODE } from "@/lib/media-filename";
 import { cn } from "@/lib/utils";
 import type { ExploreCounts, ExploreLabel, ExploreStatus } from "@/lib/explore-types";
+import type { TitleSource } from "@/lib/rename-types";
 
 /**
  * The shared vocabulary. Every badge and count on the Explore page comes from
@@ -20,75 +25,152 @@ import type { ExploreCounts, ExploreLabel, ExploreStatus } from "@/lib/explore-t
  * opposite of what happened and sent people looking for a button to press.
  */
 
-const STATUS_META: Record<ExploreStatus, { label: string; tone: string; Icon: typeof IconCheck }> =
-  {
-    SYNCED: {
-      label: "Synced",
-      tone: "border-emerald-500/35 bg-emerald-500/12 text-emerald-300",
-      Icon: IconCheck,
-    },
-    NEEDS_REPAIR: {
-      label: "Needs repair",
-      tone: "border-amber-500/38 bg-amber-500/12 text-amber-400",
-      Icon: IconTool,
-    },
-    OUT_OF_SYNC: {
-      label: "Out of sync",
-      tone: "border-amber-500/38 bg-amber-500/12 text-amber-400",
-      Icon: IconAlertTriangle,
-    },
-    PARTIAL_SYNC: {
-      label: "Partial",
-      tone: "border-brand/38 bg-brand/15 text-brand-foreground",
-      Icon: IconStack2,
-    },
-    NO_INFO: {
-      label: "Not on remote",
-      tone: "border-transparent bg-transparent text-muted-foreground",
-      Icon: IconCloudOff,
-    },
-  };
+export type ExploreIssue = "partial" | "missing" | "repair" | "upgrade" | "titles";
+
+interface Marker {
+  label: string;
+  issue?: ExploreIssue;
+  tone?: string;
+  Icon?: typeof IconCheck;
+}
+
+const STATUS_META: Record<ExploreStatus, Marker & { Icon: typeof IconCheck }> = {
+  SYNCED: {
+    label: "Synced",
+    tone: "border-emerald-500/35 bg-emerald-500/12 text-emerald-300",
+    Icon: IconCheck,
+  },
+  NEEDS_REPAIR: { label: "Needs repair", issue: "repair", Icon: IconTool },
+  OUT_OF_SYNC: { label: "Out of sync", issue: "missing", Icon: IconAlertTriangle },
+  PARTIAL_SYNC: { label: "Partial", issue: "partial", Icon: IconCircleHalf2 },
+  NO_INFO: {
+    label: "Not on remote",
+    tone: "border-transparent bg-transparent text-muted-foreground",
+    Icon: IconCloudOff,
+  },
+};
+
+export function LocationIcon({ remote }: { remote: boolean }) {
+  return remote ? (
+    <IconCloud aria-hidden className="size-[18px] flex-none fill-sky-400/15 text-sky-300" />
+  ) : (
+    <svg
+      aria-hidden
+      className="size-[18px] flex-none fill-emerald-400/15 text-emerald-300"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2 13 5.5 5.2A2 2 0 0 1 7.3 4h9.4a2 2 0 0 1 1.8 1.2L22 13v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z" />
+      <path d="M2 13h20M6 16.5h.01M10 16.5h.01" />
+    </svg>
+  );
+}
+
+/** Keep each server in the same position even when a copy is missing. */
+export function CopyLocations({
+  local,
+  remote,
+  nested = false,
+}: {
+  local: boolean;
+  remote: boolean | null;
+  nested?: boolean;
+}) {
+  const presence =
+    remote === null
+      ? "Local file. No recent comparison for this file on the remote server."
+      : local && remote
+        ? "On both local and remote servers"
+        : local
+          ? "Local only"
+          : "Remote only";
+  const label = nested ? `${presence}. The local copy is inside a nested folder.` : presence;
+  return (
+    <div className="ex-copies" role="img" aria-label={label} title={label}>
+      {local ? <LocationIcon remote={false} /> : <span aria-hidden>—</span>}
+      {remote === null ? (
+        <IconCloudQuestion aria-hidden className="text-foreground-2" />
+      ) : remote ? (
+        <LocationIcon remote />
+      ) : (
+        <span aria-hidden>—</span>
+      )}
+    </div>
+  );
+}
 
 /** One shape for every tag on a row, so a status and the tags beside it line up. */
 const TAG_SHAPE = cn(
-  "inline-flex flex-none items-center gap-[5px] rounded-full border px-2 py-[2.5px]",
-  "text-[10px] font-bold tracking-[0.05em] whitespace-nowrap uppercase"
+  "inline-flex flex-none items-center gap-[5px] rounded border px-1.5 py-px",
+  "text-[0.8125rem] font-normal whitespace-nowrap"
 );
+
+/** The filename, with `S01E02` in the accent colour so it can be found fast. */
+export function CodeInName({ name }: { name: string }) {
+  const match = name.match(EPISODE_CODE);
+  if (!match || match.index === undefined) return <>{name}</>;
+  return (
+    <>
+      {name.slice(0, match.index)}
+      <span className="ex-episode-code">{match[0]}</span>
+      {name.slice(match.index + match[0].length)}
+    </>
+  );
+}
+
+export function TitleSourceTag({
+  source,
+  full = false,
+}: {
+  source: TitleSource | null;
+  full?: boolean;
+}) {
+  if (!source) return null;
+  return (
+    <span
+      className={cn(
+        TAG_SHAPE,
+        source === "tmdb"
+          ? "border-cyan-400/40 bg-cyan-400/10 text-cyan-200"
+          : "border-blue-400/45 bg-blue-400/15 text-blue-200"
+      )}
+    >
+      {full && "Title from "}
+      {source === "tmdb" ? "TMDB" : "Sonarr"}
+    </span>
+  );
+}
 
 export function StatusBadge({ status, className }: { status: ExploreStatus; className?: string }) {
   const meta = STATUS_META[status] ?? STATUS_META.NO_INFO;
   const { Icon } = meta;
   return (
-    <span className={cn(TAG_SHAPE, meta.tone, status === "NO_INFO" && "pl-0", className)}>
-      <Icon className="size-2.5" />
-      {meta.label}
+    <span
+      title={meta.label}
+      data-issue={meta.issue}
+      className={cn(
+        TAG_SHAPE,
+        "ex-state",
+        meta.tone,
+        status === "NO_INFO" && "ex-unavailable",
+        className
+      )}
+    >
+      <Icon aria-hidden className="size-3.5" />
+      <span>{meta.label}</span>
     </span>
   );
 }
 
-/**
- * An upgrade waiting: the same episode on both sides, a different file on the
- * remote. Sky, the colour the dry run already gives a file it would update,
- * so "Upgrade" reads the same in the tree, on an episode and in the dry run.
- * The Replace button keeps its name — it says what it does.
- */
-const UPGRADE_TONE = "border-sky-500/40 bg-sky-500/15 text-sky-300";
-
-/**
- * A file inside an extra folder (`Season 04/ep.mkv/ep.mkv`), where the media
- * server cannot see it. Amber: it needs a person, and Repair is the fix.
- */
-const NESTED_TONE = "border-amber-500/40 bg-amber-500/15 text-amber-300";
-const NESTED_LABEL_TONE = "text-amber-300 bg-amber-500/15 ring-1 ring-inset ring-amber-500/40";
-
-const LABEL_META: Record<ExploreLabel, { label: string; tone: string }> = {
-  IN_SYNC: { label: "In sync", tone: "text-muted-foreground bg-muted/60" },
-  NESTED: { label: "Nested", tone: NESTED_LABEL_TONE },
-  MISSING: { label: "Download", tone: "text-amber-400 bg-amber-500/14" },
-  UPGRADED: { label: "Upgrade", tone: "text-sky-300 bg-sky-500/15" },
-  // Not a problem and not a to-do: the media server keeps what the remote
-  // has dropped. Quiet, like "In sync".
-  LOCAL_ONLY: { label: "Kept here", tone: "text-muted-foreground bg-muted/60" },
+const LABEL_META: Record<ExploreLabel, Marker> = {
+  IN_SYNC: { ...STATUS_META.SYNCED, label: "In sync" },
+  NESTED: { label: "Nested", issue: "repair", Icon: IconFolderExclamation },
+  MISSING: { label: "Download", issue: "missing", Icon: IconDownload },
+  UPGRADED: { label: "Upgrade", issue: "upgrade", Icon: IconCircleArrowUp },
+  LOCAL_ONLY: { label: "Kept here", tone: "border-transparent text-muted-foreground bg-muted/60" },
 };
 
 /**
@@ -102,7 +184,8 @@ export function UpgradeTag({ count, className }: { count: number; className?: st
   return (
     <span
       title={`${count} file${count === 1 ? " has" : "s have"} a different, usually newer, version on the remote server`}
-      className={cn(TAG_SHAPE, UPGRADE_TONE, className)}
+      data-issue="upgrade"
+      className={cn(TAG_SHAPE, className)}
     >
       <IconCircleArrowUp className="size-3" />
       Upgrade
@@ -118,17 +201,23 @@ export function UpgradeTag({ count, className }: { count: number; className?: st
 export function NestedTag({
   count,
   status,
+  title,
   className,
 }: {
   count?: number;
   status?: ExploreStatus;
+  title?: string;
   className?: string;
 }) {
   if (!count || status === "NEEDS_REPAIR") return null;
   return (
     <span
-      title={`${count} file${count === 1 ? " is" : "s are"} inside a nested folder, where the media server cannot see ${count === 1 ? "it" : "them"}. Repair moves ${count === 1 ? "it" : "them"} into place.`}
-      className={cn(TAG_SHAPE, NESTED_TONE, className)}
+      title={
+        title ??
+        `${count} file${count === 1 ? " is" : "s are"} inside a nested folder, where the media server cannot see ${count === 1 ? "it" : "them"}. Repair moves ${count === 1 ? "it" : "them"} into place.`
+      }
+      data-issue="repair"
+      className={cn(TAG_SHAPE, className)}
     >
       <IconFolderExclamation className="size-3" />
       Nested
@@ -136,22 +225,16 @@ export function NestedTag({
   );
 }
 
-/**
- * Episodes still named TBA: Sonarr named them before their title was known.
- *
- * The same pill as the status beside it, with no icon and a three-letter
- * label so it stays the shortest tag on the row: it is not a sync problem.
- * Violet, a colour nothing else on the page uses. Outlined while every title
- * is still unknown; filled, with the count of titles ready to rename, once
- * some have arrived. The tooltip says what both numbers mean.
- */
+/** The count inside TBA is how many episodes already have a title ready. */
 export function TitlesTag({
   count,
   ready = 0,
+  title,
   className,
 }: {
   count: number;
   ready?: number;
+  title?: string;
   className?: string;
 }) {
   if (count <= 0 && ready <= 0) return null;
@@ -160,39 +243,26 @@ export function TitlesTag({
   return (
     <span
       title={
-        ready > 0
+        title ??
+        (ready > 0
           ? `${still}. ${ready} can get ${ready === 1 ? "its" : "their"} real title now.`
-          : still
+          : still)
       }
-      className={cn(
-        TAG_SHAPE,
-        ready > 0
-          ? "border-violet-500/40 bg-violet-500/14 pr-[3px] text-violet-200"
-          : "border-violet-500/30 text-violet-300/75",
-        className
-      )}
+      data-issue="titles"
+      className={cn(TAG_SHAPE, ready > 0 && "pr-[3px]", className)}
     >
       TBA
-      {ready > 0 && (
-        <span className="grid h-3.5 min-w-3.5 place-items-center rounded-full bg-violet-400 px-1 text-[9px] tracking-normal text-violet-950 tabular-nums">
-          {ready}
-        </span>
-      )}
+      {ready > 0 && <span className="ex-ready">{ready} ready</span>}
     </span>
   );
 }
 
 export function EpisodeLabel({ label, title }: { label: ExploreLabel; title?: string }) {
-  const meta = LABEL_META[label] ?? LABEL_META.IN_SYNC;
+  const { Icon, issue, tone, label: text } = LABEL_META[label] ?? LABEL_META.IN_SYNC;
   return (
-    <span
-      title={title}
-      className={cn(
-        "flex-none rounded px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.06em]",
-        meta.tone
-      )}
-    >
-      {meta.label}
+    <span title={title} data-issue={issue} className={cn(TAG_SHAPE, "ex-state", tone)}>
+      {Icon && <Icon aria-hidden className="size-3.5" />}
+      {text}
     </span>
   );
 }
@@ -202,20 +272,21 @@ export function EpisodeLabel({ label, title }: { label: ExploreLabel; title?: st
  * a season with nothing missing should not display "0 missing".
  */
 export function CountChips({ counts, className }: { counts: ExploreCounts; className?: string }) {
-  const chips: Array<{ n: number; label: string; tone: string }> = [
-    { n: counts.missing, label: "missing", tone: "text-amber-400" },
-    { n: counts.upgraded, label: "upgraded", tone: "text-sky-300" },
-    { n: counts.nested_files ?? 0, label: "nested", tone: "text-amber-300" },
-    { n: counts.local_only, label: "kept here", tone: "text-muted-foreground" },
-    { n: counts.in_sync, label: "in sync", tone: "text-muted-foreground" },
-  ].filter((chip) => chip.n > 0);
+  const chips: Array<{ n: number; label: string; issue?: ExploreIssue }> = [
+    { n: counts.missing, label: "missing", issue: "missing" },
+    { n: counts.upgraded, label: "upgraded", issue: "upgrade" },
+    { n: counts.nested_files ?? 0, label: "nested", issue: "repair" },
+    { n: counts.local_only, label: "kept here" },
+    { n: counts.in_sync, label: "in sync" },
+  ];
+  const present = chips.filter((chip) => chip.n > 0);
 
-  if (!chips.length) return null;
+  if (!present.length) return null;
 
   return (
-    <span className={cn("flex items-center gap-2 font-mono text-[10px]", className)}>
-      {chips.map((chip) => (
-        <span key={chip.label} className={chip.tone}>
+    <span className={cn("flex items-center gap-2 font-mono text-[0.8125rem]", className)}>
+      {present.map((chip) => (
+        <span key={chip.label} data-issue={chip.issue} className="text-muted-foreground">
           {chip.n} {chip.label}
         </span>
       ))}

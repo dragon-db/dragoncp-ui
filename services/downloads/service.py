@@ -46,6 +46,7 @@ from services.downloads import measure as m
 from services.downloads import remove
 from services.remote_space import links
 from services.storage.service import format_size
+import timeutil
 
 log = logging.getLogger('dragoncp.downloads')
 
@@ -611,9 +612,7 @@ class Downloads:
         self.store.set_clients(state)
 
     def _clock_text(self, moment: datetime) -> str:
-        zone = getattr(self.monitor, 'local_zone', None)
-        local = moment.astimezone(zone) if zone else moment.astimezone()
-        return local.strftime('%d %b %H:%M')
+        return timeutil.date_time(moment, year=False)
 
     def _open_alert(self, key: str, title: str, message: str, severity: str) -> None:
         if self.alerts is None:

@@ -6,6 +6,7 @@
  */
 import type { FileEventKind, FileLibrary } from "@/lib/media-file-types";
 import type { MediaTitle, TitleState } from "@/lib/media-title-types";
+import { clock, day, isToday } from "@/lib/time";
 
 export const LIBRARY_ORDER: FileLibrary[] = ["movies", "tvshows", "anime"];
 
@@ -150,14 +151,11 @@ export function folderOf(relPath: string): string {
   return at === -1 ? "" : relPath.slice(0, at);
 }
 
-/** "today at 09:12", or "Dec 5 at 09:12". Empty for no time. */
+/** "today at 9:12 AM", or "5 Dec at 9:12 AM". Empty for no time. */
 export function whenText(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const moment = new Date(iso);
-  if (Number.isNaN(moment.getTime())) return "";
-  const time = moment.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (moment.toDateString() === new Date().toDateString()) return `today at ${time}`;
-  return `${moment.toLocaleDateString([], { month: "short", day: "numeric" })} at ${time}`;
+  const time = clock(iso);
+  if (!time) return "";
+  return isToday(iso) ? `today at ${time}` : `${day(iso, { year: "auto" })} at ${time}`;
 }
 
 export const TITLE_SORTS: {

@@ -13,7 +13,7 @@ import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
 import { ActorBadge } from "@/components/activity/actor-badge";
 import { FullName, FullPath } from "@/components/layout/full-path";
 import { cn } from "@/lib/utils";
-import { formatBytes, formatWhen } from "@/lib/explore-format";
+import { formatBytes } from "@/lib/explore-format";
 import { useBackupHistory } from "@/hooks/useBackups";
 import type { ActivityEntry } from "@/lib/api";
 import {
@@ -24,6 +24,7 @@ import {
   type HistoryItem,
   type HistoryLens,
 } from "@/lib/backup-types";
+import { dateTime } from "@/lib/time";
 
 /**
  * What the Backups feature has done, and to what.
@@ -217,7 +218,7 @@ function HistoryRow({ entry }: { entry: ActivityEntry }) {
             )}
             <ActorBadge kind={entry.actor_kind} name={entry.actor_name} size="sm" />
             <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
-              {formatWhen(entry.occurred_at)}
+              {dateTime(entry.occurred_at) || "—"}
             </span>
             {entry.outcome !== "ok" && (
               <span className="rounded bg-rose-500/15 px-1.5 py-px text-[9.5px] font-bold text-rose-300 uppercase">
@@ -293,7 +294,7 @@ function HistoryItemCard({ item, destructive }: { item: HistoryItem; destructive
         </span>
         {item.captured_at && (
           <span className="text-[10.5px] text-muted-foreground">
-            kept {formatWhen(item.captured_at)}
+            kept {dateTime(item.captured_at) || "—"}
           </span>
         )}
         {reason && <span className="text-[10.5px] text-muted-foreground/80">· {reason}</span>}

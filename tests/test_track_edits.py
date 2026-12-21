@@ -105,6 +105,28 @@ class CleanTests(unittest.TestCase):
         self.assertIsNone(tn.check_rules([{'find': '(', 'regex': False}]))
 
 
+class EmbeddedTitleTests(unittest.TestCase):
+    """The title stored inside a file: a release name goes, a plain name stays."""
+
+    def test_release_names_and_credits_are_recognised(self):
+        for title in ('Example.Show.S01E01.1080p.WEB-DL-GROUP', 'Example.Film.2024',
+                      'Example_Show_01', 'Example Film 1080p BluRay x265',
+                      'Example Show [OTHER]', 'Example Film.mkv', 'Encoded by X',
+                      'By X', 'example.tv', 'www.example.com - Example Film'):
+            self.assertTrue(tn.release_title(title), title)
+
+    def test_a_plain_name_is_left_alone(self):
+        for title in ('Example Film', 'Example Film (2024)', 'Episode Name', 'E.T.',
+                      'S.W.A.T.', 'Mr. Example', 'Example: Part 2', 'Alpha-Bravo',
+                      'Example Show - S01E01 - Episode Name', '', None):
+            self.assertFalse(tn.release_title(title), title)
+
+    def test_a_ticked_word_makes_it_a_release_name(self):
+        self.assertFalse(tn.release_title('Example Film GROUP'))
+        self.assertTrue(tn.release_title('Example Film GROUP', ['GROUP']))
+        self.assertFalse(tn.release_title('Example Film GROUPS', ['GROUP']))
+
+
 class RewriteTests(unittest.TestCase):
     def test_language_region_and_kind(self):
         self.assertEqual(tn.rewrite({'type': 'subtitles', 'language': 'por',
@@ -193,6 +215,8 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(recipe['words'], ['A'])
         with self.assertRaises(TrackEditError):
             parse_recipe({'names': {'video': 'rewrite'}})
+        self.assertEqual(recipe['title'], 'keep')
+        self.assertEqual(parse_recipe({'title': 'clean'})['title'], 'clean')
         with self.assertRaises(TrackEditError):
             parse_recipe({'title': 'rewrite'})
         with self.assertRaises(TrackEditError):
@@ -359,6 +383,22 @@ class TrackEditFileTests(unittest.TestCase):
         os.utime(full, (st.st_atime, st.st_mtime - seconds))
 
     # ---------------------------------------------------------------- preview
+
+    def test_clean_clears_a_release_name_and_keeps_a_plain_title(self):
+        plain = os.path.join(self.library, self.files[1])
+        subprocess.run(['mkvpropedit', '-q', plain, '--edit', 'info',
+                        '--set', 'title=Example Show'], check=True)
+        recipe = self.recipe(title='clean', words=[])
+        preview = self.service.preview('tvshows', self.files, recipe, {})
+        release, kept = preview['files']
+        self.assertEqual(release['title'],
+                         {'old': 'Example.Show.S01E01-GROUP', 'new': None, 'changed': True})
+        self.assertEqual(kept['title'],
+                         {'old': 'Example Show', 'new': 'Example Show', 'changed': False})
+        self.assertEqual(preview['totals']['title_changes'], 1)
+        # Clear still removes both.
+        cleared = self.service.preview('tvshows', self.files, self.recipe(), {})
+        self.assertEqual(cleared['totals']['title_changes'], 2)
 
     def test_preview_says_what_changes_per_track(self):
         preview = self.service.preview('tvshows', self.files, self.recipe(), {})

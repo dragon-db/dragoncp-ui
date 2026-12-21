@@ -479,6 +479,43 @@ def _candidates(name: Optional[str]) -> Set[Tuple[str, bool]]:
     return {(word, credit) for word, credit in found.items() if word and len(word) >= 2}
 
 
+#: Words only a release name carries: quality, source and codec.
+_RELEASE_WORDS = re.compile(
+    r'(?<![a-z0-9])(?:(?:480|576|720|1080|1440|2160)[pi]|web[\s._-]?(?:dl|rip)|blu[\s._-]?ray|'
+    r'b[dr][\s._-]?rip|bd[\s._-]?remux|remux|hdtv|dvd[\s._-]?rip|hd[\s._-]?rip|x26[45]|'
+    r'h[\s.]?26[45]|hevc|xvid|10[\s-]?bit|e?ac-?3|ddp?[257]\.[01]|dts(?:-?hd)?|truehd)(?![a-z0-9])',
+    re.I)
+_VIDEO_SUFFIX = re.compile(r'\.(?:mkv|mk3d|mp4|m4v|avi|mov|wmv|ts|m2ts|webm)\s*$', re.I)
+
+
+def release_title(title: Optional[str], words: Iterable[str] = ()) -> bool:
+    """
+    Whether the title stored inside a file is a release name or a credit,
+    rather than what the film or episode is called.
+
+    `Example.Show.S01E01.1080p.WEB-DL-GROUP`, `Example Show [GROUP]`,
+    `Encoded by X`, `example.tv` and anything holding a ticked word are; so is
+    a file name. `Example Film`, `E.T.` and `Episode Name` are not: nothing in
+    them says release, and when in doubt the title is left alone.
+    """
+    text = (title or '').strip()
+    if not text:
+        return False
+    if (_RELEASE_WORDS.search(text) or _VIDEO_SUFFIX.search(text) or _URL.search(text)
+            or _CREDIT.search(text) or _LEADING_BY.match(text)):
+        return True
+    if '[' in text or '【' in text:
+        return True
+    if any(re.search(_word_pattern(word), text, re.I) for word in words if word):
+        return True
+    # A.B.C or A_B_C with no spaces is a scene name; E.T. and S.W.A.T. are not.
+    if not re.search(r'\s', text):
+        parts = [part for part in re.split(r'[._]', text) if part]
+        if len(parts) >= 3 and sum(1 for part in parts if len(part) >= 2) >= 2:
+            return True
+    return False
+
+
 def release_group(file_name: str) -> List[str]:
     """
     The release group a file name carries, with each shorter form, longest first.
@@ -529,7 +566,7 @@ def suggest_words(files: Sequence[Dict[str, Any]], saved: Iterable[str] = ()) ->
 
     for index, info in enumerate(files):
         # Video names are cleared by default and are almost all credits; the
-        # file title is cleared too. Suggest from what gets cleaned.
+        # file's own title is not a track. Suggest from what gets cleaned.
         names = [t.get('name') for t in info.get('tracks') or []
                  if t.get('type') in ('audio', 'subtitles') and t.get('name')]
         groups = [g.lower() for g in release_group(info.get('name') or '')]

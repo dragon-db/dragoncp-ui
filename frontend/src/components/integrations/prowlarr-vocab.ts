@@ -1,4 +1,5 @@
 import type { ProwlarrIndexer, ProwlarrRelease, SearchType } from "@/lib/prowlarr-types";
+import { toMs } from "@/lib/time";
 
 /** The category chips under the search box, in Newznab's standard numbers.
  *  A parent number covers its children: TV covers TV/HD and TV/Anime. */
@@ -84,8 +85,8 @@ export function resolutionOf(release: ProwlarrRelease): Resolution {
 /** "40 min", "3 h", "2 d", "5 mo", "1 y". Short enough for a phone's meta line. */
 export function ageText(iso: string | null, now = Date.now()): string {
   if (!iso) return "";
-  const then = new Date(iso).getTime();
-  if (!Number.isFinite(then)) return "";
+  const then = toMs(iso);
+  if (then == null) return "";
   const minutes = Math.max(0, (now - then) / 60_000);
   if (minutes < 60) return `${Math.round(minutes)} min`;
   const hours = minutes / 60;
@@ -98,8 +99,8 @@ export function ageText(iso: string | null, now = Date.now()): string {
 
 export function ageDays(iso: string | null, now = Date.now()): number | null {
   if (!iso) return null;
-  const then = new Date(iso).getTime();
-  return Number.isFinite(then) ? (now - then) / 86_400_000 : null;
+  const then = toMs(iso);
+  return then == null ? null : (now - then) / 86_400_000;
 }
 
 /** Flags as Prowlarr names them, in words. */
@@ -125,7 +126,7 @@ export function isFree(release: ProwlarrRelease) {
 export function sortReleases(releases: ProwlarrRelease[], sort: SortKey): ProwlarrRelease[] {
   const by = [...releases];
   const num = (value: number | null | undefined) => value ?? -1;
-  const time = (iso: string | null) => (iso ? new Date(iso).getTime() : 0);
+  const time = (iso: string | null) => toMs(iso) ?? 0;
   switch (sort) {
     case "seeders":
       // Usenet has no seeders; grabs stand in so it sorts among torrents sensibly.

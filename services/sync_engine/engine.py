@@ -58,6 +58,7 @@ from services.sync_engine.units import (
     settle_destination,
     unit_key as make_unit_key,
 )
+import timeutil
 
 log = logging.getLogger('dragoncp.sync_engine')
 
@@ -163,7 +164,7 @@ def _clock_iso(epoch: Optional[float]) -> Optional[str]:
 
 
 def _hhmmss(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch).strftime('%H:%M:%S')
+    return timeutil.clock(epoch, seconds=True)
 
 
 def _duration(seconds: float) -> str:

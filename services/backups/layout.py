@@ -421,38 +421,6 @@ class BackupLayout:
 
     # ---- housekeeping -----------------------------------------------------
 
-    def legacy_folders(self) -> List[str]:
-        """
-        Top-level folders that are neither libraries nor internal — the old
-        per-transfer shape, which migration adopts and then removes.
-        """
-        base = self.base_or_none()
-        if not base or not os.path.isdir(base):
-            return []
-        found = []
-        for name in self._listdir(base):
-            path = os.path.join(base, name)
-            if not os.path.isdir(path):
-                continue
-            if name in LIBRARIES or name in RESERVED_TOP_LEVEL:
-                continue
-            # Anything dot-prefixed is rsync's or ours, never a backup folder.
-            # The live disk has a stray `.rsync-partial` at the top level, and
-            # treating that as media to migrate would have moved fragments of
-            # half-finished downloads into the tree as if they were backups.
-            if name.startswith('.'):
-                continue
-            found.append(path)
-        return found
-
-    @staticmethod
-    def is_empty_tree(path: str) -> bool:
-        """True when a directory holds no files at any depth."""
-        for _root, _dirs, files in os.walk(path):
-            if files:
-                return False
-        return True
-
     def prune_empty_dirs(self, start: str) -> None:
         """
         Remove now-childless directories above a path, stopping at the base.

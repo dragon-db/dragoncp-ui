@@ -169,7 +169,7 @@ class BackupRouteTests(unittest.TestCase):
     def test_every_endpoint_requires_a_session(self):
         self.token.return_value = None
         for path in ('/api/backups/overview', '/api/backups/titles',
-                     '/api/backups/slots', '/api/backups/unsorted', '/api/backups'):
+                     '/api/backups/slots', '/api/backups/unsorted'):
             self.assertEqual(self.client.get(path).status_code, 401, path)
         self.assertEqual(self.client.post('/api/backups/rebuild').status_code, 401)
         self.assertEqual(
@@ -188,10 +188,13 @@ class BackupRouteTests(unittest.TestCase):
         self.assertEqual(body['totals']['slot_count'], 1)
         self.assertIn('retention', body)
 
-    def test_the_static_routes_are_not_swallowed_by_the_legacy_id_route(self):
-        """`/backups/overview` must not be read as a backup called "overview"."""
-        for path in ('/api/backups/overview', '/api/backups/titles', '/api/backups/slots'):
-            self.assertEqual(self.client.get(path).get_json()['status'], 'success', path)
+    def test_the_old_addresses_are_gone(self):
+        """The retired page's addresses answer 404, not a compatibility shape."""
+        self.assertEqual(self.client.get('/api/backups').status_code, 404)
+        self.assertEqual(self.client.post('/api/backups/reindex').status_code, 404)
+        self.assertEqual(self.client.post('/api/backups/migration/plan').status_code, 404)
+        overview = self.client.get('/api/backups/overview').get_json()
+        self.assertNotIn('legacy_folders', overview)
 
     def test_titles_and_slots_narrow_together(self):
         self.displace(f"{SHOW} - S01E01 - A.mkv", 'transfer_1')
@@ -319,27 +322,6 @@ class BackupRouteTests(unittest.TestCase):
         response = self.client.post('/api/backups/captures/nope/delete', json={})
         self.assertEqual(response.status_code, 404)
 
-    def test_a_blocked_migration_is_not_reported_as_a_success(self):
-        """
-        "Moved 0 file(s)" over a refusal reads as "there was nothing to do",
-        which is the opposite of "something is running, wait".
-        """
-        self.transfers.create({
-            'transfer_id': 'busy', 'media_type': 'tvshows', 'folder_name': SHOW,
-            'source_path': '/x', 'dest_path': '/y', 'operation_type': 'folder',
-            'status': 'running',
-        })
-        self.transfers.rows['busy']['status'] = 'running'
-        self.transfers.get_active = lambda: [self.transfers.rows['busy']]
-
-        response = self.client.post('/api/backups/migration/apply', json={'confirm': True})
-        body = response.get_json()
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(body['status'], 'error')
-        self.assertIn('still active', body['message'])
-        self.assertFalse(body['applied'])
-
     def test_the_entry_cannot_be_dropped_while_the_files_stay(self):
         """
         Asking for a record-only delete deletes the files too.
@@ -358,14 +340,6 @@ class BackupRouteTests(unittest.TestCase):
         )
         self.assertFalse(os.path.exists(where), 'the files went too')
         self.assertIsNone(self.captures.get(current['capture_id']))
-
-        # The legacy path behaves the same way.
-        legacy = self.displace(f"{SHOW} - S01E01 - B.mkv", transfer_id='transfer_2')
-        path = layout.absolute(legacy['capture_path'])
-        self.client.post(f"/api/backups/{legacy['capture_id']}/delete",
-                         json={'delete_record': True, 'delete_files': False})
-        self.assertFalse(os.path.exists(path))
-        self.assertIsNone(self.captures.get(legacy['capture_id']))
 
         self.assertEqual(self.service.rebuild_index()['indexed'], 0,
                          'nothing comes back at the next rebuild')
@@ -479,48 +453,6 @@ class BackupRouteTests(unittest.TestCase):
         ).get_json()
         self.assertEqual(body['status'], 'success')
         self.assertEqual(self.captures.totals()['capture_count'], 1)
-
-    def test_migration_must_be_confirmed(self):
-        response = self.client.post('/api/backups/migration/apply', json={})
-        self.assertEqual(response.status_code, 400)
-
-    def test_migration_preview_moves_nothing(self):
-        legacy = os.path.join(self.backup_root, 'Example_Show_2024_transfer_9')
-        os.makedirs(legacy)
-        with open(os.path.join(legacy, f"{SHOW} - S01E01 - A.mkv"), 'wb') as handle:
-            handle.write(b'\0' * 10)
-
-        body = self.client.post('/api/backups/migration/plan').get_json()
-        self.assertEqual(body['status'], 'success')
-        self.assertEqual(body['folders_seen'], 1)
-        self.assertTrue(os.path.exists(legacy), 'a preview must not move anything')
-
-    # ---- the legacy surface ----
-
-    def test_the_old_endpoints_still_list_and_restore(self):
-        """The deprecated routes remain usable during the cutover soak."""
-        capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
-
-        listing = self.client.get('/api/backups').get_json()
-        self.assertEqual(listing['status'], 'success')
-        self.assertEqual(listing['backups'][0]['backup_id'], capture['capture_id'])
-        self.assertEqual(listing['backups'][0]['folder_name'], SHOW)
-        self.assertEqual(listing['backups'][0]['status'], 'ready')
-
-        files = self.client.get(f"/api/backups/{capture['capture_id']}/files").get_json()
-        self.assertEqual(len(files['files']), 1)
-
-        plan = self.client.post(
-            f"/api/backups/{capture['capture_id']}/plan", json={'files': []}
-        ).get_json()['plan']
-        self.assertEqual(len(plan['operations']), 1,
-                         'the old page sends [] to mean everything')
-
-    def test_the_old_reindex_name_still_works(self):
-        self.displace(f"{SHOW} - S01E01 - A.mkv")
-        body = self.client.post('/api/backups/reindex').get_json()
-        self.assertEqual(body['status'], 'success')
-        self.assertIn('imported', body)
 
     def _settle(self, timeout=5.0):
         import time

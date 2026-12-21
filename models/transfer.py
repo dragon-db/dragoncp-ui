@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """
-DragonCP Transfer Model (v2)
+DragonCP Transfer Model
 Database model for transfer operations and metadata parsing
-
-Schema v2 Changes:
-- Removed: episode_name, parsed_episode columns
-- Renamed: transfer_type → operation_type
-- Renamed: process_id → rsync_process_id
 """
 
 import json

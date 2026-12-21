@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { toMs } from "@/lib/time";
 
 export interface SessionIdentity {
   token: string;
@@ -126,10 +127,8 @@ export function isTokenExpired(): boolean {
   const { expiresAt } = useAuthStore.getState();
   if (!expiresAt) return true;
 
-  const expiry = new Date(expiresAt);
-  const now = new Date();
   // Consider expired if less than 5 minutes remaining
-  return expiry.getTime() - now.getTime() < 5 * 60 * 1000;
+  return (toMs(expiresAt) ?? 0) - Date.now() < 5 * 60 * 1000;
 }
 
 // Utility function to check if token needs refresh
@@ -137,8 +136,6 @@ export function shouldRefreshToken(): boolean {
   const { expiresAt } = useAuthStore.getState();
   if (!expiresAt) return false;
 
-  const expiry = new Date(expiresAt);
-  const now = new Date();
   // Refresh if less than 30 minutes remaining
-  return expiry.getTime() - now.getTime() < 30 * 60 * 1000;
+  return (toMs(expiresAt) ?? 0) - Date.now() < 30 * 60 * 1000;
 }

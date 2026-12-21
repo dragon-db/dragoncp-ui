@@ -14,8 +14,14 @@ alerts behind the Notifications page. It is still deliberately narrow: it pins b
 that previously broke, or a rule that was decided, rather than trying to cover
 the application.
 
-There are no frontend tests. `frontend/package.json` has no `test` script and no
-test runner in its dependencies.
+The frontend has two test files. `frontend/src/lib/time.test.ts` covers the
+time layer; `npm test` in `frontend/` runs it with Node's own runner, twice,
+with the device zone set to New York and to Tokyo (see
+[../reference/time.md](../reference/time.md)).
+`frontend/src/lib/upload-names.test.ts` covers how an uploaded subtitle is
+named after its video (see
+[../features/storage/uploads.md](../features/storage/uploads.md)). Neither
+needs a test runner in the dependencies.
 
 ## Running the tests
 
@@ -551,8 +557,8 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_admin_accounts.py` | 47 | "Named administrator accounts, and the two properties that make them worth having." |
 | `test_auth_routes.py` | 28 | "The sign-in HTTP layer: logging in, changing your own password, and being shut out." |
 | `test_backup_preserve.py` | 14 | "Hardlink where it is safe, copy where it is not." |
-| `test_backup_routes.py` | 35 | "The Backups HTTP layer, end to end." |
-| `test_backups.py` | 139 | "Backups — slots, versions, and putting a version back." |
+| `test_backup_routes.py` | 30 | "The Backups HTTP layer, end to end." |
+| `test_backups.py` | 126 | "Backups — slots, versions, and putting a version back." |
 | `test_connector_routes.py` | 21 | "The connector HTTP layer." |
 | `test_connectors.py` | 85 | "The connector layer: one way to talk to an outside service." |
 | `test_dry_run_visibility.py` | 15 | "Saying what actually happened." |
@@ -562,8 +568,12 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_media_library_routes.py` | 27 | "The library and history HTTP layer." |
 | `test_remote_daemon.py` | 66 | "The transfer server on the remote host." |
 | `test_restore_safety.py` | 12 | "A restore must never leave a live library file welded to a stored backup." |
-| `test_settings_boundary.py` | 49 | "The settings boundary: two stores, and only two." |
+| `test_settings_boundary.py` | 51 | "The settings boundary: two stores, and only two." |
 | `test_transfer_routing.py` | 13 | "Which route a transfer takes, and what that changes about the command." |
+| `test_timeutil.py` | 25 | "One time layer: one reader, one wire format, one way to print a time." Also fails the build when a source file formats a clock time outside `timeutil.py` |
+| `test_local_files.py` | 101 | "The file manager: rename, move, copy, merge, new folder and delete on the media server." Real temporary folders, a real Backups folder and index, the real media index. Nothing leaves the library, nothing is written over, a busy title is left alone, a delete goes to Backups by default and can be planned back, no older backup is cleared for it, a file that cannot be moved puts the others back, for good needs the typed name, either delete needs the password, each warning about later syncs appears when it should and the remote server is never asked, the file and title tables match the disk after every action, a copy leaves its original and is cleared away when it does not match, a move to another disk is checked before the original goes, test mode touches nothing, and what the Local view shows beside a title (on the remote server from the saved comparison, never from a login; nested files and TBA episodes from the disk) |
+| `test_local_uploads.py` | 43 | "The file manager's uploads: which files go in, and how one is taken." Every allowed kind passes with the right first bytes and fails with a program's; what Jellyfin has no use for stays out; a `.strm` holds web addresses only; a review writes nothing; a file arrives whole, never runnable and never over another; a cut-off or stalled upload keeps nothing and frees the next one; a title a sync is using takes none; one upload at a time and no run beside it; test mode saves nothing; and through the real addresses a file bigger than the ordinary body limit is taken while that limit still holds for everything else |
+| `test_local_pictures.py` | 13 | "The file manager's pictures: which files the Local view may show." Each picture type is sent as what its first bytes say it is (a PNG named `.jpg` included); a program, a web page or an `.svg` under a picture name is refused; other endings are never read; a link is never followed and a path cannot leave the library; the size limit; test mode shows pictures and changes nothing; the folder list marks which files are pictures; and the route's headers, refusals and sign-in |
 | `test_version.py` | 7 | "One version, in one place." |
 
 One class in that table was added on 2026-10-05 to pin a fix, so it is named
@@ -621,7 +631,7 @@ still is not. The sync engine's and alert service's socket emits are not
 exercised: every test builds both without a socket.
 
 `services/backups/` is covered by `test_backups.py` (identity, sorting into the
-tree, the index and its rebuild, migration, restore, retention) and
+tree, the index and its rebuild, restore, retention) and
 `test_backup_routes.py` (the HTTP layer, against real files on a temp disk).
 Both use real directories and a real database; only auth and the transfer queue
 are stood in for.
@@ -630,7 +640,7 @@ The rsync command Explore builds is asserted on indirectly — the dry run runs
 the same command builder — but no test launches rsync or opens an SSH
 connection.
 
-There are no frontend tests at all - no component, routing or API-client tests.
+The frontend has no component, routing or API-client tests; only the time layer and the naming of uploaded subtitles are tested (`npm test`).
 
 Concurrency is only touched incidentally. `QueueOverlapTests` checks that a
 second transfer for a destination already being written is seen as a

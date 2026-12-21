@@ -19,9 +19,8 @@ import {
   TONE_TEXT,
   formatSize,
   libraryError,
-  sinceText,
-  stampText,
 } from "@/components/integrations/library-vocab";
+import { ago, dateTime } from "@/lib/time";
 
 /**
  * What the service itself has been doing, read straight from it a page at a
@@ -205,10 +204,10 @@ function HistoryRow({
             </p>
             <time
               dateTime={record.date}
-              title={stampText(record.date)}
+              title={dateTime(record.date)}
               className="shrink-0 pt-0.5 font-mono text-[11px] whitespace-nowrap text-muted-foreground"
             >
-              {sinceText(record.date)}
+              {ago(record.date)}
             </time>
           </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">

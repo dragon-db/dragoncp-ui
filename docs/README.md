@@ -40,7 +40,10 @@ map; `INDEX.md` is the catalogue.
 | How full a disk is, the remote disk reading, storage alerts and reminder times | `features/storage/README.md` | `features/dashboard/README.md` |
 | Deleting from the remote server: the Remote space page, its checks, the review and the run | `features/storage/remote-space.md` | `features/integrations/README.md` |
 | Leftover downloads: qBittorrent and SABnzbd, what they still hold on the remote server, removing it, where the remote space went | `features/storage/leftover-downloads.md` | `features/storage/remote-space.md` |
+| Uploading subtitles, video, artwork, `.nfo` or `.strm` files from a phone or computer into a library folder; which files are allowed and how they are checked | `features/storage/uploads.md` | `features/storage/file-manager.md` |
+| Cutting, copying, pasting, renaming, merging and deleting files on the media server: Explore's Local view (the Remote / Local switch), its checks, the review and the run | `features/storage/file-manager.md` | `reference/api.md` (File manager) |
 | Adding or changing an HTTP endpoint | `reference/api.md` | `reference/openapi.yaml`, then the owning feature doc |
+| Showing, reading or storing a date or time anywhere (the IST 12-hour rule) | `reference/time.md` | `reference/api.md` |
 | Adding or changing a database column | `reference/database-schema.md` | The owning feature doc's `Data` section |
 | Adding or changing a Socket.IO event | `reference/realtime.md` | The owning feature doc's `API` section |
 | React UI work | `reference/frontend.md` | `reference/design-system.md` |
@@ -54,7 +57,7 @@ map; `INDEX.md` is the catalogue.
 | Reading the backend log, or working out why a sync went quiet | `operations/logging.md` | `features/queue/README.md` |
 | Something behaves oddly — check whether it is already known | `operations/known-issues.md` | `operations/logging.md` |
 | Picking up work, or leaving it for the next session | Nexus Projects (`DCP`) | `plans/task-manager.md` (superseded) |
-| Migrating, verifying or compacting the database by hand | `operations/maintenance-scripts.md` | `reference/database-schema.md` |
+| Compacting the database by hand | `operations/maintenance-scripts.md` | `reference/database-schema.md` |
 | Adding an administrator, resetting a password, removing someone's access | `operations/admin-accounts.md` | `features/auth/README.md` |
 | Who did something — a deleted backup, a sync nobody admits to starting | `features/activity/README.md` | `operations/admin-accounts.md` |
 | First time in the codebase | `architecture/system-overview.md` | `architecture/service-decomposition.md` |

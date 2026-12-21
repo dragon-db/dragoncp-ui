@@ -15,11 +15,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
 import { FilterChips } from "@/components/layout/list-controls";
 import { Notice } from "@/components/integrations/library-bits";
-import { libraryError, sinceText, stampText } from "@/components/integrations/library-vocab";
+import { libraryError } from "@/components/integrations/library-vocab";
 import { HealthDot, ProtocolMark } from "@/components/integrations/prowlarr-bits";
 import { CATEGORIES, INDEXER_STATE } from "@/components/integrations/prowlarr-vocab";
 import { useProwlarrOverview, useRefreshOverview, useTestIndexer } from "@/hooks/useProwlarr";
 import type { ProwlarrIndexer } from "@/lib/prowlarr-types";
+import { ago, dateTime, stamp } from "@/lib/time";
 
 function categoryName(id: number): string {
   return CATEGORIES.find((c) => c.id === id)?.label ?? String(id);
@@ -316,23 +317,16 @@ function IndexerRow({ indexer }: { indexer: ProwlarrIndexer }) {
         <p className="text-[12px] text-rose-300">
           Paused by Prowlarr after failures
           {indexer.paused_until && (
-            <span title={stampText(indexer.paused_until)}>
-              {" "}
-              until{" "}
-              {new Date(indexer.paused_until).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </span>
+            <span title={dateTime(indexer.paused_until)}> until {stamp(indexer.paused_until)}</span>
           )}
-          {indexer.failing_since && <> · failing since {sinceText(indexer.failing_since)}</>}.
-          Searches skip it until then; Test tries it now.
+          {indexer.failing_since && <> · failing since {ago(indexer.failing_since)}</>}. Searches
+          skip it until then; Test tries it now.
         </p>
       )}
       {indexer.state === "failing" && indexer.last_failure && (
         <p className="text-[12px] text-amber-300">
-          Last failed {sinceText(indexer.last_failure)}
-          {indexer.failing_since && <>, failing since {sinceText(indexer.failing_since)}</>}.
+          Last failed {ago(indexer.last_failure)}
+          {indexer.failing_since && <>, failing since {ago(indexer.failing_since)}</>}.
         </p>
       )}
     </li>

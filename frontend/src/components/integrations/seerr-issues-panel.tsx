@@ -39,6 +39,7 @@ import {
   useSetIssueState,
 } from "@/hooks/useSeerr";
 import type { SeerrIssue } from "@/lib/seerr-types";
+import { dateTime } from "@/lib/time";
 
 const EVERYONE = "__everyone__";
 const SORTS = [
@@ -446,10 +447,7 @@ function IssueBody({
             <p className="mb-1 flex flex-wrap items-baseline gap-x-2 text-[12px]">
               <span className="font-semibold text-foreground">{comment.by?.name ?? "Someone"}</span>
               {comment.at && (
-                <span
-                  className="text-muted-foreground"
-                  title={new Date(comment.at).toLocaleString()}
-                >
+                <span className="text-muted-foreground" title={dateTime(comment.at)}>
                   {since(comment.at)}
                 </span>
               )}

@@ -17,7 +17,6 @@ import {
 } from "@/components/ui/dialog";
 import { FilenameDiff } from "@/components/webhooks/filename-diff";
 import { episodeTagOf } from "@/lib/rename-diff";
-import { timeAgo } from "@/lib/webhook-grouping";
 import type { RenameVerificationResult } from "@/lib/api-types";
 import {
   IconAlertTriangle,
@@ -30,6 +29,7 @@ import {
   IconShieldCheck,
   IconShieldX,
 } from "@tabler/icons-react";
+import { ago } from "@/lib/time";
 
 /**
  * Verification asks one question per file: is the renamed file on this machine
@@ -184,7 +184,7 @@ export function RenameVerifyReport({ result }: { result: RenameVerificationResul
             <span className={cn("text-sm font-semibold", tone.text)}>{tone.title}</span>
             {result.verified_at && (
               <span className="text-[11px] text-muted-foreground">
-                checked {timeAgo(result.verified_at) || "just now"}
+                checked {ago(result.verified_at, { short: true }) || "just now"}
               </span>
             )}
           </div>

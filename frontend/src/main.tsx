@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { RouterProvider, createRouter } from "@tanstack/react-router";
 
 import "./index.css";
+import { ensureTimeRule } from "./lib/time";
 import { routeTree } from "./routeTree.gen";
 
 // Create the router instance
@@ -15,8 +16,13 @@ declare module "@tanstack/react-router" {
   }
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <RouterProvider router={router} />
-  </StrictMode>
-);
+// The first render waits for the display rule (zone and time format), so no
+// time is ever drawn in the device's own format. Served by DragonCP, the page
+// already carries the rule and this resolves at once.
+void ensureTimeRule().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <RouterProvider router={router} />
+    </StrictMode>
+  );
+});

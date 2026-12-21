@@ -291,8 +291,8 @@ announcement that cannot be seen cannot be turned off.
 | --- | --- |
 | `transfer.completed` | A transfer finished successfully |
 | `transfer.failed` | A transfer stopped without finishing |
-| `rename.finished` | A rename run finished — whole, partial or failed. Sonarr's webhook runs and renames started in Explore alike; *Rename all ready* sends one for the whole run |
-| `titles.ready` | The scheduled title check found real titles for episodes still named TBA. Nothing is renamed until someone presses Rename in Explore (added 2026-10-23; never pings by default) |
+| `rename.finished` | A rename run finished — whole, partial or failed. Sonarr's webhook runs and renames started in Explore alike; *Apply all ready* sends one for the whole run |
+| `titles.ready` | The scheduled title check found real titles for episodes still named TBA. Nothing is renamed until someone applies them in Explore (Episode titles) (added 2026-10-23; never pings by default) |
 | `backup.retention_deleted` | The retention rule deleted stored versions |
 | `autosync.blocked` | An automatic sync's safety check stopped it, waiting for a person — not one a person started, or released with Sync or Go now |
 | `sync.held` | Automatic sync is off for the library, so a batch is waiting for someone to press Sync. Once per batch: webhooks that join it later send nothing (added in 2.3.2, issue #35) |

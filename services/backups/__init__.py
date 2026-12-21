@@ -16,7 +16,6 @@ Module map:
     indexer.py    rebuild the database index by walking the tree
     restore.py    plan and run a restore, capture-before-destroy
     retention.py  keep N captures per slot
-    migrate.py    adopt the old per-transfer folders
     service.py    the facade routes and the coordinator talk to
 
 The tree is the source of truth. Every fact needed to rebuild the index is in

@@ -47,9 +47,9 @@ function refreshTitles(queryClient: QueryClient, mediaType: string) {
   queryClient.invalidateQueries({ queryKey: ["explore", "rename-all", mediaType] });
 }
 
-/** Rename all runs already announced, so the socket and the poll say it once. */
+/** Apply all ready runs already announced, so the socket and the poll say it once. */
 const announcedRuns = new Set<string>();
-/** Pages showing Rename all's progress, told when a run is over. */
+/** Pages showing Apply all ready's progress, told when a run is over. */
 const runFinishedListeners = new Set<(data: RenameLibraryFinished) => void>();
 
 function finishRenameAll(queryClient: QueryClient, data: RenameLibraryFinished) {
@@ -214,7 +214,7 @@ export function useCheckTitles(mediaType: string) {
   });
 }
 
-/** What Rename all ready would do, from the last check. Asks Sonarr nothing. */
+/** What Apply all ready would do, from the last check. Asks Sonarr nothing. */
 export function useRenameAllPlan(mediaType: string, enabled: boolean) {
   return useQuery({
     queryKey: ["explore", "rename-all", mediaType],
@@ -293,7 +293,7 @@ export function useTmdbLink(mediaType: string) {
 
 /**
  * Keeps the page current while the server works: a title check finishing,
- * a rename done here or by Sonarr's webhook, and Rename all's progress, which
+ * a rename done here or by Sonarr's webhook, and Apply all ready's progress, which
  * ends in one message for the whole run.
  */
 export function useTitleEvents(mediaType: string) {

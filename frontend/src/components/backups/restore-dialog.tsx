@@ -62,6 +62,7 @@ function OperationRow({
 }
 
 export function RestoreDialog({
+  className,
   open,
   onOpenChange,
   plan,
@@ -69,6 +70,7 @@ export function RestoreDialog({
   submitting,
   onConfirm,
 }: {
+  className?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   plan: RestorePlan | null;
@@ -81,7 +83,7 @@ export function RestoreDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-2xl">
+      <DialogContent className={cn("flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-2xl", className)}>
         <DialogHeader className="px-5 pt-5 pb-3">
           <DialogTitle className="text-base">
             Restore {plan?.slot_display || "this version"}

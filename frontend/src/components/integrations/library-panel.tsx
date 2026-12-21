@@ -37,6 +37,7 @@ import {
   itemSentence,
   libraryError,
 } from "@/components/integrations/library-vocab";
+import { toMs } from "@/lib/time";
 
 /**
  * What the service holds, against what is actually on this disk.
@@ -69,8 +70,8 @@ function byTitle(a: LibraryItem, b: LibraryItem) {
 }
 
 function byImport(a: LibraryItem, b: LibraryItem) {
-  const left = a.last_import_at ? Date.parse(a.last_import_at) : 0;
-  const right = b.last_import_at ? Date.parse(b.last_import_at) : 0;
+  const left = toMs(a.last_import_at) ?? 0;
+  const right = toMs(b.last_import_at) ?? 0;
   return right - left;
 }
 

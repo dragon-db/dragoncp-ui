@@ -1,5 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useExploreViewport } from "@/components/explore/use-explore-viewport";
+import { ExploreLocal } from "@/components/explore/local-view";
 import { ExplorePage } from "@/components/pages/explore";
+import type { FileLibrary } from "@/lib/local-files-types";
 
 /**
  * `series` and `season` open Explore on one folder. A Sonarr or Radarr title's
@@ -9,9 +12,23 @@ import { ExplorePage } from "@/components/pages/explore";
 interface ExploreSearch {
   series?: string;
   season?: string;
-  /** `titles` opens on Needs titles: the titles-ready alert links here. */
+  /**
+   * `titles` opens on Needs titles. The titles-ready alert links here with
+   * `view=local`, where every title is listed.
+   */
   filter?: string;
+  /**
+   * `local` shows the library as it is on the media server's own disks, where
+   * files can be cut, copied, pasted, renamed and deleted, and where the tools
+   * that change a file live. Absent is the Remote view: what the remote server
+   * has, compared with what is here.
+   */
+  view?: "local";
+  /** The folder open in the Local view, inside the library. */
+  path?: string;
 }
+
+const LOCAL_LIBRARIES: readonly string[] = ["movies", "tvshows", "anime"];
 
 /**
  * What Explore calls a film's own list of files — a folder with no seasons
@@ -29,13 +46,27 @@ export const Route = createFileRoute("/_authenticated/media/$type")({
     series: text(search.series),
     season: text(search.season),
     filter: text(search.filter),
+    view: search.view === "local" ? "local" : undefined,
+    path: search.view === "local" ? text(search.path) : undefined,
   }),
   component: ExploreComponent,
 });
 
 function ExploreComponent() {
+  useExploreViewport();
   const { type } = Route.useParams();
-  const { series, season, filter } = Route.useSearch();
+  const { series, season, filter, view, path } = Route.useSearch();
+  if (view === "local" && LOCAL_LIBRARIES.includes(type)) {
+    // Keyed on the library only: opening a folder keeps the tree as it was.
+    return (
+      <ExploreLocal
+        key={`local|${type}`}
+        library={type as FileLibrary}
+        path={path ?? ""}
+        initialFilter={filter}
+      />
+    );
+  }
   const initialSeason = season ?? (type === "movies" && series ? MOVIE_FILES : undefined);
   // Keying on the library throws away the open series, season, expanded rows
   // and ticked files when you switch. A TV series has no meaning inside Anime,

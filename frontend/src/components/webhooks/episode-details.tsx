@@ -16,7 +16,6 @@ import {
   fileBytes,
   formatSize,
   releaseTypeOf,
-  timeAgo,
   type EpisodeEntry,
   type WebhookItem,
 } from "@/lib/webhook-grouping";
@@ -30,6 +29,7 @@ import {
   IconHistory,
   IconRoute,
 } from "@tabler/icons-react";
+import { ago } from "@/lib/time";
 
 export interface EpisodeActions {
   onSync: (notification: WebhookNotification) => void;
@@ -151,7 +151,7 @@ export function EpisodeDetailPanel({
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {entry && <Fact label="Episode" value={entry.label} mono />}
         {entry?.airDate && <Fact label="Air date" value={entry.airDate} mono />}
-        <Fact label="Imported" value={timeAgo(notification.created_at)} />
+        <Fact label="Imported" value={ago(notification.created_at, { short: true })} />
         {media?.width && media?.height ? (
           <Fact label="Resolution" value={`${media.width}×${media.height}`} mono />
         ) : null}
@@ -205,7 +205,7 @@ export function EpisodeDetailPanel({
               <span className="shrink-0">{formatSize(fileBytes(old))}</span>
               <span className="truncate">{old.release_title}</span>
               <span className="flex-1" />
-              <span className="shrink-0">{timeAgo(old.created_at)}</span>
+              <span className="shrink-0">{ago(old.created_at, { short: true })}</span>
             </div>
           ))}
         </section>

@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from ssh import FAILED_AUTH, FAILED_HOST_KEY, SSHManager
+import timeutil
 
 log = logging.getLogger('dragoncp.remote_session')
 
@@ -48,7 +49,7 @@ PAUSING = (FAILED_AUTH, FAILED_HOST_KEY)
 
 
 def _clock_text(moment: float) -> str:
-    return datetime.fromtimestamp(moment).strftime('%H:%M:%S')
+    return timeutil.clock(moment, seconds=True)
 
 
 class SessionUnavailable(Exception):

@@ -190,11 +190,11 @@ a newer import, or dismissed earlier sends nothing.
 
 `RenameService.process_rename_webhook()` calls `send_rename_discord_notification()` after a rename batch finishes. The embed colour tracks the outcome: teal (`1752220`) for `completed`, orange (`15105570`) for `partial`, red (`15158332`) for `failed`. It lists the media type, the status, a totals block, and the first five resulting file names (prefixed `✓` or `✗`) with an "... and N more files" line beyond that, truncated to 900 characters. Headline FILE RENAME - COMPLETED (or PARTIAL, FAILED); until 2.3.2 it was authored "File Rename" and footed `DragonCP Rename Operation`.
 
-A rename started in Explore sends the same message (since 2026-10-23); *Rename all ready* sends one for the whole run rather than one per series, and a test-mode rehearsal sends none.
+A rename started in Explore sends the same message (since 2026-10-23); *Apply all ready* sends one for the whole run rather than one per series, and a test-mode rehearsal sends none.
 
 ### Titles ready
 
-The scheduled title check (off by default; switched on under Renames on Sonarr's Connection tab) opens a **Titles ready** alert, and sends one `titles.ready` message, when it finds real titles for episodes still named TBA that it has not announced before: how many, in which series, and that nothing is renamed until someone presses Rename. The alert links to Explore with the Needs titles filter on. A check someone starts by hand never alerts. See [renames](../renames/README.md).
+The scheduled title check (off by default; switched on under Renames on Sonarr's Connection tab) opens a **Titles ready** alert, and sends one `titles.ready` message, when it finds real titles for episodes still named TBA that it has not announced before: how many, in which series, and that nothing is renamed until someone applies them. The alert links to Explore with the Needs titles filter on. A check someone starts by hand never alerts. See [renames](../renames/README.md).
 
 ### The app URL
 
