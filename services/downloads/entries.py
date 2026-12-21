@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from services.downloads import clients as c
+from services.downloads import trackers as t
 from services.downloads.measure import Measure, inside
 
 UNREAD = 'unread'
@@ -86,12 +87,21 @@ def _new_entry(key: str, kind: str, client: str, name: str, path: str) -> Dict[s
         'state': UNREAD, 'why': '', 'can_pick': False, 'old': False,
         'private': None, 'client_state': '', 'phase': '', 'progress': None,
         'ratio': None, 'seeding_seconds': None, 'tracker': '',
+        # Since 2.4.4. `tracker_name` and `tracker_privacy` are Prowlarr's
+        # words for the tracker; `privacy_by` says who called it private or
+        # public: qbittorrent, prowlarr (it alone locked it), or both.
+        'tracker_name': '', 'tracker_privacy': '', 'privacy_by': '',
+        'uploaded_bytes': None, 'up_speed': 0, 'seeding': None,
         'added_at': None, 'completed_at': None, 'age_days': None,
         '_id': '', '_paths': [], '_single': 0, '_multi': {}, '_newest': 0.0,
         '_disk_extra': 0, '_disk_ids': {}, '_download': None, '_root': '', '_owners_live': True,
         '_unlisted': False, '_blind': False, '_protected': False,
         '_sharers': set(), '_dup_single': 0, '_dup_ids': set(), '_frees_all': 0,
-        '_drop': False, 'shared_with': 0,
+        '_drop': False, 'shared_with': 0, '_prowlarr_lock': False, '_client_private': None,
+        # Other downloads holding hard links to its files, in folders of their
+        # own: what the cross-seed tools make. Each has its own names for the
+        # bytes, so removing one never breaks another. Shown, never judged by.
+        '_linked': set(), 'linked_with': 0,
     }
 
 
@@ -112,8 +122,19 @@ def _ancestors(path: str, stop: str) -> Iterable[str]:
 def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
           privacy: Dict[str, Optional[bool]], torrent_files: Dict[str, List[str]],
           tracked: Dict[str, Dict[str, Any]], tracked_unread: List[str],
-          now: float) -> List[Dict[str, Any]]:
-    """Every entry, judged. `now` is seconds since the epoch."""
+          now: float,
+          trackers: Optional[Dict[str, Dict[str, str]]] = None,
+          emptied: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Every entry, judged. `now` is seconds since the epoch.
+
+    `emptied`, when given, is filled with the finished usenet jobs that have
+    nothing left on the remote server. They are not on the list: only their
+    line in SABnzbd's history remains, which a season's cleanup can take off.
+
+    `trackers` is what Prowlarr knows of each tracker's domain, when it is
+    connected. It names a torrent's tracker and can lock a torrent; it never
+    unlocks one.
+    """
     roots = measure.download_roots() if measure else []
     library = measure.library_files() if measure else {}
     measured_at = _epoch(measure.at) if measure else None
@@ -161,7 +182,21 @@ def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
             entry['_download'] = download
             if kind == TORRENT:
                 flag = download.get('private')
-                entry['private'] = flag if flag is not None else privacy.get(download['id'])
+                flag = flag if flag is not None else privacy.get(download['id'])
+                entry.update(private=flag, _client_private=flag,
+                             uploaded_bytes=download.get('uploaded'),
+                             up_speed=download.get('up_speed') or 0,
+                             seeding=download.get('seeding'),
+                             privacy_by='' if flag is None else 'qbittorrent')
+                known = t.match(entry['tracker'], trackers)
+                if known:
+                    entry.update(tracker_name=known['name'],
+                                 tracker_privacy=known['privacy'])
+                    if t.locks(known):
+                        entry['privacy_by'] = 'both' if flag is True else 'prowlarr'
+                        if flag is not True:
+                            entry['private'] = True
+                            entry['_prowlarr_lock'] = True
             else:
                 entry['private'] = False
             entries[key] = entry
@@ -193,6 +228,8 @@ def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
         if root is not None:
             containers.update(_ancestors(path, root['path']))
 
+    #: file id -> every download with a name for it, for files with several names.
+    linked: Dict[str, set] = {}
     for root in roots:
         base = root['path']
         owners = root.get('owners') or []
@@ -223,6 +260,8 @@ def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
                     entry['_owner_names'] = [c.NAMES.get(owner, owner) for owner in owners]
                     entries[key] = entry
                 keys = [key]
+            if names >= 2:
+                linked.setdefault(file_id, set()).update(keys)
             # Its space is counted on one of them, so the totals add up.
             owner = min(keys)
             for key in keys:
@@ -250,7 +289,15 @@ def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
                     else:
                         seen[0] += 1
 
+    for together in linked.values():
+        if len(together) < 2:
+            continue
+        for key in together:
+            entry = entries[key]
+            entry['_linked'].update(other for other in together
+                                    if other != key and other not in entry['_sharers'])
     for entry in entries.values():
+        entry['linked_with'] = len(entry['_linked'])
         if any(inside(path, guarded) or inside(guarded, path)
                for path in entry['_paths'] for guarded in protected):
             entry['_protected'] = True
@@ -258,6 +305,8 @@ def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
     for entry in entries.values():
         _judge(entry, tracked, tracked_unread, now, measured_at, entries)
     kept = [entry for entry in entries.values() if not entry['_drop']]
+    if emptied is not None:
+        emptied.extend(entry for entry in entries.values() if entry['_drop'])
     return sorted(kept, key=lambda e: (-e['frees_bytes'], e['name'].lower()))
 
 
@@ -341,6 +390,11 @@ def _judge(entry: Dict[str, Any], tracked: Dict[str, Dict[str, Any]],
                              f"seed{'s' if others == 1 else ''} the same files: the space "
                              f"is freed when the last of them goes.")
 
+    if kind == TORRENT and entry['_prowlarr_lock']:
+        said = ('calls it public' if entry['_client_private'] is False
+                else 'has not said whether it is private')
+        return say(PRIVATE, f"Prowlarr lists its tracker, {entry['tracker_name']}, as "
+                            f"private, so it is kept. qBittorrent {said}.")
     if kind == TORRENT and entry['private'] is True:
         return say(PRIVATE, 'Private tracker: kept seeding. DragonCP never removes it.')
     if any(other['kind'] == TORRENT and other['private'] is not False for other in sharers):
@@ -368,11 +422,13 @@ def _judge(entry: Dict[str, Any], tracked: Dict[str, Dict[str, Any]],
             # nothing of it is left to free.
             entry['_drop'] = True
             return say(UNREAD, 'Nothing of it is left on the remote server.')
-        if not (kind == TORRENT and phase in (c.PROBLEM, c.ARRIVING)):
+        if not ((kind == TORRENT and phase in (c.PROBLEM, c.ARRIVING))
+                or (kind == USENET and phase == c.FAILED)):
             return say(UNREAD, 'Its files were not found in the last measurement. '
                                'Measure again to read it.')
         # A torrent whose files are missing, or that never got any, has
-        # nothing on the disk to read. It is judged by what its client says.
+        # nothing on the disk to read. Neither has a failed usenet job that
+        # left nothing behind. Both are judged by what their client says.
 
     if kind == TORRENT and entry['private'] is None:
         return say(UNCHECKED, 'Not yet known whether its tracker is private, so it is '
@@ -413,7 +469,10 @@ def _judge(entry: Dict[str, Any], tracked: Dict[str, Dict[str, Any]],
                    else 'qBittorrent reports an error for it.')
     if phase == c.FAILED:
         reason = download.get('fail_message') or ''
-        return say(STUCK, f"Failed in SABnzbd{': ' + reason[:160] if reason else '.'}")
+        nothing = (' It left nothing on the remote server. Removing it only takes it off '
+                   'SABnzbd.' if entry['files'] == 0 else '')
+        return say(STUCK, f"Failed in SABnzbd{': ' + reason[:160] if reason else '.'}"
+                          f"{nothing}")
     if phase == c.ARRIVING:
         return say(STUCK, f"Not finished, and nothing has arrived for {_days(quiet or 0)}.")
     if track:

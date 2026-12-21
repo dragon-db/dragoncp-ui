@@ -55,6 +55,8 @@ from routes.prowlarr import init_prowlarr_routes, prowlarr_bp
 from routes.remote_space import init_remote_space_routes, remote_space_bp
 from routes.local_files import init_local_files_routes, local_files_bp
 from routes.downloads import downloads_bp, init_downloads_routes
+from routes.sabnzbd import init_sabnzbd_routes, sabnzbd_bp
+from routes.qbittorrent import init_qbittorrent_routes, qbittorrent_bp
 from routes.storage import init_storage_routes, storage_bp
 from routes.media_tools import init_media_tools_routes, init_track_edit_routes, media_tools_bp
 from routes.media_titles import init_media_titles_routes, media_titles_bp
@@ -65,6 +67,8 @@ from services.prowlarr import ProwlarrService
 from services.remote_space import RemoteSpace
 from services.local_files import LocalFiles
 from services.downloads import Downloads
+from services.downloads.sabnzbd_page import SabnzbdPage
+from services.downloads.qbittorrent_page import QbittorrentPage
 from services.storage import StorageMonitor
 from services.media_tools import MediaToolsService
 from services.media_tools.track_edits import TrackEditService
@@ -502,6 +506,8 @@ remote_space.downloads = downloads_service
 storage_monitor.freeable = downloads_service.reminder_hint
 storage_monitor.breakdown = downloads_service.breakdown
 init_downloads_routes(downloads_service)
+# SABnzbd's own page (2.4.4): its queue, history, orphaned jobs and warnings.
+init_sabnzbd_routes(SabnzbdPage(downloads_service))
 transfer_coordinator.scheduler.register(downloads_service.scheduler_job())
 
 # Background work starts only now, with the connector layer up: the sync
@@ -541,6 +547,10 @@ app.register_blueprint(storage_bp, url_prefix='/api')
 app.register_blueprint(remote_space_bp, url_prefix='/api')
 app.register_blueprint(local_files_bp, url_prefix='/api')
 app.register_blueprint(downloads_bp, url_prefix='/api')
+app.register_blueprint(sabnzbd_bp, url_prefix='/api')
+# qBittorrent's own page (2.4.4): its torrents, and stop, start, reannounce, delete.
+init_qbittorrent_routes(QbittorrentPage(downloads_service))
+app.register_blueprint(qbittorrent_bp, url_prefix='/api')
 app.register_blueprint(media_tools_bp, url_prefix='/api')
 app.register_blueprint(media_titles_bp, url_prefix='/api')
 app.register_blueprint(media_files_bp, url_prefix='/api')

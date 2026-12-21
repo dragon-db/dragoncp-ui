@@ -44,6 +44,7 @@ from services.downloads import clients as c
 from services.downloads import entries as e
 from services.downloads import measure as m
 from services.downloads import remove
+from services.downloads import trackers as t
 from services.remote_space import links
 from services.storage.service import format_size
 import timeutil
@@ -78,6 +79,13 @@ FILE_LISTS_PER_BUILD = 100
 #: File lists one removal may ask for on the spot, for torrents the list has
 #: not read yet. Past it, an unread torrent counts as sharing: files are kept.
 FILE_LISTS_PER_REMOVAL = 40
+#: How long Prowlarr's list of trackers is used before it is asked again, and
+#: how long after a failed ask.
+TRACKER_NAMES_FOR = timedelta(hours=6)
+TRACKER_NAMES_RETRY = timedelta(minutes=30)
+#: Torrents with no tracker on their row that are asked for it in one pass.
+TRACKERS_PER_PASS = 100
+PROWLARR = 'prowlarr'
 
 _ROOT_KEYS = (('movies', 'MOVIE_PATH'), ('tvshows', 'TVSHOW_PATH'), ('anime', 'ANIME_PATH'))
 
@@ -114,6 +122,8 @@ def _does(entry: Dict[str, Any]) -> str:
             return 'Taken off qBittorrent. It has no files on the remote server.'
         return 'Removed from qBittorrent together with its files.'
     if entry['kind'] == e.USENET:
+        if entry['phase'] == c.FAILED and entry['files'] == 0:
+            return 'Taken off SABnzbd. It has no files on the remote server.'
         if entry['phase'] == c.FAILED:
             return 'Taken off SABnzbd together with what it left behind.'
         return ('Its folder is deleted on the remote server, then the job is taken off '
@@ -135,6 +145,18 @@ def _keep_files(plan: Dict[str, Any], count: int) -> None:
     plan['frees_bytes'] = 0
     plan['warnings'] = [w for w in plan['warnings'] if w.get('kind') != 'shared'] + [
         {'kind': 'shared', 'text': _shared_words(count)}]
+
+
+def _sibling(entry: Dict[str, Any], how: str = 'same') -> Dict[str, Any]:
+    """Another download on the same files, as the pop-ups list it.
+
+    `how` is `same` when it seeds the very same files, and `links` when it
+    has hard links to them in a folder of its own.
+    """
+    return dict({name: entry[name] for name in (
+        'key', 'kind', 'name', 'client_name', 'tracker', 'tracker_name', 'private',
+        'privacy_by', 'state', 'why', 'can_pick', 'bytes', 'seeding', 'up_speed', 'ratio',
+        'uploaded_bytes', 'seeding_seconds')}, how=how)
 
 
 def _seen(plan: Dict[str, Any]) -> str:
@@ -179,6 +201,13 @@ class Downloads:
         #: lists them. Joined to where the torrent is saved each time they are
         #: used, so a torrent that moved is read where it is now.
         self._file_names: Dict[str, List[str]] = {}
+        #: torrent hash -> its tracker's host, for torrents whose row has none
+        #: (qBittorrent leaves it empty on some stopped torrents).
+        self._tracker_hosts: Dict[str, str] = {}
+        #: What Prowlarr knows of each tracker's domain, and when it was read.
+        self._tracker_map: Optional[Dict[str, Dict[str, str]]] = None
+        self._tracker_map_at: Optional[datetime] = None
+        self._tracker_map_tried: Optional[datetime] = None
         self._thread: Optional[threading.Thread] = None
 
     @property
@@ -333,8 +362,92 @@ class Downloads:
             return
         listed = {str(torrent['id']).lower() for torrent in read.downloads}
         self.store.forget_privacy(listed)
-        for torrent_id in [known for known in self._file_names if known not in listed]:
-            del self._file_names[torrent_id]
+        for kept in (self._file_names, self._tracker_hosts):
+            for torrent_id in [known for known in kept if known not in listed]:
+                del kept[torrent_id]
+
+    # ---------------------------------------------------------- the trackers
+
+    def tracker_names(self, refresh: bool = False) -> Dict[str, Dict[str, str]]:
+        """What Prowlarr knows of each tracker's domain: its name, its privacy.
+
+        One call to Prowlarr every six hours, which reads its own list and
+        reaches no indexer. The last answer is kept, in the database too: when
+        Prowlarr is off or silent, a tracker it called private stays private.
+        """
+        now = self.clock()
+        if self._tracker_map is None:
+            try:
+                stored = self.store.trackers()
+            except Exception:  # noqa: BLE001
+                stored = {}
+            sites = stored.get('sites')
+            self._tracker_map = sites if isinstance(sites, dict) else {}
+            self._tracker_map_at = _parse(stored.get('at'))
+        fresh = (self._tracker_map_at is not None
+                 and now - self._tracker_map_at < TRACKER_NAMES_FOR)
+        tried = (self._tracker_map_tried is not None
+                 and now - self._tracker_map_tried < TRACKER_NAMES_RETRY)
+        if (fresh or tried) and not refresh:
+            return self._tracker_map
+        self._tracker_map_tried = now
+        adapter = self._adapter(PROWLARR)
+        if adapter is None:
+            return self._tracker_map
+        try:
+            answer = adapter.indexers()
+        except Exception:  # noqa: BLE001 - no answer keeps the last one
+            return self._tracker_map
+        if not answer.ok or not isinstance(answer.data, list):
+            return self._tracker_map
+        found = t.from_indexers(answer.data)
+        if not found and self._tracker_map:
+            return self._tracker_map    # an empty answer never clears what was known
+        self._tracker_map, self._tracker_map_at = found, now
+        try:
+            self.store.set_trackers({'at': now.isoformat(), 'sites': found})
+        except Exception:  # noqa: BLE001
+            log.exception('Could not store the tracker names')
+        return found
+
+    def tracker_names_at(self) -> Optional[str]:
+        return self._tracker_map_at.isoformat() if self._tracker_map_at else None
+
+    def _top_up_trackers(self, read: Optional[c.ClientRead], limit: int) -> int:
+        """Ask qBittorrent for the tracker of torrents whose row names none."""
+        if read is None or not read.live or limit <= 0:
+            return 0
+        blank = [torrent for torrent in read.downloads
+                 if not torrent['tracker'] and torrent['id'] not in self._tracker_hosts]
+        if not blank:
+            return 0
+        adapter = self._adapter(c.QBITTORRENT)
+        if adapter is None:
+            return 0
+        asked = 0
+        for torrent in blank[:limit]:
+            asked += 1
+            try:
+                answer = adapter.trackers(torrent['id'])
+            except Exception:  # noqa: BLE001
+                continue
+            if not answer.ok:
+                continue
+            hosts = [t.host(row.get('url')) for row in answer.data
+                     if isinstance(row, dict)
+                     and not str(row.get('url') or '').startswith('** [')]
+            # Remembered even when it has none, so it is not asked every pass.
+            self._tracker_hosts[torrent['id']] = next((h for h in hosts if h), '')
+        return asked
+
+    def _with_trackers(self, reads: Dict[str, c.ClientRead]) -> None:
+        """Put the remembered tracker on torrents whose row names none."""
+        read = reads.get(c.QBITTORRENT)
+        if read is None or not self._tracker_hosts:
+            return
+        for torrent in read.downloads:
+            if not torrent['tracker']:
+                torrent['tracker'] = self._tracker_hosts.get(torrent['id'], '')
 
     def _top_up_privacy(self, read: Optional[c.ClientRead], limit: int) -> int:
         """Ask qBittorrent for the tracker type of torrents not asked before."""
@@ -489,6 +602,7 @@ class Downloads:
         try:
             self._forget_gone(reads.get(c.QBITTORRENT))
             self._top_up_privacy(reads.get(c.QBITTORRENT), PRIVACY_PER_PASS)
+            self._top_up_trackers(reads.get(c.QBITTORRENT), TRACKERS_PER_PASS)
             built = self._build(reads=reads)
             self._built = (time.monotonic(), built)
             self._store_summary(built)
@@ -655,9 +769,18 @@ class Downloads:
         taken = self.measurement()
         tracked, unread = self._tracked()
         files = self._file_paths(reads, taken.download_roots() if taken else [])
+        self._with_trackers(reads)
+        try:
+            names = self.tracker_names()
+        except Exception:  # noqa: BLE001 - names are a help, never a reason to fail
+            log.exception('Could not read the tracker names')
+            names = self._tracker_map or {}
+        emptied: List[Dict[str, Any]] = []
         built = e.build(taken, reads, self.store.privacy(), files, tracked, unread,
-                        self._now_seconds())
+                        self._now_seconds(), trackers=names, emptied=emptied)
         return {'entries': built, 'reads': reads, 'by_key': {x['key']: x for x in built},
+                # Finished usenet jobs with nothing left but a line in SABnzbd's history.
+                'emptied': {x['key']: x for x in emptied},
                 'at': self.clock()}
 
     def _current(self, refresh: bool = False, within: float = LIST_TTL_SECONDS
@@ -691,7 +814,59 @@ class Downloads:
             'max_items': MAX_ITEMS,
             'running_job': running['job_id'] if running else None,
             'built_at': built['at'].isoformat(),
+            # Whether Prowlarr's list of trackers is in use as a second check.
+            'tracker_names': {'count': len(self._tracker_map or {}),
+                              'at': self.tracker_names_at()},
         }
+
+    def details(self, key: str, tracker_limit: int = 8) -> Dict[str, Any]:
+        """One download, with what is only worth asking for one at a time.
+
+        For a torrent: how it is doing this moment, how its trackers answer,
+        and every other torrent that seeds the same files. Two calls to
+        qBittorrent, made when a person opens the pop-up.
+        """
+        entry = self._current()['by_key'].get(str(key or ''))
+        if entry is None:
+            raise Refused('It is no longer on the list. Refresh the list.', 404)
+        built = self._current()['by_key']
+        out = e.public(entry)
+        out['shared'] = [_sibling(built[other]) for other in sorted(entry['_sharers'])
+                         if other in built]
+        # Downloads with hard links to its files, in their own folders (2.4.4).
+        out['linked'] = [_sibling(built[other], 'links') for other in sorted(entry['_linked'])
+                         if other in built]
+        out['live'] = None
+        out['trackers'] = None
+        if entry['kind'] != e.TORRENT:
+            return out
+        adapter = self._adapter(c.QBITTORRENT)
+        if adapter is None:
+            return out
+        try:
+            listed = adapter.torrents([entry['_id']])
+            row = next((r for r in (listed.data if listed.ok else [])
+                        if isinstance(r, dict)
+                        and str(r.get('hash') or '').lower() == entry['_id']), None)
+            if row is not None:
+                shaped = c.torrent(row) or {}
+                out['live'] = {
+                    'client_state': shaped.get('client_state') or '',
+                    'seeding': shaped.get('seeding'),
+                    'up_speed': shaped.get('up_speed') or 0,
+                    'uploaded_bytes': shaped.get('uploaded'),
+                    'ratio': shaped.get('ratio'),
+                    'seeding_seconds': shaped.get('seeding_seconds'),
+                    'seeds': int(c._number(row.get('num_complete'), -1)),
+                    'peers': int(c._number(row.get('num_incomplete'), -1)),
+                    'active_at': e._iso(shaped.get('active_at')),
+                }
+            answer = adapter.trackers(entry['_id'])
+            if answer.ok:
+                out['trackers'] = t.health(answer.data, self._tracker_map, tracker_limit)
+        except Exception:  # noqa: BLE001 - the pop-up still shows what the list knew
+            log.exception('Could not read the details of %s', key)
+        return out
 
     def health(self) -> List[Dict[str, Any]]:
         """What is wrong with a client right now, for the pages that show it."""
@@ -811,8 +986,8 @@ class Downloads:
             'frees_bytes': entry['frees_bytes'], 'seeding_bytes': None,
             'state': entry['state'], 'why': entry['why'], 'warnings': [],
             'stop': '' if entry['can_pick'] else entry['why'], 'gone': False,
-            'does': _does(entry), '_entry': entry, '_paths': list(entry['_paths']),
-            '_sharers': sorted(entry['_sharers']),
+            'does': _does(entry), 'shared': [], '_entry': entry,
+            '_paths': list(entry['_paths']), '_sharers': sorted(entry['_sharers']),
         }
         if plan['stop']:
             return self._with_seen(plan)
@@ -849,9 +1024,11 @@ class Downloads:
             else:
                 held += size
         plan.update(files=files, bytes=single + held, frees_bytes=single)
-        if files == 0 and entry['kind'] == e.TORRENT and entry['files'] == 0:
-            # Judged without files: qBittorrent lost them, or it never got any.
-            # There is only the torrent itself to take away.
+        if files == 0 and entry['files'] == 0 and (
+                entry['kind'] == e.TORRENT
+                or (entry['kind'] == e.USENET and entry['phase'] == c.FAILED)):
+            # Judged without files: its client lost them, or it never got any.
+            # There is only the download itself to take away.
             plan['bytes'] = 0
         elif files == 0:
             plan['gone'] = True
@@ -901,7 +1078,7 @@ class Downloads:
                     'what': '', 'client': '', 'path': '', 'files': 0, 'bytes': 0,
                     'frees_bytes': 0, 'seeding_bytes': None, 'state': e.UNREAD,
                     'why': 'It is no longer on the list.', 'warnings': [], 'stop': '',
-                    'gone': True, 'does': '', '_entry': None, '_paths': []}))
+                    'gone': True, 'does': '', 'shared': [], '_entry': None, '_paths': []}))
             else:
                 plans.append(self._plan(entry, fresh, unread))
         if together:
@@ -913,6 +1090,12 @@ class Downloads:
                         if other in later or other not in going]
                 if left:
                     _keep_files(plan, len(left))
+            # Every other torrent on the same files, by name: a person can then
+            # take the whole group, and sees which of them is kept (2.4.4).
+            for plan in plans:
+                plan['shared'] = [
+                    dict(_sibling(built['by_key'][other]), in_review=other in going)
+                    for other in plan.get('_sharers') or [] if other in built['by_key']]
         return plans
 
     @staticmethod
@@ -1220,11 +1403,13 @@ class Downloads:
                 found.add(other_id)
         return len(found)
 
-    def _remove(self, entry: Dict[str, Any]) -> Tuple[bool, str, bool]:
+    def _remove(self, entry: Dict[str, Any], with_files: bool = True
+                ) -> Tuple[bool, str, bool]:
         """Remove one download the way its kind is removed.
 
         (done, words, files kept). Files are kept when another torrent still
-        seeds them: the torrent goes, the files stay for the other one.
+        seeds them: the torrent goes, the files stay for the other one. With
+        `with_files` off a torrent is only taken off qBittorrent.
         """
         kind = entry['kind']
         if kind == e.TORRENT:
@@ -1248,7 +1433,13 @@ class Downloads:
             if private is not False:
                 return (False, 'Its tracker is private, or could not be confirmed as '
                                'public.', False)
-            keep = self._others_seeding(entry, rows, adapter) > 0
+            # Prowlarr's list is looked at again too. It can only stop a removal.
+            listed_as = t.match(t.host(raw.get('tracker')) or entry.get('tracker') or '',
+                                self._tracker_map)
+            if t.locks(listed_as):
+                return (False, f"Prowlarr lists its tracker, {listed_as['name']}, as "
+                               f"private.", False)
+            keep = not with_files or self._others_seeding(entry, rows, adapter) > 0
             done, words = adapter.remove([entry['_id']], delete_files=not keep)
             return done, ('' if done else words), keep and done
 
@@ -1407,9 +1598,92 @@ class Downloads:
                     'held_bytes': sum(size for file_id, (_c, size, _n, _d)
                                       in entry['_multi'].items() if file_id in mine),
                     'private': entry['private'],
+                    # What a person weighs before letting a torrent go (2.4.4).
+                    'tracker': entry['tracker'], 'tracker_name': entry['tracker_name'],
+                    'privacy_by': entry['privacy_by'], 'ratio': entry['ratio'],
+                    'uploaded_bytes': entry['uploaded_bytes'],
+                    'seeding_seconds': entry['seeding_seconds'],
+                    'seeding': entry['seeding'], 'up_speed': entry['up_speed'],
+                    'shared_with': entry['shared_with'],
+                    # The other torrents on the same files: its files only go
+                    # once every one of these is removed too.
+                    'shared_keys': sorted(entry['_sharers']),
                 })
                 plan['_holders'].append(entry['key'])
+            self._usenet_jobs(plan, built, set(found))
         return {'known': True, 'why': ''}
+
+    def usenet_connected(self) -> bool:
+        return self._adapter(c.SABNZBD) is not None
+
+    def _usenet_jobs(self, plan: Dict[str, Any], built: Dict[str, Any],
+                     already: set) -> None:
+        """Offer the SABnzbd jobs that Sonarr or Radarr recorded for this season.
+
+        Usenet does not seed. Once a job is imported its files are the
+        library's, and what stays behind is a line in SABnzbd's history and
+        sometimes a folder of leftovers. `plan['_job_ids']` are the download
+        ids from the season's own history; a job is offered only when SABnzbd
+        still lists it and nothing is working on it.
+        """
+        wanted = {str(job_id).lower() for job_id in plan.get('_job_ids') or []}
+        if not wanted:
+            return
+        prefix = f"{c.SABNZBD}:"
+        listed = {key[len(prefix):].lower(): entry
+                  for source in (built.get('emptied') or {}, built['by_key'])
+                  for key, entry in source.items() if key.startswith(prefix)}
+        for job_id in sorted(wanted):
+            entry = listed.get(job_id)
+            if entry is None or entry['key'] in already or entry['kind'] != e.USENET:
+                continue
+            empty = entry['files'] == 0
+            if empty and (entry['_drop'] or entry['can_pick']):
+                action, why = 'remove', ''
+            elif not empty and entry['can_pick']:
+                action, why = 'remove', ''
+            else:
+                action, why = 'keep', entry['why']
+            plan['downloads'].append({
+                'key': entry['key'], 'kind': entry['kind'],
+                'client_name': entry['client_name'] or 'SABnzbd',
+                'name': entry['name'], 'action': action, 'why': why,
+                'bytes': entry['frees_bytes'] if action == 'remove' else 0,
+                'held_bytes': 0, 'private': None,
+                # Nothing of it is on the disk: only its line in the history.
+                'only_history': empty,
+            })
+            plan['_holders'].append(entry['key'])
+
+    def _forget_job(self, entry: Dict[str, Any], rehearsal: bool) -> Dict[str, Any]:
+        """Take a usenet job with nothing left on the disk off SABnzbd's history."""
+        name, job_id = entry['name'], entry['_id']
+        tracked, unread = self._tracked()
+        if unread:
+            return {'status': 'kept', 'freed': 0, 'name': name,
+                    'words': f"{' and '.join(unread)} did not answer, so it is left on "
+                             f"SABnzbd's history."}
+        if (tracked.get(str(job_id).lower()) or {}).get('holds'):
+            return {'status': 'kept', 'freed': 0, 'name': name,
+                    'words': 'Sonarr or Radarr is still handling it.'}
+        if rehearsal:
+            return {'status': 'rehearsed', 'freed': 0, 'name': name,
+                    'words': "Would be taken off SABnzbd's history."}
+        adapter = self._adapter(c.SABNZBD)
+        if adapter is None:
+            return {'status': 'failed', 'freed': 0, 'name': name,
+                    'words': 'SABnzbd is not connected.'}
+        done, words = adapter.forget([job_id], delete_files=False)
+        self._built = None
+        if not done:
+            return {'status': 'failed', 'freed': 0, 'name': name, 'words': words}
+        record('storage.download_remove',
+               f"Took {name} off SABnzbd's history with its season",
+               target_type='downloads', target_id=entry['key'], target_label=name,
+               detail={'kind': entry['kind'], 'client': entry['client'], 'freed_bytes': 0,
+                       'with_library': True, 'only_history': True})
+        return {'status': 'removed', 'freed': 0, 'name': name,
+                'words': "Taken off SABnzbd's history."}
 
     def remove_holder(self, key: str, rehearsal: bool) -> Dict[str, Any]:
         """Remove one download whose library files a run has just deleted.
@@ -1419,11 +1693,14 @@ class Downloads:
         season in the same run, perhaps, so the run asks again at its end.
         """
         built = self._current(within=RUN_READ_SECONDS)
-        entry = built['by_key'].get(key)
+        entry = built['by_key'].get(key) or (built.get('emptied') or {}).get(key)
         if entry is None:
             return {'status': 'kept', 'freed': 0, 'name': '',
                     'words': 'It is no longer listed.'}
         name = entry['name']
+        if entry['kind'] == e.USENET and entry['files'] == 0 and (
+                entry['_drop'] or entry['can_pick']):
+            return self._forget_job(entry, rehearsal)
         if entry['kind'] == e.TORRENT and entry['private'] is not False:
             return {'status': 'kept', 'freed': 0, 'name': name,
                     'words': 'Private tracker: kept seeding.'}

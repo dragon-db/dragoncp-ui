@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { IconAlertTriangle, IconCheck, IconFlask, IconRefresh, IconX } from "@tabler/icons-react";
+import {
+  IconAlertTriangle,
+  IconCheck,
+  IconFlask,
+  IconLock,
+  IconRefresh,
+  IconX,
+} from "@tabler/icons-react";
 import { toast } from "sonner";
 import { formatSize } from "@/components/dashboard/disk-utils";
 import {
@@ -22,7 +29,8 @@ import type { StorageDisk } from "@/lib/storage-types";
 import { cn } from "@/lib/utils";
 import { DOWNLOAD_RUN_STEPS, type HolderRow } from "@/lib/downloads-types";
 import { DownloadsReview } from "./downloads-review";
-import { STATE_LABEL, percentAfter } from "./vocab";
+import { PrivacyMark } from "./download-details";
+import { STATE_LABEL, percentAfter, torrentFacts } from "./vocab";
 
 /**
  * The page's one pop-up: the review of what was ticked, then the run, then
@@ -44,6 +52,8 @@ interface Props {
   disk: StorageDisk | undefined;
   onClose: () => void;
   onStarted: (job: SpaceJob) => void;
+  /** Show another review in its place: the same one with more in it. */
+  onChange: (pop: SpacePop) => void;
 }
 
 function sameTitle(typed: string | undefined, title: string) {
@@ -62,15 +72,45 @@ function offered(items: ReviewItem[]): HolderRow[] {
 }
 
 /**
- * What stops seeding when the offered downloads go with their seasons. A
+ * Whether a ticked download takes its files with it. A torrent whose files
+ * another torrent also seeds only does once every one of those is ticked too.
+ */
+function filesGo(row: HolderRow, going: Set<string>): boolean {
+  return going.has(row.key) && (row.shared_keys ?? []).every((key) => going.has(key));
+}
+
+/** What happens to one download that holds a season, as ticked right now. */
+function holderWords(row: HolderRow, offer: boolean, on: boolean, othersLeft: number): string {
+  if (!offer) return row.why || "Kept.";
+  if (row.only_history) {
+    return on
+      ? "Taken off SABnzbd's history with it. Nothing of it is left on the remote server."
+      : "Only its line in SABnzbd's history is left. Stays unless ticked.";
+  }
+  if (row.only_history === false) {
+    return on
+      ? `Its leftover folder is deleted and it is taken off SABnzbd's history, freeing ${formatSize(row.bytes)}.`
+      : "Its files moved into the library, but a folder of leftovers is still in SABnzbd's. Stays unless ticked.";
+  }
+  if (!on) return "Holds its files. Stays unless ticked.";
+  if (othersLeft) {
+    return `Taken off its client with the season. Its files stay: ${
+      othersLeft === 1 ? "one other torrent on them is" : `${othersLeft} other torrents on them are`
+    } not being removed.`;
+  }
+  return row.bytes ? `Removed with it, frees ${formatSize(row.bytes)}.` : "Removed with it.";
+}
+
+/**
+ * What stops seeding when the ticked downloads go with their seasons. A
  * download can hold files of several seasons, so each season's own part is
  * counted, and never more than that season has seeding.
  */
-function released(items: ReviewItem[]): number {
+function released(items: ReviewItem[], going: Set<string>): number {
   let total = 0;
   for (const item of items) {
     const held = (item.downloads ?? [])
-      .filter((row) => row.action === "remove")
+      .filter((row) => row.action === "remove" && filesGo(row, going))
       .reduce((sum, row) => sum + row.held_bytes, 0);
     total += Math.min(item.seeding_bytes ?? 0, held);
   }
@@ -115,8 +155,9 @@ function Review({
   const start = useSpaceDelete();
   const rename = useSpaceRename();
   const [typed, setTyped] = useState<Record<string, string>>({});
-  // Off until the admin switches it on: removing a download stops its seeding.
-  const [withDownloads, setWithDownloads] = useState(false);
+  // The downloads that go with their seasons, each ticked by hand (2.4.4).
+  // None until the admin ticks one: removing a download stops its seeding.
+  const [ticked, setTicked] = useState<Set<string>>(() => new Set());
   const [password, setPassword] = useState("");
   const [refused, setRefused] = useState<{ text: string; password: boolean } | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -182,9 +223,21 @@ function Review({
   const gatesOk = gated.every((item) => sameTitle(typed[item.key], item.title));
   const holders = offered(can);
   const held = can.some((item) => (item.downloads ?? []).length > 0);
-  const also = withDownloads && holders.length > 0;
-  const extra = also ? holders.reduce((sum, row) => sum + row.bytes, 0) : 0;
-  const unheld = also ? released(can) : 0;
+  // What is ticked and still on offer: a second read can take a row away.
+  const going = new Set(holders.filter((row) => ticked.has(row.key)).map((row) => row.key));
+  const also = going.size > 0;
+  const allOn = holders.length > 0 && going.size === holders.length;
+  const extra = holders
+    .filter((row) => filesGo(row, going))
+    .reduce((sum, row) => sum + row.bytes, 0);
+  const unheld = also ? released(can, going) : 0;
+  const tick = (key: string, on: boolean) =>
+    setTicked((now) => {
+      const next = new Set(now);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
   const freesNow = data.totals.frees_bytes + extra;
   const stillSeeding = Math.max(0, data.totals.seeding_bytes - unheld);
   const after = percentAfter(disk, freesNow);
@@ -232,7 +285,7 @@ function Review({
               can.map((item) => [
                 item.key,
                 (item.downloads ?? [])
-                  .filter((row) => row.action === "remove")
+                  .filter((row) => row.action === "remove" && going.has(row.key))
                   .map((row) => row.key),
               ])
             )
@@ -247,9 +300,9 @@ function Review({
           if (code === "REVIEW_CHANGED") {
             // Something changed after this review was read. Show it as it is
             // now, and ask for the titles again: they confirmed the old one.
-            // The downloads may be other ones now, so that switch goes off too.
+            // The downloads may be other ones now, so their ticks go too.
             setTyped({});
-            setWithDownloads(false);
+            setTicked(new Set());
             review.mutate(keys);
           }
           setRefused({
@@ -294,7 +347,7 @@ function Review({
             {!data.totals.seeding_known && <small>counts every file, see below</small>}
             {also && (
               <small>
-                with {holders.length} {holders.length === 1 ? "download" : "downloads"}
+                with {going.size} {going.size === 1 ? "download" : "downloads"}
               </small>
             )}
           </div>
@@ -346,20 +399,37 @@ function Review({
                   )}
                   {!line.stopped && (item.downloads ?? []).length > 0 && (
                     <ul className="held">
-                      {(item.downloads ?? []).map((row) => (
-                        <li key={row.key} className={cn(row.action === "keep" && "keep")}>
-                          <span className="n">{row.name}</span>
-                          <span className="w">
-                            {row.client_name}
-                            {" · "}
-                            {row.action === "keep"
-                              ? row.why || "Kept."
-                              : also
-                                ? `removed with it, frees ${formatSize(row.bytes)}`
-                                : "holds its files; stays unless switched on below"}
-                          </span>
-                        </li>
-                      ))}
+                      {(item.downloads ?? []).map((row) => {
+                        const offer = row.action === "remove";
+                        const on = offer && going.has(row.key);
+                        const others = (row.shared_keys ?? []).filter((key) => !going.has(key));
+                        const Row = offer ? "label" : "span";
+                        return (
+                          <li key={row.key} className={cn(!offer && "keep", on && "on")}>
+                            <Row className="row">
+                              {offer ? (
+                                <input
+                                  type="checkbox"
+                                  checked={on}
+                                  onChange={(event) => tick(row.key, event.target.checked)}
+                                />
+                              ) : (
+                                <IconLock className="ico lock" aria-hidden />
+                              )}
+                              <span className="t">
+                                <span className="n">{row.name}</span>
+                                <span className="w">
+                                  {[row.client_name, torrentFacts(row)].filter(Boolean).join(" · ")}
+                                </span>
+                                <span className="w">
+                                  {holderWords(row, offer, on, others.length)}
+                                </span>
+                              </span>
+                              {row.kind === "torrent" && <PrivacyMark item={row} />}
+                            </Row>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </li>
@@ -369,22 +439,29 @@ function Review({
         </div>
 
         {holders.length > 0 && (
-          <label className={cn("also", withDownloads && "on")}>
+          <label className={cn("also", also && "on")}>
             <input
               type="checkbox"
-              checked={withDownloads}
-              onChange={(event) => setWithDownloads(event.target.checked)}
+              checked={allOn}
+              ref={(box) => {
+                if (box) box.indeterminate = also && !allOn;
+              }}
+              onChange={(event) =>
+                setTicked(event.target.checked ? new Set(holders.map((row) => row.key)) : new Set())
+              }
             />
             <span>
               <b>
-                Also remove{" "}
-                {holders.length === 1 ? "the download" : `the ${holders.length} downloads`} that{" "}
-                {holders.length === 1 ? "holds" : "hold"} these files
+                {holders.length === 1
+                  ? "Also remove the download that holds these files"
+                  : `Also remove all ${holders.length} downloads that hold these files`}
               </b>
               <span>
-                Frees {formatSize(holders.reduce((sum, row) => sum + row.bytes, 0))} more. Each is
-                removed from its download client, with its files, after the season or film is
-                confirmed gone. Private-tracker torrents are never removed.
+                {also
+                  ? `${going.size} of ${holders.length} ticked, freeing ${formatSize(extra)} more. `
+                  : `Frees ${formatSize(holders.reduce((sum, row) => sum + row.bytes, 0))} more. Or tick them one by one above. `}
+                Each is removed from its download client, with its files, after the season or film
+                is confirmed gone. Private-tracker torrents are never removed.
               </span>
             </span>
           </label>
@@ -730,7 +807,7 @@ function Run({ jobId, onClose }: { jobId: string; onClose: () => void }) {
 
 /* ------------------------------------------------------------------- shell */
 
-export function ReviewPop({ pop, disk, onClose, onStarted }: Props) {
+export function ReviewPop({ pop, disk, onClose, onStarted, onChange }: Props) {
   // Kept while the pop-up animates out, so it does not empty before it is gone.
   const [shown, setShown] = useState(pop);
   if (pop && pop !== shown) setShown(pop);
@@ -769,6 +846,7 @@ export function ReviewPop({ pop, disk, onClose, onStarted }: Props) {
               disk={disk}
               onClose={onClose}
               onStarted={onStarted}
+              onAdd={(more) => onChange({ kind: "downloads", keys: [...shown.keys, ...more] })}
             />
           )}
           {shown?.kind === "job" && <Run key={part} jobId={shown.jobId} onClose={onClose} />}

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { getSocket } from "@/services/socket";
-import type { DownloadsOverview, DownloadsReview } from "@/lib/downloads-types";
+import type { DownloadDetails, DownloadsOverview, DownloadsReview } from "@/lib/downloads-types";
 import type { SpaceJob } from "@/lib/remote-space-types";
 
 /**
@@ -27,6 +27,24 @@ export function useDownloads(enabled = true) {
     queryFn: async () => (await api.get<DownloadsOverview>("/downloads")).data,
     staleTime: 60000,
     enabled,
+  });
+}
+
+/**
+ * One download, opened: how it seeds this moment, how its trackers answer,
+ * and the other torrents on the same files. Asked again every ten seconds
+ * while the pop-up is open, and never in a background tab.
+ */
+export function useDownloadDetails(key: string | null) {
+  return useQuery({
+    queryKey: ["downloads", "details", key],
+    queryFn: async () =>
+      (await api.get<DownloadDetails>("/downloads/details", { params: { key } })).data,
+    enabled: Boolean(key),
+    staleTime: 5000,
+    refetchInterval: (query) => (query.state.data?.kind === "torrent" ? 10000 : false),
+    refetchIntervalInBackground: false,
+    retry: false,
   });
 }
 

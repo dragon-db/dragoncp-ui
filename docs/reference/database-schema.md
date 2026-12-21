@@ -1647,6 +1647,9 @@ CREATE TABLE storage_state (
   - `download_clients`: per client, since when it is not answering or has a
     problem and whether that was announced, so a restart announces nothing
     twice
+  - `download_trackers`: `at` and `sites`, what Prowlarr last said of each
+    tracker site (`name`, `privacy`), by domain. A second check on which
+    torrents are private (2.4.4); an empty read never replaces it
 
 ---
 

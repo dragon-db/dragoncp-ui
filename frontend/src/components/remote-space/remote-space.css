@@ -1355,3 +1355,292 @@
   align-items: center;
   gap: 0.25rem;
 }
+
+/* ---- 2.4.4: where a torrent comes from and what it is doing ---- */
+.rs .item.dl .who .meta.seed {
+  margin-top: 0.125rem;
+}
+.rs .priv,
+.rs-pop .priv {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--rs-ink-2);
+  font-size: var(--rs-t-sm);
+  white-space: nowrap;
+}
+.rs .priv.locked,
+.rs-pop .priv.locked {
+  color: var(--rs-ink);
+  font-weight: 700;
+}
+.rs .priv .by,
+.rs-pop .priv .by {
+  color: var(--rs-ink-2);
+  font-weight: 400;
+}
+.rs .item.dl .sd.active {
+  color: var(--rs-ok);
+  font-weight: 700;
+}
+.rs .lnk {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0.25rem 0;
+  min-height: 1.75rem;
+  color: var(--rs-ink-2);
+  font: inherit;
+  font-size: var(--rs-t-sm);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  cursor: pointer;
+  border-radius: 0.25rem;
+}
+.rs .lnk:hover {
+  color: var(--rs-ink);
+  text-decoration: underline;
+}
+.rs .lnk:focus-visible {
+  outline: 2px solid var(--rs-brand-hover);
+  outline-offset: 2px;
+}
+.rs .hint {
+  margin: 0;
+  color: var(--rs-ink-2);
+  font-size: var(--rs-t-sm);
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  text-wrap: pretty;
+}
+.rs .hint .ico {
+  margin-top: 0.1875rem;
+}
+
+/* The details pop-up of one download. */
+.rs-pop.details h2 {
+  overflow-wrap: anywhere;
+}
+.rs-pop .verdict {
+  padding: 0.625rem 0.875rem;
+  border-radius: var(--rs-r-sm);
+  background: var(--rs-well);
+  box-shadow: inset 0 0 0 1px var(--rs-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+.rs-pop .verdict.can {
+  background: var(--rs-ok-wash);
+  box-shadow: inset 0 0 0 1px var(--rs-ok-line);
+}
+.rs-pop .verdict b {
+  font-weight: 700;
+}
+.rs-pop .verdict.can b {
+  color: var(--rs-ok);
+}
+.rs-pop .verdict span {
+  color: var(--rs-ink-2);
+  font-size: var(--rs-t-sm);
+  text-wrap: pretty;
+}
+.rs-pop .figs.four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.rs-pop .figs.four .fig b {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: calc(18 * var(--rs-s));
+  white-space: nowrap;
+}
+.rs-pop .block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.rs-pop .block h3 {
+  margin: 0;
+}
+.rs-pop .trk {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.75rem;
+  align-items: baseline;
+}
+.rs-pop .trk b {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.rs-pop .trk .host {
+  color: var(--rs-ink-2);
+  font-size: var(--rs-t-sm);
+  overflow-wrap: anywhere;
+}
+.rs-pop .health {
+  margin: 0.25rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--rs-r-sm);
+  background: var(--rs-well);
+  box-shadow: inset 0 0 0 1px var(--rs-line);
+  font-size: var(--rs-t-sm);
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.rs-pop .health .ico {
+  margin-top: 0.1875rem;
+}
+.rs-pop .health.ok {
+  background: var(--rs-ok-wash);
+  box-shadow: inset 0 0 0 1px var(--rs-ok-line);
+}
+.rs-pop .health.ok .ico,
+.rs-pop .health.ok b {
+  color: var(--rs-ok);
+}
+.rs-pop .health.bad {
+  background: var(--rs-bad-wash);
+  box-shadow: inset 0 0 0 1px var(--rs-bad-line);
+}
+.rs-pop .health.bad .ico,
+.rs-pop .health.bad b {
+  color: var(--rs-bad);
+}
+.rs-pop .hosts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--rs-t-sm);
+}
+.rs-pop .hosts li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+  justify-content: space-between;
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--rs-line);
+  overflow-wrap: anywhere;
+}
+.rs-pop .hosts li:first-child {
+  border-top: 0;
+}
+.rs-pop .hosts .s {
+  color: var(--rs-ink-2);
+}
+.rs-pop .hosts .s.working {
+  color: var(--rs-ok);
+}
+.rs-pop .hosts .s.failing {
+  color: var(--rs-bad);
+}
+.rs-pop .what.sibs li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.rs-pop .what.sibs b,
+.rs-pop .what.sibs .does {
+  grid-column: 1;
+}
+.rs-pop .what.sibs .priv {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.rs-pop .path {
+  margin: 0;
+  font-family: var(--rs-mono);
+  font-size: var(--rs-t-xs);
+  color: var(--rs-ink);
+  overflow-wrap: anywhere;
+}
+.rs-pop.details .foot-row .fine {
+  flex: 1 1 12rem;
+}
+@media (max-width: 760px) {
+  .rs-pop .figs.four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rs-pop .what.sibs .priv {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+
+/* One row per download in a review: a tick or a lock, what it is, who says it is private. */
+.rs-pop .what .held .row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.25rem 0.625rem;
+  align-items: start;
+}
+.rs-pop .what .held label.row {
+  cursor: pointer;
+}
+.rs-pop .what .held .row > .t {
+  grid-column: 2;
+  min-width: 0;
+}
+.rs-pop .what .held .row > .t:first-child {
+  grid-column: 1 / span 2;
+}
+.rs-pop .what .held .row input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0.1875rem 0 0;
+  accent-color: var(--rs-brand);
+  cursor: pointer;
+}
+.rs-pop .what .held .row .lock {
+  margin-top: 0.1875rem;
+  color: var(--rs-ink-3);
+}
+.rs-pop .what .held .w {
+  display: block;
+  text-wrap: pretty;
+}
+.rs-pop .what .held li.on .n {
+  color: var(--rs-bad);
+}
+.rs-pop .what .held li + li {
+  padding-top: 0.375rem;
+  border-top: 1px solid var(--rs-line);
+}
+.rs-pop .addmore {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--rs-r-sm);
+  background: var(--rs-warn-wash);
+  box-shadow: inset 0 0 0 1px var(--rs-warn-line);
+}
+.rs-pop .addmore > span {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.rs-pop .addmore b {
+  display: block;
+  font-weight: 700;
+}
+.rs-pop .addmore span span {
+  color: var(--rs-ink-2);
+  font-size: var(--rs-t-sm);
+}
+@media (max-width: 760px) {
+  .rs-pop .what .held .row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .rs-pop .what .held .row > .priv {
+    grid-column: 2;
+  }
+  .rs-pop .what .held .row > .t:first-child,
+  .rs-pop .what .held .row > .t:first-child + .priv {
+    grid-column: 1 / -1;
+  }
+}

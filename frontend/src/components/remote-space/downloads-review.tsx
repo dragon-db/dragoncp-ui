@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { IconAlertTriangle, IconFlask, IconRefresh } from "@tabler/icons-react";
+import { IconAlertTriangle, IconFlask, IconPlus, IconRefresh } from "@tabler/icons-react";
 import { formatSize } from "@/components/dashboard/disk-utils";
 import { useDownloadsRemove, useDownloadsReview } from "@/hooks/useDownloads";
 import { errorText } from "@/lib/api-error";
@@ -8,12 +8,17 @@ import type { DownloadReviewItem, DownloadsReview as ReviewData } from "@/lib/do
 import type { SpaceJob } from "@/lib/remote-space-types";
 import type { StorageDisk } from "@/lib/storage-types";
 import { cn } from "@/lib/utils";
-import { percentAfter } from "./vocab";
+import { PrivacyMark } from "./download-details";
+import { percentAfter, torrentFacts } from "./vocab";
 
 /**
  * The review of leftover downloads: each one read again on the remote server,
  * what happens to it, and the password that starts the run. The run itself is
  * shown by the same pop-up the Library tab uses.
+ *
+ * A torrent whose files another torrent also seeds frees nothing by itself.
+ * The review names those other torrents (2.4.4), says which are kept, and
+ * offers to add the ones that can go, so the whole group is decided at once.
  */
 
 function line(item: DownloadReviewItem): { text: string; stopped: boolean } {
@@ -27,11 +32,14 @@ export function DownloadsReview({
   disk,
   onClose,
   onStarted,
+  onAdd,
 }: {
   keys: string[];
   disk: StorageDisk | undefined;
   onClose: () => void;
   onStarted: (job: SpaceJob) => void;
+  /** Review these too: the other torrents on the same files. */
+  onAdd: (keys: string[]) => void;
 }) {
   const review = useDownloadsReview();
   const start = useDownloadsRemove();
@@ -98,6 +106,16 @@ export function DownloadsReview({
   const after = percentAfter(disk, data.totals.frees_bytes);
   const shared = data.totals.bytes - data.totals.frees_bytes;
   const ready = can.length > 0 && password.length > 0 && !start.isPending && !review.isPending;
+  // Torrents on the same files as one being removed, that could go and are not here.
+  const addable = [
+    ...new Set(
+      can.flatMap((item) =>
+        (item.shared ?? [])
+          .filter((row) => row.can_pick && !row.in_review && !keys.includes(row.key))
+          .map((row) => row.key)
+      )
+    ),
+  ];
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -197,11 +215,52 @@ export function DownloadsReview({
                   ) : (
                     <span className="sz">{formatSize(item.frees_bytes)}</span>
                   )}
+                  {(item.shared ?? []).length > 0 && (
+                    <ul className="held">
+                      {(item.shared ?? []).map((row) => (
+                        <li key={row.key} className={cn(!row.in_review && "keep")}>
+                          <span className="row">
+                            <span className="t">
+                              <span className="n">{row.name}</span>
+                              <span className="w">{torrentFacts(row) || row.client_name}</span>
+                              <span className="w">
+                                {row.in_review
+                                  ? "Same files. In this review too."
+                                  : row.can_pick
+                                    ? "Same files. Not picked, so the files stay for it."
+                                    : `Same files. Kept, so the files stay: ${row.why}`}
+                              </span>
+                            </span>
+                            <PrivacyMark item={row} />
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               );
             })}
           </ul>
         </div>
+
+        {addable.length > 0 && (
+          <div className="addmore">
+            <span>
+              <b>
+                {addable.length === 1
+                  ? "One other torrent seeds the same files"
+                  : `${addable.length} other torrents seed the same files`}
+              </b>
+              <span>
+                The files only leave the remote server when every torrent on them is removed.
+              </span>
+            </span>
+            <button type="button" className="btn" onClick={() => onAdd(addable)}>
+              <IconPlus className="ico" aria-hidden />
+              {addable.length === 1 ? "Review it too" : `Review all ${addable.length} too`}
+            </button>
+          </div>
+        )}
 
         <p className="fine">
           Right before each one is removed, DragonCP asks its download client and reads the remote
