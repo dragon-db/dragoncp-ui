@@ -333,6 +333,38 @@ class TellTests(EngineTestCase):
                          'Announced “Sync finished” on Discord. Delivery is listed under '
                          'Integrations → Discord → Activity.')
 
+    # -- the stage says what really happened to the message (2.4.5) --
+
+    def off(self, reason=routing.SKIP_CONNECTOR_OFF):
+        return patch('services.connectors.service.announcement', return_value=[
+            {'connector_id': 'discord', 'name': 'Discord', 'deliver': False,
+             'reason': reason}])
+
+    def test_a_switched_off_connection_is_not_called_announced(self):
+        with self.off():
+            run = self.finished([])
+        stage = self.stage(run['run_id'], S.TELL)
+        self.assertEqual(stage['summary'],
+                         'Not announced: the Discord connection is switched off.')
+        self.assertEqual(stage['status'], S.SKIPPED)
+        self.assertEqual(run['state'], S.COMPLETED)
+
+    def test_a_switched_off_notification_names_itself(self):
+        with self.off(routing.SKIP_EVENT_OFF):
+            run = self.finished([])
+        self.assertEqual(self.stage(run['run_id'], S.TELL)['summary'],
+                         'Not announced: “Sync finished” is switched off for Discord.')
+
+    def test_an_edited_file_still_opens_its_alert_when_nothing_is_announced(self):
+        with self.off():
+            run = self.finished([item()])
+        stage = self.stage(run['run_id'], S.TELL)
+        self.assertEqual(stage['summary'],
+                         'Not announced: the Discord connection is switched off. This sync '
+                         'replaced 1 edited file (kept in Backups; see Notifications).')
+        self.assertEqual(stage['status'], S.PASSED)
+        self.assertEqual(len(self.open_alerts('edit_replaced')), 1)
+
     def test_the_sync_itself_is_still_completed(self):
         run = self.finished([item()])
         self.assertEqual(run['state'], S.COMPLETED)

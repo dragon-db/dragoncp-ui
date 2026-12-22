@@ -44,6 +44,8 @@ in step. A sync still only adds files and replaces old versions.
   check read a file whose tracks you edited as the file it was made from.
 - **An upgrade ends with a clear result**: "Transfer completed. 2 old
   versions moved to Backups."
+- **A sync no longer claims a message nobody got.** With Discord switched
+  off, the last step says "Not announced" and why.
 - **File history in Explore.** A file's details have a History tab and Get a
   fresh copy.
 

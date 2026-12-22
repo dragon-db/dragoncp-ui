@@ -637,6 +637,25 @@ class SafetyTests(EngineTestCase):
         self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
         self.assertIn('go ahead', self.stage(run.run_id, S.SAFETY)['summary'])
 
+    def refused(self):
+        self.coordinator.transfer_service.result.update(
+            safe_to_sync=False, reason='The dry run did not finish (rsync exit 12)')
+        run = self.sonarr(self.series_webhook('e1', 1))
+        self.clock.advance(SETTLE_SECONDS)
+        self.tick()
+        return self.stage(run.run_id, S.TELL)['summary']
+
+    def test_a_refused_sync_says_it_told_discord(self):
+        self.assertEqual(self.refused(), 'Opened an alert in Notifications and told Discord.')
+
+    def test_a_refused_sync_does_not_claim_a_message_nobody_got(self):
+        with patch('services.connectors.service.announcement', return_value=[
+                {'connector_id': 'discord', 'name': 'Discord', 'deliver': False,
+                 'reason': 'The connector is turned off'}]):
+            told = self.refused()
+        self.assertEqual(told, 'Opened an alert in Notifications. Not announced: the '
+                               'Discord connection is switched off.')
+
     def test_a_restarted_simulation_skips_the_dry_run(self):
         run = self.engine.submit(SyncRequest(
             kind=S.RESTART, media_type='tvshows',

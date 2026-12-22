@@ -46,6 +46,7 @@ from models.sync_run import (
     episode_label,
     utc_now_iso,
 )
+from services.connectors import routing
 from services.connectors.events import SYNC_AUTO, SYNC_MANUAL
 from services.sync_engine import stages as S
 from services import edited_ledger
@@ -156,6 +157,37 @@ _SYNC_SOURCE = {
     S.RESTORE: 'RESTORE',
     S.SIMULATION: 'SIMULATION',
 }
+
+
+#: Why a connection announces nothing, as the Tell stage words it.
+_NOT_ANNOUNCED = {
+    routing.SKIP_CONNECTOR_OFF: 'the {name} connection is switched off',
+    routing.SKIP_NOT_CONFIGURED: '{name} is not set up',
+    routing.SKIP_EVENT_OFF: '“{event}” is switched off for {name}',
+    routing.SKIP_TARGET_DISABLED: 'the {name} destination chosen for it is out of service',
+    routing.SKIP_NO_DEFAULT: '{name} has no default destination',
+}
+
+
+def _announced(event_key: str, event: str) -> Tuple[bool, str]:
+    """Whether `event_key` is announced anywhere right now, and the words for it.
+
+    (True, "Discord") when at least one connection will carry it; (False, "Not
+    announced: the Discord connection is switched off") when none will. Until
+    2.4.5 the Tell stage said "Announced on Discord" whatever the connection's
+    state. When it cannot be told (no connector layer), the message is taken
+    to have gone out, as before.
+    """
+    from services.connectors import service as connectors
+    routes = connectors.announcement(event_key)
+    if routes is None:
+        return True, 'Discord'
+    names = [route['name'] for route in routes if route['deliver']]
+    if names:
+        return True, ' and '.join(names)
+    reasons = [_NOT_ANNOUNCED.get(route['reason'], route['reason'] or 'nothing is set up')
+               .format(name=route['name'], event=event) for route in routes]
+    return False, 'Not announced: ' + ('; '.join(reasons) or 'no connection can announce')
 
 
 def _sync_origin(run: Dict[str, Any]) -> Tuple[str, str]:
@@ -1754,9 +1786,12 @@ class SyncEngine:
         if self.alerts is not None:
             self.alerts.sync_refused(self.store.get(run_id), reason, detail,
                                      announce=automatic)
-            self.store.set_stage(run_id, S.TELL, S.PASSED,
-                                 'Opened an alert in Notifications'
-                                 + (' and told Discord.' if automatic else '.'))
+            told = 'Opened an alert in Notifications.'
+            if automatic:
+                sent, where = _announced('autosync.blocked', 'Automatic sync refused')
+                told = (f"Opened an alert in Notifications and told {where}." if sent
+                        else f"Opened an alert in Notifications. {where}.")
+            self.store.set_stage(run_id, S.TELL, S.PASSED, told)
             self._emit_run(run_id)
 
     # ------------------------------------------------------------------- queue
@@ -2231,7 +2266,12 @@ class SyncEngine:
                     notifier.send_discord_notification(transfer_id, status,
                                                        sync_mode=mode, sync_source=source)
                     event = 'Sync finished' if status == 'completed' else 'Sync failed'
-                    said = f"Announced “{event}” on Discord"
+                    # What really happens to the message: a connection that is
+                    # switched off announces nothing, and the stage says so.
+                    sent, where = _announced(
+                        'transfer.completed' if status == 'completed' else 'transfer.failed',
+                        event)
+                    said = f"Announced “{event}” on {where}" if sent else where
                     # An edited file this copy replaced: the same message says
                     # so (as a warning, unless a person started the sync), and
                     # an alert offers to re-apply the edit.
@@ -2240,14 +2280,19 @@ class SyncEngine:
                     if edits:
                         by_hand = mode == SYNC_MANUAL
                         count = replaced_edits.count_text(len(edits))
-                        said += ((f", listing the {count} it replaced" if by_hand
-                                  else f" as a warning: it replaced {count}")
-                                 + ' (kept in Backups; see Notifications)')
+                        if not sent:
+                            said += f". This sync replaced {count}"
+                        elif by_hand:
+                            said += f", listing the {count} it replaced"
+                        else:
+                            said += f" as a warning: it replaced {count}"
+                        said += ' (kept in Backups; see Notifications)'
                         if self.alerts is not None:
                             self.alerts.edit_replaced(run, edits, by_hand=by_hand)
-                    self._stage(run_id, S.TELL, S.PASSED,
-                                f"{said}. Delivery is listed under "
-                                f"Integrations → Discord → Activity.",
+                    if sent:
+                        said += f". Delivery is listed under Integrations → {where} → Activity"
+                    self._stage(run_id, S.TELL, S.PASSED if sent or edits else S.SKIPPED,
+                                f"{said}.",
                                 level='warning' if edits and mode != SYNC_MANUAL else None)
                 except Exception as error:  # noqa: BLE001
                     self._stage(run_id, S.TELL, S.FAILED,

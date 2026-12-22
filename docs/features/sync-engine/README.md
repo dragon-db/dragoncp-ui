@@ -512,6 +512,18 @@ Cancelled syncs, restores and simulations — restarted simulations included —
 are not announced, and the stage says why. Anything that needs a person opens
 an alert on the Notifications page.
 
+**The stage says what really happened to the message (2.4.5).** Before
+writing its sentence the stage asks where the announcement would go
+(`connectors.announcement`, a read of the routing rules that sends nothing).
+When a connection will carry it: "Announced "Sync finished" on Discord.
+Delivery is listed under Integrations → Discord → Activity." When none will,
+the stage is skipped and names the reason: "Not announced: the Discord
+connection is switched off", "Discord is not set up", ""Sync finished" is
+switched off for Discord", "Discord has no default destination", or its chosen
+destination is out of service. A refused sync says the same after "Opened an
+alert in Notifications". Until 2.4.5 both said Discord had been told whatever
+the connection's state.
+
 **A sync that replaced an edited file (2.4.5)** announces "Sync finished" as a
 warning with the files listed, and opens an *Edited file replaced* alert with
 **Re-apply last edit**. The stage says so ("Announced "Sync finished" on

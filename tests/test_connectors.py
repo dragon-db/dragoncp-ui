@@ -784,6 +784,17 @@ class ServiceTests(unittest.TestCase):
                                   title='Example Show'))
         self.assertEqual(self.store.list_deliveries('discord'), [])
 
+    def test_where_an_announcement_would_go_is_told_without_sending(self):
+        self.assertEqual(self.service.announcement('transfer.completed'), [
+            {'connector_id': 'discord', 'name': 'Discord', 'deliver': True, 'reason': ''}])
+        self.store.set_route('transfer.failed', 'discord', None, enabled=False)
+        self.assertEqual(self.service.announcement('transfer.failed')[0]['reason'],
+                         routing.SKIP_EVENT_OFF)
+        self.store.set_enabled('discord', False)
+        off = self.service.announcement('transfer.completed')[0]
+        self.assertEqual((off['deliver'], off['reason']), (False, routing.SKIP_CONNECTOR_OFF))
+        self.assertEqual(self.store.list_deliveries('discord'), [], 'nothing was sent')
+
     def test_notify_survives_the_service_being_down(self):
         import requests as real_requests
         with patch('services.connectors.transport.requests.request',
