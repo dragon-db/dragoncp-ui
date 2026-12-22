@@ -1,6 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import type { QueueStatus, Transfer } from "@/lib/api-types";
+import { activeTransfersPollMs } from "@/lib/poll-interval";
+import { useRuntimeStore } from "@/stores/runtime";
 export type { QueueStatus, Transfer } from "@/lib/api-types";
 
 /**
@@ -24,6 +26,7 @@ export interface TransferRequest {
 }
 
 export function useActiveTransfers() {
+  const liveConnected = useRuntimeStore((state) => state.socketConnected);
   return useQuery({
     queryKey: ["transfers", "active"],
     queryFn: async () => {
@@ -35,7 +38,9 @@ export function useActiveTransfers() {
       }>("/transfers/active");
       return response.data;
     },
-    refetchInterval: 5000, // Poll every 5 seconds
+    // Quick while something is active or live updates are off, slow otherwise.
+    refetchInterval: (query) =>
+      activeTransfersPollMs(query.state.data?.transfers?.length, liveConnected),
   });
 }
 

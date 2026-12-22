@@ -221,8 +221,12 @@ Three of these are worth knowing about before changing anything:
   most recent notifications — an older transfer falls back to the placeholder,
   and a hand-started transfer has no artwork anywhere.
 
-Polling intervals set in `useTransfers.ts`: active transfers and queue status
-every 5 s, a single transfer's status every 2 s, and a transfer's logs every 2 s
+Polling intervals set in `useTransfers.ts`: active transfers every 5 s while
+any transfer is active or realtime is disconnected, otherwise every 15 s
+(`activeTransfersPollMs` in `lib/poll-interval.ts`; the list is mounted on
+every page, and while realtime is connected a new transfer refreshes it at
+once, so the poll is only a floor), queue status every 5 s, a single
+transfer's status every 2 s, and a transfer's logs every 2 s
 but only when the caller passes `live` (rows poll their own log only while open
 and running).
 
