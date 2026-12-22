@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { Link, useLocation } from "@tanstack/react-router";
-import { useActiveTransfers } from "@/hooks/useTransfers";
+import { useLiveTransferActivity } from "@/hooks/useLiveTransferActivity";
 import { useWebhookNotifications } from "@/hooks/useWebhooks";
 import { Badge } from "@/components/ui/badge";
 import { useSidebar } from "@/components/ui/sidebar";
@@ -48,10 +48,24 @@ function ActiveRail({ active }: { active: boolean }) {
 }
 
 /** Unread-style count, only rendered when there is something to report. */
-function TabBadge({ count }: { count: number }) {
+function TabBadge({
+  count,
+  tone = "brand",
+  pulse = false,
+}: {
+  count: number;
+  tone?: "brand" | "warn";
+  pulse?: boolean;
+}) {
   if (count <= 0) return null;
   return (
-    <Badge className="absolute -top-1.5 -right-2.5 h-4 min-w-4 border-0 bg-brand px-1 font-mono text-[9px] leading-none text-white ring-2 ring-background">
+    <Badge
+      className={cn(
+        "absolute -top-1.5 -right-2.5 h-4 min-w-4 border-0 px-1 font-mono text-[9px] leading-none ring-2 ring-background",
+        tone === "warn" ? "bg-amber-500 text-black" : "bg-brand text-white",
+        pulse && "animate-pulse"
+      )}
+    >
       {count > 99 ? "99+" : count}
     </Badge>
   );
@@ -61,19 +75,20 @@ export function MobileNav() {
   const location = useLocation();
   const { openMobile, setOpenMobile } = useSidebar();
 
-  const activeQuery = useActiveTransfers();
-  const transferCount =
-    (activeQuery.data?.queue_status.running_count ?? 0) +
-    (activeQuery.data?.queue_status.queued_count ?? 0);
+  const transferActivity = useLiveTransferActivity();
 
   const notificationsQuery = useWebhookNotifications();
   const pendingCount = (notificationsQuery.data?.notifications ?? []).filter(
     (notification) => notification.status === "pending"
   ).length;
 
-  const counts: Record<string, number> = {
-    "/transfers": transferCount,
-    "/webhooks": pendingCount,
+  const counts: Record<string, { count: number; tone?: "brand" | "warn"; pulse?: boolean }> = {
+    "/transfers": {
+      count: transferActivity.total,
+      tone: transferActivity.primaryTone === "brand" ? "brand" : "warn",
+      pulse: transferActivity.workingCount > 0,
+    },
+    "/webhooks": { count: pendingCount, tone: "brand" },
   };
 
   const isActive = (destination: Destination) =>
@@ -103,7 +118,11 @@ export function MobileNav() {
               <destination.icon
                 className={cn("size-[22px]", active ? "text-brand-hover" : "text-current")}
               />
-              <TabBadge count={counts[destination.to] ?? 0} />
+              <TabBadge
+                count={counts[destination.to]?.count ?? 0}
+                tone={counts[destination.to]?.tone}
+                pulse={counts[destination.to]?.pulse}
+              />
             </span>
             {destination.label}
           </Link>

@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import { Link, useLocation } from "@tanstack/react-router";
 import { useActiveTransfers } from "@/hooks/useTransfers";
 import { useAlertSummary } from "@/hooks/useSync";
@@ -6,6 +7,10 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { RealtimeStatus } from "@/components/layout/realtime-status";
+import {
+  NavbarTransferSheet,
+  NavbarTransferTrigger,
+} from "@/components/layout/live-transfer-indicator";
 import { IconHome, IconChevronRight, IconBell, IconFlask, IconSettings } from "@tabler/icons-react";
 
 interface Crumb {
@@ -62,9 +67,11 @@ export function AppNavbar() {
   // The bell is for what needs a person — open alerts — not for every webhook
   // still waiting its turn, which is the pipeline doing its job.
   const openAlerts = useAlertSummary().data?.open ?? 0;
+  const [transfersOpen, setTransfersOpen] = useState(false);
+  const closeTransfers = useCallback(() => setTransfersOpen(false), []);
 
   return (
-    <header className="flex h-[58px] shrink-0 items-center gap-3 border-b border-border px-4 md:px-6">
+    <header className="relative z-40 flex h-[58px] shrink-0 items-center gap-1.5 border-b border-border px-3 sm:gap-3 sm:px-4 md:px-6">
       {/* Breadcrumb — context, left. Below md the bottom nav owns the sidebar
           toggle, so the header keeps no trigger of its own. */}
       <nav className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -117,6 +124,9 @@ export function AppNavbar() {
         </span>
       )}
 
+      {/* Persistent live transfer icon (desktop and mobile). */}
+      <NavbarTransferTrigger open={transfersOpen} onToggle={() => setTransfersOpen((v) => !v)} />
+
       {/* Notifications — the link carries the button styling itself; a <button>
           nested inside the <a> would be an interactive element inside another. */}
       <Link
@@ -155,6 +165,9 @@ export function AppNavbar() {
       >
         v{version}
       </Badge>
+
+      {/* Attached live transfers sheet flush against the navbar's bottom line. */}
+      <NavbarTransferSheet open={transfersOpen} onClose={closeTransfers} />
     </header>
   );
 }

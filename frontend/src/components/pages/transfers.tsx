@@ -65,9 +65,11 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import {
   formatBytes,
+  formatDuration,
   formatEta,
   formatSizePair,
   formatSpeed,
+  transferElapsed,
   transferPercent,
 } from "@/lib/transfer-progress";
 // Relative times come from the shared webhook helper so "2h ago" reads the same
@@ -110,8 +112,45 @@ const HISTORY_PAGE_SIZE = 25;
  * separate Pipeline page; here they sit with the copies they would have been.
  */
 const NOT_STARTED_STATES = "held,waiting,checking";
-const ENDED_BEFORE_COPY_STATES = "failed,cancelled,refused,interrupted";
+const ENDED_BEFORE_COPY_FILTERS = [
+  {
+    value: "all",
+    label: "All",
+    states: "failed,cancelled,refused,interrupted,completed",
+  },
+  {
+    value: "stopped",
+    label: "Stopped",
+    states: "failed,cancelled,refused,interrupted",
+  },
+  {
+    value: "noop",
+    label: "Nothing to copy",
+    states: "completed",
+  },
+] as const;
+type EndedFilter = (typeof ENDED_BEFORE_COPY_FILTERS)[number]["value"];
 const ENDED_PAGE_SIZE = 10;
+
+function historyOutcomeLine(
+  transfer: Transfer
+): { text: string; tone: "crit" | "info" | "muted" } | null {
+  const status = transfer.status;
+  if (status !== "completed" && status !== "failed" && status !== "cancelled") return null;
+  const raw = (transfer.progress ?? "").trim().replace(/\s*—\s*/g, " · ");
+  if (!raw) return null;
+  // Ignore raw rsync progress lines that happened to remain on the row.
+  if (/\d{1,3}%/.test(raw) && (/\/s\b/i.test(raw) || /xfr#/i.test(raw))) return null;
+  if (status === "failed") return { text: raw, tone: "crit" };
+  if (status === "completed") {
+    // Plain "Transfer completed." adds nothing beyond the badge; show when it
+    // carries extra detail like replaced versions moved to Backups.
+    if (/^transfer completed\.?$/i.test(raw)) return null;
+    return { text: raw, tone: "info" };
+  }
+  if (/^transfer (cancelled|stopped)\.?$/i.test(raw)) return null;
+  return { text: raw, tone: "muted" };
+}
 
 interface TransferRowProps {
   transfer: Transfer;
@@ -167,12 +206,17 @@ function TransferRow({
       })}`
     : undefined;
 
+  const isFinished = !running && !paused && !queued;
+  const elapsed = isFinished ? formatDuration(transferElapsed(transfer, now)) : null;
+  const outcome = isFinished ? historyOutcomeLine(transfer) : null;
+
   const facts = [
     transfer.season_name || undefined,
     startedBy,
     running ? formatSpeed(transfer.speed_bps) : undefined,
     eta ? `ETA ${eta}` : undefined,
     size ? `${size.value} ${size.unit}` : undefined,
+    elapsed || undefined,
     ago(transfer.start_time || transfer.created_at, { short: true }),
   ].filter(Boolean) as string[];
 
@@ -218,7 +262,7 @@ function TransferRow({
                   <span className="flex items-center gap-2.5">
                     <ProgressMeter percent={percent} status={status} className="flex-1" />
                     <span className="w-9 shrink-0 text-right font-mono text-[10.5px] text-foreground tabular-nums">
-                      {queued ? "—" : `${percent}%`}
+                      {queued ? "-" : `${percent}%`}
                     </span>
                   </span>
                 )}
@@ -232,6 +276,19 @@ function TransferRow({
                     </span>
                   ))}
                 </span>
+
+                {outcome && (
+                  <span
+                    className={cn(
+                      "line-clamp-1 text-[11.5px]",
+                      outcome.tone === "crit" && "text-rose-300/90",
+                      outcome.tone === "info" && "text-foreground/75",
+                      outcome.tone === "muted" && "text-muted-foreground"
+                    )}
+                  >
+                    {outcome.text}
+                  </span>
+                )}
               </span>
               <TransferStatusBadge status={status} className="hidden sm:inline-flex" />
             </span>
@@ -370,6 +427,7 @@ export function TransfersPage() {
     navigate({ to: "/transfers", search: (prev) => ({ ...prev, sync: runId }) });
   const closeSync = () =>
     navigate({ to: "/transfers", search: (prev) => ({ ...prev, sync: undefined }) });
+  const [endedFilter, setEndedFilter] = useState<EndedFilter>("all");
   const [endedOffset, setEndedOffset] = useState(0);
   const [endedLimit, setEndedLimit] = useState(ENDED_PAGE_SIZE);
   const [historyFilter, setHistoryFilter] = useState<string>("all");
@@ -409,9 +467,12 @@ export function TransfersPage() {
   const simulationStatus = useSimulationStatus(false);
   const posters = useTransferPosters();
 
+  const endedStates =
+    ENDED_BEFORE_COPY_FILTERS.find((item) => item.value === endedFilter)?.states ??
+    ENDED_BEFORE_COPY_FILTERS[0].states;
   const notStartedQuery = useSyncRuns({ state: NOT_STARTED_STATES, copied: false, limit: 50 });
   const endedQuery = useSyncRuns({
-    state: ENDED_BEFORE_COPY_STATES,
+    state: endedStates,
     copied: false,
     limit: endedLimit,
     offset: endedOffset,
@@ -586,6 +647,57 @@ export function TransfersPage() {
   const simulationCount = simulationStatus.data?.total ?? 0;
   const queuedCount = activeQuery.data?.queue_status.queued_count ?? 0;
   const maxConcurrent = activeQuery.data?.queue_status.max_concurrent ?? 3;
+
+  // Route-aware concurrency (2.4.5): 2 slots on the fast transfer server, 3 over SSH.
+  const fastSlotLimit =
+    maxConcurrent === 2 ||
+    activeTransfers.some((t) => t.status === "running" && t.transport === "daemon");
+  const sshRouteRunning =
+    !fastSlotLimit &&
+    activeTransfers.some(
+      (t) => t.status === "running" && (t.transport === "ssh" || t.transport === "ssh_fallback")
+    );
+  const slotUnitLabel = fastSlotLimit
+    ? `of ${maxConcurrent} fast slots`
+    : sshRouteRunning
+      ? `of ${maxConcurrent} SSH slots`
+      : `of ${maxConcurrent} slots`;
+  const runningCount = activeQuery.data?.queue_status.running_count ?? 0;
+  const toolbarSlotsLabel = fastSlotLimit
+    ? `${runningCount}/${maxConcurrent} fast`
+    : sshRouteRunning
+      ? `${runningCount}/${maxConcurrent} SSH`
+      : `${runningCount}/${maxConcurrent} running`;
+
+  const handlePauseAll = async () => {
+    const targets = activeTransfers.filter((t) => t.status === "running");
+    if (!targets.length) return;
+    const results = await Promise.allSettled(
+      targets.map((transfer) => pauseMutation.mutateAsync(transfer.id))
+    );
+    const failed = results.filter((result) => result.status === "rejected").length;
+    if (failed) {
+      toast.error(`Paused ${targets.length - failed} of ${targets.length} transfers`);
+    } else {
+      toast.success(`Paused ${targets.length} transfer${targets.length === 1 ? "" : "s"}`);
+    }
+    activeQuery.refetch();
+  };
+
+  const handleResumeAll = async () => {
+    const targets = activeTransfers.filter((t) => t.status === "paused");
+    if (!targets.length) return;
+    const results = await Promise.allSettled(
+      targets.map((transfer) => resumeMutation.mutateAsync(transfer.id))
+    );
+    const failed = results.filter((result) => result.status === "rejected").length;
+    if (failed) {
+      toast.error(`Resumed ${targets.length - failed} of ${targets.length} transfers`);
+    } else {
+      toast.success(`Resumed ${targets.length} transfer${targets.length === 1 ? "" : "s"}`);
+    }
+    refreshAll();
+  };
 
   // Ask the server for output only while a row is open, and stop when it
   // closes. Without a subscription the server does not even build the payload.
@@ -812,13 +924,13 @@ export function TransfersPage() {
               {
                 label: "Copying now",
                 value: liveTotals.running,
-                unit: `of ${maxConcurrent} slots`,
+                unit: slotUnitLabel,
                 tone: liveTotals.running ? "ok" : "default",
               },
               {
                 label: "Waiting",
                 value: queuedCount,
-                unit: queuedCount === 1 ? "in queue" : "in queue",
+                unit: "in queue",
                 tone: queuedCount ? "warn" : "default",
               },
               {
@@ -829,7 +941,7 @@ export function TransfersPage() {
               },
               {
                 label: "Throughput",
-                value: liveTotals.speed ? formatSpeed(liveTotals.speed) : "—",
+                value: liveTotals.speed ? formatSpeed(liveTotals.speed) : "-",
                 unit: liveTotals.remaining ? `${formatBytes(liveTotals.remaining)} left` : "",
                 tone: liveTotals.speed ? "ok" : "default",
               },
@@ -839,7 +951,7 @@ export function TransfersPage() {
           {notStartedTotal > 0 && (
             <SectionCard
               label="Waiting to start"
-              description="Syncs not copying yet: waiting for the download, for its safety check, or for you to press Sync"
+              description="Syncs not copying yet: waiting for the download, for a viewer, for its safety check, or for you to press Sync"
               toolbar={
                 <span className="ml-auto font-mono text-[11px] text-muted-foreground">
                   {notStartedTotal} waiting
@@ -851,6 +963,7 @@ export function TransfersPage() {
                   <SyncRow
                     key={run.run_id}
                     run={run}
+                    now={now}
                     onOpen={openSync}
                     onGoNow={goNow}
                     busy={runAction.isPending}
@@ -870,13 +983,42 @@ export function TransfersPage() {
             description="Running, queued and paused copies"
             toolbar={
               <>
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {activeQuery.data?.queue_status.running_count ?? 0}/{maxConcurrent} running
+                <span
+                  className="font-mono text-[11px] text-muted-foreground"
+                  title="Route limit: 2 concurrent copies on the fast transfer server, 3 over SSH"
+                >
+                  {toolbarSlotsLabel}
                   {queuedCount ? ` · ${queuedCount} queued` : ""}
                 </span>
-                <span className="ml-auto font-mono text-[11px] text-muted-foreground">
-                  {activeTransfers.length} shown
-                </span>
+                <div className="ml-auto flex items-center gap-2">
+                  {liveTotals.running >= 2 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={handlePauseAll}
+                      disabled={busy}
+                    >
+                      <IconPlayerPause className="mr-1.5 size-3.5" />
+                      Pause all
+                    </Button>
+                  )}
+                  {pausedCount >= 2 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={handleResumeAll}
+                      disabled={busy}
+                    >
+                      <IconPlayerPlay className="mr-1.5 size-3.5" />
+                      Resume all
+                    </Button>
+                  )}
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {activeTransfers.length} shown
+                  </span>
+                </div>
               </>
             }
           >
@@ -913,7 +1055,7 @@ export function TransfersPage() {
               },
               {
                 label: "Success rate",
-                value: historyTotals.successRate == null ? "—" : `${historyTotals.successRate}%`,
+                value: historyTotals.successRate == null ? "-" : `${historyTotals.successRate}%`,
                 unit: historyTotals.successRate == null ? "" : "of finished runs",
                 tone:
                   historyTotals.successRate == null
@@ -1017,16 +1159,50 @@ export function TransfersPage() {
             />
           </SectionCard>
 
-          {(endedQuery.data?.total ?? 0) > 0 && (
+          {((endedQuery.data?.total ?? 0) > 0 || endedFilter !== "all") && (
             <SectionCard
-              label="Stopped before copying"
-              description="Syncs that ended without a transfer: stopped by the safety check, cancelled, failed, or cut off by a restart"
+              label="Closed without copying"
+              description="Syncs that finished with nothing to copy, or stopped before transferring"
+              toolbar={
+                <FilterChips
+                  choices={ENDED_BEFORE_COPY_FILTERS.map((choice) => ({
+                    value: choice.value,
+                    label: choice.label,
+                  }))}
+                  value={endedFilter}
+                  onChange={(value) => {
+                    setEndedFilter(value as EndedFilter);
+                    setEndedOffset(0);
+                  }}
+                />
+              }
             >
-              <ul>
-                {(endedQuery.data?.runs ?? []).map((run) => (
-                  <SyncRow key={run.run_id} run={run} onOpen={openSync} />
-                ))}
-              </ul>
+              {(endedQuery.data?.runs.length ?? 0) > 0 ? (
+                <ul>
+                  {(endedQuery.data?.runs ?? []).map((run) => (
+                    <SyncRow key={run.run_id} run={run} onOpen={openSync} />
+                  ))}
+                </ul>
+              ) : (
+                <SectionEmpty
+                  icon={IconHistory}
+                  title="Nothing in this view"
+                  action={
+                    endedFilter !== "all" ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setEndedFilter("all");
+                          setEndedOffset(0);
+                        }}
+                      >
+                        Show all
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              )}
               <ListPagination
                 offset={endedOffset}
                 limit={endedLimit}

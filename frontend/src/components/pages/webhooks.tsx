@@ -1,5 +1,6 @@
 import { PageHeader } from "@/components/layout/page-header";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   useDeleteRenameNotification,
@@ -26,7 +27,7 @@ import {
   onWebhookCaptured,
   onWebhookReceived,
 } from "@/services/socket";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -45,11 +46,17 @@ import {
   IconPencil,
   IconPlayerPlay,
   IconRefresh,
+  IconRoute,
   IconTransfer,
   IconTrash,
   IconUser,
   IconWebhook,
 } from "@tabler/icons-react";
+import { useLiveTransferActivity } from "@/hooks/useLiveTransferActivity";
+import type { LiveActivityItem } from "@/lib/live-transfer-activity";
+import { formatSpeed } from "@/lib/transfer-progress";
+import { ProgressMeter } from "@/components/transfers/transfer-bits";
+import { cn } from "@/lib/utils";
 import {
   formatSize,
   groupNotifications,
@@ -169,8 +176,38 @@ const STATUS_FILTERS = [
   { value: "failed", label: "Failed" },
 ] as const;
 
+const MEDIA_FILTERS = [
+  { value: "all", label: "All" },
+  { value: "movies", label: "Movies" },
+  { value: "tvshows", label: "TV" },
+  { value: "anime", label: "Anime" },
+] as const;
+type MediaFilter = (typeof MEDIA_FILTERS)[number]["value"];
+
+function itemAlertReason(item: WebhookItem, status: string): string | null {
+  if (status !== "MANUAL_SYNC_REQUIRED" && status !== "failed") return null;
+  for (const notification of item.notifications) {
+    const manual = notification.manual_sync_reason?.trim();
+    if (manual) return manual.replace(/\s*—\s*/g, " · ");
+    const dryRun = notification.dry_run_result;
+    if (dryRun && typeof dryRun === "object") {
+      const parsed = dryRun as { safe_to_sync?: boolean; reason?: unknown };
+      if (
+        parsed.safe_to_sync === false &&
+        typeof parsed.reason === "string" &&
+        parsed.reason.trim()
+      ) {
+        return parsed.reason.trim().replace(/\s*—\s*/g, " · ");
+      }
+    }
+  }
+  return null;
+}
+
 interface NotificationRowProps {
   item: WebhookItem;
+  liveItem?: LiveActivityItem;
+  syncRunId: string | null;
   onSync: (notification: WebhookNotification) => void;
   onSyncAll: (item: WebhookItem) => void;
   onComplete: (notification: WebhookNotification) => void;
@@ -192,6 +229,8 @@ interface NotificationRowProps {
  */
 function NotificationRow({
   item,
+  liveItem,
+  syncRunId,
   onSync,
   onSyncAll,
   onComplete,
@@ -206,6 +245,11 @@ function NotificationRow({
   const episodeCount = distinctEpisodeCount(item.notifications);
   const canSync = item.notifications.some(isSyncable) && status !== "syncing";
   const actions = { onSync, onComplete, onDryRun, onViewDryRun, onJson, onDelete };
+  const alertReason = itemAlertReason(item, status);
+  const showLiveBar =
+    liveItem != null && (liveItem.phase === "transferring" || liveItem.phase === "paused");
+  const liveSpeed =
+    liveItem?.phase === "transferring" && liveItem.speedBps ? formatSpeed(liveItem.speedBps) : null;
 
   // Each fact stays its own element so narrow screens wrap them instead of
   // cutting the line off mid-word.
@@ -246,10 +290,36 @@ function NotificationRow({
                     ) : null}
                   </span>
                   <MediaBadge mediaType={item.mediaType} />
+                  {liveItem && (
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums",
+                        liveItem.isWorking
+                          ? "border-brand/40 bg-brand/15 text-brand-foreground"
+                          : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                      )}
+                    >
+                      {liveItem.phaseLabel}
+                      {liveItem.percent != null ? ` ${liveItem.percent}%` : ""}
+                      {liveSpeed ? ` · ${liveSpeed}` : ""}
+                    </span>
+                  )}
                   {/* On phones the status reads with the title; on desktop it keeps
                     its column at the end of the row. */}
                   <StatusBadge status={status} className="sm:hidden" />
                 </span>
+                {showLiveBar && (
+                  <span className="flex items-center gap-2">
+                    <ProgressMeter
+                      percent={liveItem.percent ?? 0}
+                      status={
+                        liveItem.transfer?.status ??
+                        (liveItem.phase === "paused" ? "paused" : "running")
+                      }
+                      className="max-w-xs flex-1"
+                    />
+                  </span>
+                )}
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono text-[11px] text-muted-foreground">
                   <IconUser className="size-3 shrink-0 opacity-80" />
                   {facts.map((fact, index) => (
@@ -260,22 +330,49 @@ function NotificationRow({
                     </span>
                   ))}
                 </span>
+                {alertReason && (
+                  <span
+                    className={cn(
+                      "line-clamp-1 text-[11.5px]",
+                      status === "failed" ? "text-rose-300/90" : "text-amber-300/85"
+                    )}
+                  >
+                    {alertReason}
+                  </span>
+                )}
               </span>
               <StatusBadge status={status} className="hidden sm:inline-flex" />
             </span>
           </AccordionTrigger>
         </div>
 
-        {canSync && (
-          <div className="flex items-center px-4 pb-3 sm:p-0 sm:pr-4">
-            <Button
-              size="sm"
-              className="w-full border-0 bg-brand-gradient-x text-white sm:w-auto"
-              onClick={() => (item.isGroup ? onSyncAll(item) : onSync(single))}
-            >
-              <IconPlayerPlay className="mr-1.5 size-3.5" />
-              {item.isGroup ? "Sync all" : single.status === "failed" ? "Retry" : "Sync"}
-            </Button>
+        {(canSync || syncRunId) && (
+          <div className="flex items-center gap-2 px-4 pb-3 sm:p-0 sm:pr-4">
+            {syncRunId && (
+              <Link
+                to="/transfers"
+                search={{ sync: syncRunId }}
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "sm" }),
+                  "text-muted-foreground hover:text-foreground",
+                  !canSync && "w-full sm:w-auto"
+                )}
+                title="Open the sync pipeline for this arrival"
+              >
+                <IconRoute className="mr-1.5 size-3.5" />
+                View sync
+              </Link>
+            )}
+            {canSync && (
+              <Button
+                size="sm"
+                className="flex-1 border-0 bg-brand-gradient-x text-white sm:w-auto sm:flex-none"
+                onClick={() => (item.isGroup ? onSyncAll(item) : onSync(single))}
+              >
+                <IconPlayerPlay className="mr-1.5 size-3.5" />
+                {item.isGroup ? "Sync all" : single.status === "failed" ? "Retry" : "Sync"}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -302,6 +399,7 @@ const NOTIFICATION_PAGE_SIZE = 50;
 
 export function WebhooksPage() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
   const [notificationSearch, setNotificationSearch] = useState("");
   const [notificationOffset, setNotificationOffset] = useState(0);
   const [notificationLimit, setNotificationLimit] = useState(NOTIFICATION_PAGE_SIZE);
@@ -335,9 +433,21 @@ export function WebhooksPage() {
     limit: notificationLimit,
     offset: notificationOffset,
     status: statusFilter === "all" ? undefined : statusFilter,
+    mediaType: mediaFilter === "all" ? undefined : mediaFilter,
     search: debouncedSearch || undefined,
   });
   const renameQuery = useRenameNotifications(100);
+  const liveActivity = useLiveTransferActivity();
+
+  const { liveByRunId, liveByTransferId } = useMemo(() => {
+    const byRun = new Map<string, LiveActivityItem>();
+    const byTransfer = new Map<string, LiveActivityItem>();
+    for (const item of liveActivity.items) {
+      if (item.runId) byRun.set(item.runId, item);
+      if (item.transferId) byTransfer.set(item.transferId, item);
+    }
+    return { liveByRunId: byRun, liveByTransferId: byTransfer };
+  }, [liveActivity.items]);
 
   const jsonQuery = useWebhookNotificationJson(jsonId ?? "");
   const renameDetailsQuery = useRenameNotificationDetails(renameDetailsId ?? "");
@@ -398,7 +508,7 @@ export function WebhooksPage() {
     setNotificationOffset(0);
     setSelectedKeys(new Set());
     setSelectAllMatching(false);
-  }, [statusFilter, debouncedSearch, notificationLimit]);
+  }, [statusFilter, mediaFilter, debouncedSearch, notificationLimit]);
 
   // Manual is not a stored status - it is the `requires_manual_sync` flag on an
   // arrival that is still pending - so it carries its own count rather than one
@@ -467,6 +577,7 @@ export function WebhooksPage() {
           ? {
               all_matching: true,
               status: statusFilter === "all" ? undefined : statusFilter,
+              media_type: mediaFilter === "all" ? undefined : mediaFilter,
               search: debouncedSearch || undefined,
             }
           : { ids: selectedNotificationIds }
@@ -508,8 +619,8 @@ export function WebhooksPage() {
       renamed,
       failed,
       lastRun: runs.length
-        ? ago(runs[0].created_at, { short: true }).replace(" ago", "") || "—"
-        : "—",
+        ? ago(runs[0].created_at, { short: true }).replace(" ago", "") || "-"
+        : "-",
     };
   }, [renameQuery.data]);
 
@@ -746,6 +857,31 @@ export function WebhooksPage() {
             description="Grouped by season"
             toolbar={
               <>
+                <div
+                  role="group"
+                  aria-label="Filter by library"
+                  className="inline-flex items-center rounded-lg border border-border bg-black/20 p-0.5"
+                >
+                  {MEDIA_FILTERS.map((choice) => {
+                    const selected = mediaFilter === choice.value;
+                    return (
+                      <button
+                        key={choice.value}
+                        type="button"
+                        onClick={() => setMediaFilter(choice.value)}
+                        aria-pressed={selected}
+                        className={cn(
+                          "rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                          selected
+                            ? "bg-brand/20 text-brand-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {choice.label}
+                      </button>
+                    );
+                  })}
+                </div>
                 <FilterChips
                   choices={statusChoices}
                   value={statusFilter}
@@ -776,9 +912,16 @@ export function WebhooksPage() {
                 busy={bulkDeleteMutation.isPending}
                 noun="arrivals"
                 filterLabel={
-                  statusFilter === "all"
-                    ? undefined
-                    : STATUS_FILTERS.find((f) => f.value === statusFilter)?.label.toLowerCase()
+                  [
+                    statusFilter === "all"
+                      ? null
+                      : STATUS_FILTERS.find((f) => f.value === statusFilter)?.label.toLowerCase(),
+                    mediaFilter === "all"
+                      ? null
+                      : MEDIA_FILTERS.find((f) => f.value === mediaFilter)?.label.toLowerCase(),
+                  ]
+                    .filter(Boolean)
+                    .join(" ") || undefined
                 }
               />
             )}
@@ -791,23 +934,43 @@ export function WebhooksPage() {
               </div>
             ) : items.length ? (
               <Accordion>
-                {items.map((item) => (
-                  <NotificationRow
-                    key={item.key}
-                    item={item}
-                    onSync={runSync}
-                    onSyncAll={syncAllInGroup}
-                    onComplete={runComplete}
-                    onDryRun={runDryRun}
-                    onViewDryRun={showStoredDryRun}
-                    onJson={(notification) => setJsonId(notification.notification_id)}
-                    onDelete={runDelete}
-                    selection={{
-                      selected: selectAllMatching || selectedKeys.has(item.key),
-                      onSelectedChange: (selected) => toggleSelected(item.key, selected),
-                    }}
-                  />
-                ))}
+                {items.map((item) => {
+                  const liveItem = item.notifications.reduce<LiveActivityItem | undefined>(
+                    (found, notification) =>
+                      found ??
+                      (notification.sync_run_id
+                        ? liveByRunId.get(notification.sync_run_id)
+                        : undefined) ??
+                      (notification.transfer_id
+                        ? liveByTransferId.get(notification.transfer_id)
+                        : undefined),
+                    undefined
+                  );
+                  const syncRunId =
+                    liveItem?.runId ??
+                    item.notifications.find((n) => n.sync_run_id)?.sync_run_id ??
+                    null;
+
+                  return (
+                    <NotificationRow
+                      key={item.key}
+                      item={item}
+                      liveItem={liveItem}
+                      syncRunId={syncRunId}
+                      onSync={runSync}
+                      onSyncAll={syncAllInGroup}
+                      onComplete={runComplete}
+                      onDryRun={runDryRun}
+                      onViewDryRun={showStoredDryRun}
+                      onJson={(notification) => setJsonId(notification.notification_id)}
+                      onDelete={runDelete}
+                      selection={{
+                        selected: selectAllMatching || selectedKeys.has(item.key),
+                        onSelectedChange: (selected) => toggleSelected(item.key, selected),
+                      }}
+                    />
+                  );
+                })}
               </Accordion>
             ) : (
               <SectionEmpty
@@ -815,22 +978,23 @@ export function WebhooksPage() {
                 title={
                   notificationSearch
                     ? `Nothing matches "${notificationSearch}"`
-                    : statusFilter === "all"
+                    : statusFilter === "all" && mediaFilter === "all"
                       ? "No arrivals yet"
                       : "Nothing matches this filter"
                 }
                 hint={
-                  statusFilter === "all" && !notificationSearch
+                  statusFilter === "all" && mediaFilter === "all" && !notificationSearch
                     ? "Imports show up here once Radarr or Sonarr points at this app."
                     : undefined
                 }
                 action={
-                  statusFilter !== "all" || notificationSearch ? (
+                  statusFilter !== "all" || mediaFilter !== "all" || notificationSearch ? (
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={() => {
                         setStatusFilter("all");
+                        setMediaFilter("all");
                         setNotificationSearch("");
                       }}
                     >
@@ -872,7 +1036,7 @@ export function WebhooksPage() {
               {
                 label: "Last run",
                 value: renameTotals.lastRun,
-                unit: renameTotals.lastRun === "—" ? "" : "ago",
+                unit: renameTotals.lastRun === "-" ? "" : "ago",
               },
             ]}
           />

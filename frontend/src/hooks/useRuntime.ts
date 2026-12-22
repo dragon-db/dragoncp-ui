@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { toast } from "sonner";
 import { useRuntimeStatus, useSettings } from "@/hooks/useConfig";
-import type { SettingsResponse } from "@/lib/api-types";
+import type { SettingsResponse, Transfer } from "@/lib/api-types";
 import {
   connectSocket,
   disconnectSocket,
@@ -342,7 +342,43 @@ export function useRuntimeConnection() {
       queryClient.invalidateQueries({ queryKey: ["webhooks", "rename"] });
     });
 
+    // A run changes several times a step, so its queries refresh at most once a
+    // second and a half each; the polling in useSync is the floor either way.
+    const lastRefresh = new Map<string, number>();
+    const refreshSoon = (key: string, queryKey: unknown[]) => {
+      const now = Date.now();
+      if (now - (lastRefresh.get(key) ?? 0) < 1500) return;
+      lastRefresh.set(key, now);
+      queryClient.invalidateQueries({ queryKey });
+    };
+
     const unbindTransferUpdate = onTransferUpdate((payload) => {
+      // Patch the active-transfers cache app-wide so the sidebar progress dock,
+      // top navbar icon/popover, and dashboard stay live on every page.
+      const stats = payload.stats;
+      let matched = false;
+      queryClient.setQueryData(
+        ["transfers", "active"],
+        (previous: { transfers: Transfer[] } | undefined) => {
+          if (!previous?.transfers) return previous;
+          const next = previous.transfers.map((transfer) => {
+            if (transfer.id !== payload.transfer_id) return transfer;
+            matched = true;
+            return {
+              ...transfer,
+              status: payload.status || transfer.status,
+              progress: payload.progress ?? transfer.progress,
+              log_count: payload.log_count ?? transfer.log_count,
+              ...(stats ?? {}),
+            };
+          });
+          return matched ? { ...previous, transfers: next } : previous;
+        }
+      );
+      if (!matched) {
+        refreshSoon("active-transfers", ["transfers", "active"]);
+      }
+
       const now = Date.now();
       if (now - lastTransferActivityRef.current < 2000) return;
       lastTransferActivityRef.current = now;
@@ -355,6 +391,7 @@ export function useRuntimeConnection() {
       toast.info(message);
       queryClient.invalidateQueries({ queryKey: ["transfers"] });
       queryClient.invalidateQueries({ queryKey: ["webhooks"] });
+      refreshSoon("runs", ["sync", "runs"]);
     });
 
     const unbindTransferPromoted = onTransferPromoted((payload) => {
@@ -363,6 +400,7 @@ export function useRuntimeConnection() {
       toast.success(message);
       queryClient.invalidateQueries({ queryKey: ["transfers"] });
       queryClient.invalidateQueries({ queryKey: ["webhooks"] });
+      refreshSoon("runs", ["sync", "runs"]);
     });
 
     const unbindTransferComplete = onTransferComplete((payload) => {
@@ -375,17 +413,8 @@ export function useRuntimeConnection() {
       }
       queryClient.invalidateQueries({ queryKey: ["transfers"] });
       queryClient.invalidateQueries({ queryKey: ["webhooks"] });
+      refreshSoon("runs", ["sync", "runs"]);
     });
-
-    // A run changes several times a step, so its queries refresh at most once a
-    // second and a half each; the polling in useSync is the floor either way.
-    const lastRefresh = new Map<string, number>();
-    const refreshSoon = (key: string, queryKey: unknown[]) => {
-      const now = Date.now();
-      if (now - (lastRefresh.get(key) ?? 0) < 1500) return;
-      lastRefresh.set(key, now);
-      queryClient.invalidateQueries({ queryKey });
-    };
 
     const unbindSyncRunUpdated = onSyncRunUpdated((payload) => {
       refreshSoon("runs", ["sync", "runs"]);

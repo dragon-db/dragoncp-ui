@@ -202,14 +202,6 @@ link has to carry button styling — see the header's notification and settings
 links, which do exactly that so an interactive element is not nested inside
 another.
 
-## Known defect
-
-`components/webhooks/webhook-bits.tsx` builds the poster-fallback stripe pattern
-from `var(--surface-3)` and `var(--surface-2)`. Neither variable is defined
-anywhere in `frontend/src/`, so that background resolves to nothing and the
-fallback shows only the media icon on a transparent tile. Either define the two
-surface steps in `index.css` or rewrite the pattern in terms of existing tokens.
-
 ## Not verified
 
 - Whether the light-mode variable block is intended for future use or is
