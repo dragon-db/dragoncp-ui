@@ -20,7 +20,8 @@ in step. A sync still only adds files and replaces old versions.
   stopped, and Resume carries on with the half-copied file instead of
   starting it again.
 - **Retry and Cancel no longer collide.** Retry waits for the old copy to
-  stop. A failed copy names its reason, not just a number.
+  stop. A failed copy names its reason, not just a number. A copy that
+  could not be recorded or watched is stopped before its slot is handed on.
 - **A sync with nothing to copy ends at the safety check.** It closes in
   seconds, takes no slot, and sends no message.
 - **The queue follows the route.** Three copies at once over SSH, two on the

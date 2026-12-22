@@ -80,6 +80,22 @@ PROGRESS_WRITE_INTERVAL = 1.0
 
 # Said when DragonCP restarted during a copy and could not read how it ended.
 # Starts with the prefix the sync engine looks for (`UNKNOWN_RESULT_PREFIX`).
+# How long an rsync that has to be stopped is given to go on its own before it
+# is killed. It puts its half-copied file away first, which takes a moment.
+STOP_TERM_SECONDS = 10.0
+# After a kill, how often to say that it is still there.
+STOP_KILL_SECONDS = 5.0
+
+
+class CopyNotRecorded(RuntimeError):
+    """
+    rsync was started but could not be written onto its transfer.
+
+    Its PID is how a pause, a cancel and a restart find it, so a copy that is
+    not on the row cannot be kept: it is stopped, and the run fails.
+    """
+
+
 UNKNOWN_RESULT_MESSAGE = ('Result unknown: DragonCP restarted while this was copying and '
                           'could not read how rsync finished. Check the folder, then retry '
                           'or mark it done.')
@@ -238,6 +254,10 @@ class CopyAttempt:
         self.rest: Optional[Tuple[List[str], Optional[List[str]]]] = None
         # Whether this run has already moved from the fast route to SSH.
         self.fell_back = False
+        # The rsync this run started last. A run has one at a time (the fast
+        # route, then SSH; the half-copied files, then the rest), and it does
+        # not end while that one is alive.
+        self.process = None
         self.done = threading.Event()
         self.settled = threading.Event()
 
@@ -361,6 +381,68 @@ class TransferService:
         if attempt is None:
             return True
         return attempt.done.wait(timeout)
+
+    def _record_copy(self, transfer_id: str, process, fields: Dict) -> None:
+        """
+        Write a just-started rsync onto its transfer.
+
+        Raises `CopyNotRecorded` when the write fails or changes no row. rsync
+        is asked to stop here, at once; whoever started it waits for it to go
+        (`_stop_and_reap`) before the run ends, outside the stop lock.
+        """
+        try:
+            written = self.transfer_model.update(transfer_id, fields)
+            reason = 'the transfer is no longer in the database'
+        except Exception as error:  # noqa: BLE001 - whatever it is, rsync is not recorded
+            written, reason = False, str(error)
+        if written is not False:
+            return
+        try:
+            process.terminate()
+        except Exception:  # noqa: BLE001 - `_stop_and_reap` follows
+            pass
+        raise CopyNotRecorded(
+            f"the copy was started but could not be recorded ({reason}), so it was "
+            f"stopped. Retry carries on.")
+
+    def _stop_and_reap(self, process) -> bool:
+        """
+        Make sure an rsync this service started has gone. Returns only then.
+
+        Asked first, so it puts its half-copied file away; killed when it has
+        not gone in `STOP_TERM_SECONDS`; and waited for however long that
+        takes, because the slot and the folder are handed on when this
+        returns. True when there was a live rsync to stop. Never called under
+        the stop lock.
+        """
+        if process is None:
+            return False
+        try:
+            if process.poll() is not None:
+                return False
+        except Exception:  # noqa: BLE001 - not a process that can be asked
+            return False
+        print(f"🛑 Stopping rsync (PID: {getattr(process, 'pid', '?')}) that its run can no "
+              f"longer answer for")
+        for ask, patience in ((process.terminate, STOP_TERM_SECONDS),
+                              (process.kill, STOP_KILL_SECONDS)):
+            try:
+                ask()
+            except Exception as error:  # noqa: BLE001 - gone already, or the wait says
+                print(f"⚠️  Could not signal rsync: {error}")
+            try:
+                process.wait(timeout=patience)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
+        while True:
+            print(f"⚠️  rsync (PID: {getattr(process, 'pid', '?')}) is still there after a "
+                  f"kill; its slot stays taken until it has gone")
+            try:
+                process.wait(timeout=60)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
 
     def _set_ssh_fallback(self, transfer_id: str, command: Optional[List[str]]):
         with self._stops_lock:
@@ -1238,11 +1320,7 @@ class TransferService:
             traceback.print_exc()
             self._set_ssh_fallback(transfer_id, None)
             self._set_rest(transfer_id, None)
-            self.transfer_model.update(transfer_id, {
-                'status': 'failed',
-                'progress': f'Transfer start failed: {e}',
-                'end_time': datetime.now().isoformat()
-            })
+            self._say_start_failed(transfer_id, e)
             return False
     
     def _publish_run(self, transfer_id: str, process, is_simulation: bool) -> CopyAttempt:
@@ -1251,26 +1329,57 @@ class TransferService:
 
         Under the stop lock, so a pause or cancel either lands before this and
         finds no run to stop, or waits and finds this one with its row written.
+
+        Raises `CopyNotRecorded` when the row cannot be written. rsync has
+        been stopped and has gone by then, and the run is over.
         """
-        with self._process_lock:
-            attempt = self._begin_attempt(transfer_id, is_simulation)
-            self.transfers[transfer_id] = process
-            # Stats are zeroed so a resumed run does not display the previous
-            # run's speed/ETA until rsync emits its first progress line.
-            self.transfer_model.update(transfer_id, {
-                'status': 'running',
-                'rsync_process_id': process.pid,
-                'progress': 'Transfer started...',
-                'progress_percent': 0,
-                'bytes_transferred': 0,
-                'total_bytes': None,
-                'speed_bps': 0,
-                'eta_seconds': None,
-                'paused_at': None
-            })
+        try:
+            with self._process_lock:
+                attempt = self._begin_attempt(transfer_id, is_simulation)
+                attempt.process = process
+                self.transfers[transfer_id] = process
+                # Stats are zeroed so a resumed run does not display the previous
+                # run's speed/ETA until rsync emits its first progress line.
+                self._record_copy(transfer_id, process, {
+                    'status': 'running',
+                    'rsync_process_id': process.pid,
+                    'progress': 'Transfer started...',
+                    'progress_percent': 0,
+                    'bytes_transferred': 0,
+                    'total_bytes': None,
+                    'speed_bps': 0,
+                    'eta_seconds': None,
+                    'paused_at': None
+                })
+        except CopyNotRecorded as error:
+            # Nothing watches this rsync, and the caller frees the slot as soon
+            # as the start is reported failed: it has to be gone first.
+            self._stop_and_reap(process)
+            attempt.outcome = 'failed'
+            attempt.message = f'Transfer failed: {error}'
+            with self._process_lock:
+                if self.transfers.get(transfer_id) is process:
+                    self.transfers.pop(transfer_id, None)
+            attempt.done.set()
+            raise
         threading.Thread(target=self._monitor_transfer,
                          args=(transfer_id, process, attempt), daemon=True).start()
         return attempt
+
+    def _say_start_failed(self, transfer_id: str, error: Exception) -> None:
+        """
+        Write that a start failed. Never raises: the caller frees the slot on
+        the answer it gets back, and a start that failed because the database
+        could not be written may not be able to write this either.
+        """
+        try:
+            self.transfer_model.update(transfer_id, {
+                'status': 'failed',
+                'progress': f'Transfer start failed: {error}',
+                'end_time': datetime.now().isoformat()
+            })
+        except Exception as again:  # noqa: BLE001
+            print(f"⚠️  Could not record the failed start of {transfer_id}: {again}")
 
     def _say_resuming(self, transfer_id: str,
                       resume_from: List[transfer_resume.ResumeFile]) -> None:
@@ -1501,11 +1610,7 @@ class TransferService:
             traceback.print_exc()
             self._set_ssh_fallback(transfer_id, None)
             self._set_rest(transfer_id, None)
-            self.transfer_model.update(transfer_id, {
-                'status': 'failed',
-                'progress': f'Transfer start failed: {e}',
-                'end_time': datetime.now().isoformat(),
-            })
+            self._say_start_failed(transfer_id, e)
             return False
 
     def _fall_back_to_ssh(self, transfer_id: str, command: List[str], return_code: int,
@@ -1554,8 +1659,11 @@ class TransferService:
             # like any other, so a quick success is recorded as one.
 
             attempt.fell_back = True
+            attempt.process = process
             self.transfers[transfer_id] = process
-            self.transfer_model.update(transfer_id, {
+            # Not written: `CopyNotRecorded`, and the watcher stops this rsync
+            # and waits for it before the run ends.
+            self._record_copy(transfer_id, process, {
                 'transport': SSH_FALLBACK,
                 'rsync_process_id': process.pid,
                 'progress': 'Running again over SSH after the transfer server failed',
@@ -1591,8 +1699,8 @@ class TransferService:
         Same transfer, same run. Over SSH when this run already had to leave
         the fast route, with no second fallback. Returns the new rsync, or
         None when the run was stopped in the meantime. Raises when rsync
-        cannot be started: the run must not end as a success with only its
-        half-copied files done.
+        cannot be started, or was started and could not be recorded: the run
+        must not end as a success with only its half-copied files done.
         """
         command, ssh_fallback = rest
         if attempt.fell_back and ssh_fallback:
@@ -1624,8 +1732,11 @@ class TransferService:
                 env=os.environ.copy(),
             )
             attempt.ssh_fallback = ssh_fallback
+            attempt.process = process
             self.transfers[transfer_id] = process
-            self.transfer_model.update(transfer_id, {
+            # Not written: `CopyNotRecorded`, and the watcher stops this rsync
+            # and waits for it before the run ends.
+            self._record_copy(transfer_id, process, {
                 'rsync_process_id': process.pid,
                 'progress': 'Copying the rest',
                 'progress_percent': 0,
@@ -1657,11 +1768,16 @@ class TransferService:
         if attempt is None:
             # Called directly, without a run having been published first.
             attempt = self._live_attempt(transfer_id) or self._begin_attempt(transfer_id)
+        if attempt.process is None:
+            attempt.process = process
         status = 'failed'
         try:
             status = self._watch_run(transfer_id, process, attempt)
             return status
         finally:
+            # However the watch ended, the run does not end over a live rsync:
+            # `done` is what frees the slot and the folder and lets a Retry in.
+            self._stop_and_reap(attempt.process)
             if attempt.outcome is None:
                 attempt.outcome = status
             with self._process_lock:
@@ -1915,7 +2031,17 @@ class TransferService:
             import traceback
             traceback.print_exc()
 
-            error_msg = f"Transfer monitoring failed: {e}"
+            # The watch is over, so nothing reads this rsync's output or would
+            # see it end. Stopped and waited for before anything says the run
+            # has failed: a failed transfer has no copy still writing.
+            stopped = self._stop_and_reap(attempt.process)
+            if isinstance(e, CopyNotRecorded):
+                error_msg = f"Transfer failed: {e}"
+            elif stopped:
+                error_msg = (f"Transfer monitoring failed: {e}. The copy was stopped; "
+                             f"Retry carries on.")
+            else:
+                error_msg = f"Transfer monitoring failed: {e}"
             attempt.outcome = attempt.stop or 'failed'
             attempt.message = error_msg
 
@@ -1923,29 +2049,35 @@ class TransferService:
             if not self._may_write(attempt):
                 return attempt.outcome
 
-            # Update error status in database
-            self.transfer_model.update(transfer_id, {
-                'status': 'failed',
-                'progress': error_msg,
-                'end_time': datetime.now().isoformat()
-            })
-
-            # Add error to logs
-            self.transfer_model.add_log(transfer_id, f"ERROR: {error_msg}")
-
-            # Get updated transfer data
-            transfer = self.transfer_model.get(transfer_id)
-
-            # Emit error to all clients
-            if self.socketio:
-                self.socketio.emit('transfer_complete', {
-                    'transfer_id': transfer_id,
+            # What broke the watch may well break this too (a database that
+            # cannot be written). The run has failed either way, and its
+            # outcome is on the attempt for whoever waits for it.
+            try:
+                # Update error status in database
+                self.transfer_model.update(transfer_id, {
                     'status': 'failed',
-                    'message': error_msg,
-                    'log_count': len(transfer['logs'])
+                    'progress': error_msg,
+                    'end_time': datetime.now().isoformat()
                 })
-                self._emit_logs(transfer_id, transfer['logs'][-SOCKET_LOG_TAIL:],
-                                len(transfer['logs']), 'failed')
+
+                # Add error to logs
+                self.transfer_model.add_log(transfer_id, f"ERROR: {error_msg}")
+
+                # Get updated transfer data
+                transfer = self.transfer_model.get(transfer_id)
+
+                # Emit error to all clients
+                if self.socketio:
+                    self.socketio.emit('transfer_complete', {
+                        'transfer_id': transfer_id,
+                        'status': 'failed',
+                        'message': error_msg,
+                        'log_count': len(transfer['logs'])
+                    })
+                    self._emit_logs(transfer_id, transfer['logs'][-SOCKET_LOG_TAIL:],
+                                    len(transfer['logs']), 'failed')
+            except Exception as again:  # noqa: BLE001
+                print(f"⚠️  Could not record the failure of {transfer_id}: {again}")
 
             return 'failed'
 

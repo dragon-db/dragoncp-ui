@@ -237,6 +237,7 @@ Each run of rsync now has its own `CopyAttempt` (`services/transfer_service.py`)
 | `stop` | `'paused'` or `'cancelled'` once someone asked this run to stop. Never cleared, never inherited |
 | `outcome` | How this run ended: `completed`, `failed`, `paused`, `cancelled` |
 | `done` | Set when rsync has exited and its monitor has finished |
+| `process` | The rsync this run started last (the fast route, then SSH; the half-copied files, then the rest) |
 | `settled` | Set when the completion watcher has freed what the run held |
 | `ssh_fallback` | The SSH command this run falls back to, if it started on the fast route |
 
@@ -259,6 +260,28 @@ it:
 - **A new run waits for the old one.** `start_rsync_process()` refuses while the
   previous attempt is alive, and resume and retry wait for `settled` first
   (sections 7 and 8).
+- **A run does not end over a live rsync.** `done` is what frees the slot and
+  the folder and lets a Retry in, so it is set only once the run's rsync has
+  exited. Three things can end a run while rsync is still going, and each stops
+  it first (`_stop_and_reap`: asked to stop, killed after 10 seconds, then
+  waited for however long it takes, never under `_process_lock`):
+  - **rsync started but could not be written onto the row** (`_record_copy`,
+    used by the start, the move to SSH and the second command of a resume). The
+    PID on the row is how a pause, a cancel and a restart find the copy, so one
+    that is not recorded cannot be kept. The write raising and the write
+    changing no row are the same failure (`CopyNotRecorded`). The transfer
+    fails with "the copy was started but could not be recorded (…), so it was
+    stopped. Retry carries on."; a start answers `False` only after rsync has
+    gone, because its caller frees the slot on that answer.
+  - **The watch itself breaks mid-copy** (a log line that cannot be written,
+    say). Nothing would read rsync's output or see it end, so it is stopped
+    before the transfer is marked failed.
+  - **Anything else that escapes the watch.** `_monitor_transfer` makes the
+    same check last, before `done`.
+
+  The half-copied file is kept in all three, so the Retry continues it. Writing
+  the failure is best-effort: a database that could not take the PID may not
+  take the status either, and the outcome is on the attempt for the watcher.
 
 With a normal ending a `transfer_complete` socket event goes out with the last
 100 log lines and the final stats, the process is dropped from `self.transfers`

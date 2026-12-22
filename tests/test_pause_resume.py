@@ -28,6 +28,8 @@ Pinned here:
 
 import os
 import shutil
+import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -54,6 +56,9 @@ from services.sync_engine.engine import SyncRequest  # noqa: E402
 
 SHOW = 'Example Show (2020)'
 EPISODE = 'Example Show - S01E01 - Pilot.mkv'
+
+# The real one: tests patch `subprocess.Popen` where the service looks it up.
+REAL_POPEN = subprocess.Popen
 
 # A stand-in rsync that takes a moment to go once it is told to stop, the way
 # the real one does while it puts its half-copied file away.
@@ -959,6 +964,229 @@ class TheRestRunsOnlyAfterAGoodFirstPassTests(ServiceCase):
         self.assertEqual(attempt.outcome, 'failed')
         self.assertEqual(self.model.row['progress'], transfer_service.UNKNOWN_RESULT_MESSAGE)
         self.assertNotIn('completed', self.model.statuses())
+
+
+SLEEPER = [sys.executable, '-c', 'import time; time.sleep(30)']
+
+
+class FlakyModel(FakeModel):
+    """A row whose write fails once, for the update that carries `progress`."""
+
+    def __init__(self, **fields):
+        super().__init__(**fields)
+        self.fail_on = None          # the `progress` whose write fails
+        self.answer = None           # an exception to raise, or False to return
+        self.seen = None             # called with nothing at the failing write
+
+    def update(self, transfer_id, fields):
+        if self.fail_on is not None and fields.get('progress') == self.fail_on:
+            self.fail_on = None
+            if self.seen is not None:
+                self.seen()
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            return self.answer
+        return super().update(transfer_id, fields)
+
+
+class ACopyIsNotLetGoWhileItRunsTests(ServiceCase):
+    """
+    A copy that was started but could not be written onto its transfer is
+    stopped, and the run ends only once it has gone. Otherwise the slot and
+    the folder go to the next transfer under an rsync that is still writing.
+    """
+
+    LOCKED = 'database is locked'
+
+    def setUp(self):
+        super().setUp()
+        self.model = FlakyModel()
+        self.service.transfer_model = self.model
+        self.started = []
+        self.at_failure = {}
+
+    def break_write(self, progress, answer):
+        self.model.fail_on = progress
+        self.model.answer = answer
+
+        def seen():
+            process = self.service.transfers.get('t1')
+            self.at_failure.update(process=process,
+                                   running=process is not None and process.poll() is None)
+        self.model.seen = seen
+
+    def popen(self, command, **kwargs):
+        process = REAL_POPEN(SLEEPER, **kwargs)
+        self.started.append(process)
+        self.processes.append(process)
+        return process
+
+    def assert_gone_before_the_run_ended(self, attempt):
+        self.assertTrue(self.at_failure.get('running'), 'the copy was running when the write failed')
+        self.assertTrue(attempt.done.is_set())
+        for process in self.started:
+            self.assertIsNotNone(process.poll(), 'the copy outlived its run')
+        self.assertNotIn('t1', self.service.transfers)
+        self.assertFalse(self.service.copy_alive('t1'))
+
+    # -- the second command of a resumed run ---------------------------------
+
+    def the_rest_not_recorded(self, answer):
+        self.break_write('Copying the rest', answer)
+        attempt = self.service._begin_attempt('t1')
+        attempt.rest = (['rsync', '-av', '--size-only', 'a/', 'b/'], None)
+        first = sh('exit 0')
+        ended = []
+        # What the coordinator does: it frees the slot when the run has ended.
+        with patch('services.transfer_service.subprocess.Popen', side_effect=self.popen):
+            _attempt, thread = self.run_in_background(first, attempt)
+            waiter = threading.Thread(
+                target=lambda: (attempt.done.wait(20),
+                                ended.append([p.poll() for p in self.started])),
+                daemon=True)
+            waiter.start()
+            thread.join(20)
+            waiter.join(20)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(self.started), 1)
+        self.assertNotIn(None, ended[0], 'the slot was freed under a running copy')
+        self.assert_gone_before_the_run_ended(attempt)
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertEqual(self.model.row['status'], 'failed')
+        self.assertNotIn('completed', self.model.statuses())
+        self.assertIn('stopped', self.model.row['progress'])
+        return attempt
+
+    def test_the_rest_whose_write_raises_is_stopped_before_the_run_ends(self):
+        self.the_rest_not_recorded(sqlite3.OperationalError(self.LOCKED))
+        self.assertIn(self.LOCKED, self.model.row['progress'])
+
+    def test_the_rest_whose_write_changes_nothing_is_stopped_too(self):
+        self.the_rest_not_recorded(False)
+
+    def test_a_retry_after_it_does_not_overlap(self):
+        attempt = self.the_rest_not_recorded(sqlite3.OperationalError(self.LOCKED))
+        # The next run starts only now, and nothing of the last one is alive.
+        self.assertTrue(self.service.wait_until_stopped('t1', 0))
+        following = REAL_POPEN(SLEEPER, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               universal_newlines=True, bufsize=1)
+        self.processes.append(following)
+        newer = self.service._publish_run('t1', following, False)
+        self.assertIsNot(newer, attempt)
+        alive = [p for p in self.started + [following] if p.poll() is None]
+        self.assertEqual(alive, [following])
+        following.terminate()
+        self.assertTrue(newer.done.wait(10))
+
+    # -- the move to SSH ------------------------------------------------------
+
+    def test_an_ssh_copy_that_cannot_be_recorded_is_stopped(self):
+        self.break_write('Running again over SSH after the transfer server failed',
+                         sqlite3.OperationalError(self.LOCKED))
+        attempt = self.service._begin_attempt('t1')
+        attempt.ssh_fallback = ['rsync', '-av', '-e', 'ssh', 'a/', 'b/']
+        first = sh('echo "rsync error: error in socket IO (code 10)"; exit 10')
+        with patch('services.transfer_service.subprocess.Popen', side_effect=self.popen):
+            _attempt, thread = self.run_in_background(first, attempt)
+            thread.join(20)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(self.started), 1)
+        self.assert_gone_before_the_run_ended(attempt)
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertEqual(self.model.row['status'], 'failed')
+
+    # -- the start of a run ---------------------------------------------------
+
+    def start_not_recorded(self, answer):
+        self.break_write('Transfer started...', answer)
+        process = self.popen(SLEEPER, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             universal_newlines=True, bufsize=1)
+        with self.assertRaises(transfer_service.CopyNotRecorded):
+            self.service._publish_run('t1', process, False)
+        # Back from the start: the caller frees the slot straight away.
+        self.assertIsNotNone(process.poll(), 'the start failed with its copy running')
+        attempt = self.service.current_attempt('t1')
+        self.assert_gone_before_the_run_ended(attempt)
+        self.assertEqual(attempt.outcome, 'failed')
+
+    def test_a_start_whose_write_raises_leaves_no_copy(self):
+        self.start_not_recorded(sqlite3.OperationalError(self.LOCKED))
+
+    def test_a_start_whose_write_changes_nothing_leaves_no_copy(self):
+        self.start_not_recorded(False)
+
+    def test_a_database_that_stays_locked_still_ends_the_run_without_a_copy(self):
+        # The write that says "failed" fails as well. The run is over all the
+        # same, with its outcome on the attempt, and no rsync is left.
+        self.break_write('Copying the rest', sqlite3.OperationalError(self.LOCKED))
+        real_update = self.model.update
+
+        def update(transfer_id, fields):
+            if fields.get('status') == 'failed':
+                raise sqlite3.OperationalError(self.LOCKED)
+            return real_update(transfer_id, fields)
+
+        self.model.update = update
+        attempt = self.service._begin_attempt('t1')
+        attempt.rest = (['rsync', '-av', '--size-only', 'a/', 'b/'], None)
+        first = sh('exit 0')      # made before Popen is patched: `sh` uses it
+        with patch('services.transfer_service.subprocess.Popen', side_effect=self.popen):
+            _attempt, thread = self.run_in_background(first, attempt)
+            thread.join(20)
+        self.assertFalse(thread.is_alive())
+        self.assert_gone_before_the_run_ended(attempt)
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertIn('could not be recorded', attempt.message)
+
+    def test_saying_a_start_failed_never_raises(self):
+        self.model.update = MagicMock(side_effect=sqlite3.OperationalError(self.LOCKED))
+        self.service._say_start_failed('t1', RuntimeError('no'))
+        self.model.update.assert_called_once()
+
+    # -- while it copies ------------------------------------------------------
+
+    def test_a_watch_that_breaks_mid_copy_stops_the_copy(self):
+        process = slow_to_stop(linger=0.2)
+        attempt = self.service._begin_attempt('t1')
+        broke = []
+
+        def add_log(transfer_id, line, stats=None, replace_last=False):
+            if not broke and '10%' in line:
+                broke.append(process.poll())
+                raise sqlite3.OperationalError(self.LOCKED)
+            return FakeModel.add_log(self.model, transfer_id, line, stats, replace_last)
+
+        self.model.add_log = add_log
+        _attempt, thread = self.run_in_background(process, attempt)
+        thread.join(20)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(broke, [None], 'the copy was running when the watch broke')
+        self.assertIsNotNone(process.poll())
+        self.assertTrue(attempt.done.is_set())
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertIn('stopped', self.model.row['progress'])
+
+    def test_a_copy_that_ignores_being_asked_is_killed(self):
+        stubborn = REAL_POPEN(
+            [sys.executable, '-c',
+             'import signal, time\n'
+             'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+             'print("ready", flush=True)\n'
+             'time.sleep(30)'],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, bufsize=1)
+        self.processes.append(stubborn)
+        self.assertEqual(stubborn.stdout.readline().strip(), 'ready')
+        with patch.object(transfer_service, 'STOP_TERM_SECONDS', 0.3):
+            self.assertTrue(self.service._stop_and_reap(stubborn))
+        self.assertEqual(stubborn.poll(), -signal.SIGKILL)
+
+    def test_a_copy_that_has_ended_is_left_alone(self):
+        ended = sh('exit 3')
+        self.processes.append(ended)
+        ended.wait()
+        self.assertFalse(self.service._stop_and_reap(ended))
+        self.assertFalse(self.service._stop_and_reap(None))
+        self.assertEqual(ended.returncode, 3)
 
 
 class AdoptPartialsTests(unittest.TestCase):
