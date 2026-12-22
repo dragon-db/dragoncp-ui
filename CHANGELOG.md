@@ -48,6 +48,15 @@ in step. A sync still only adds files and replaces old versions.
   off, the last step says "Not announced" and why.
 - **File history in Explore.** A file's details have a History tab and Get a
   fresh copy.
+- **Live progress on every page.** A progress card in the sidebar and a pill
+  in the top bar show what is copying, waiting or being checked. The pill
+  opens a list with Pause and Resume on each copy.
+- **Transfers says more.** Pause all and Resume all, slot counts that follow
+  the route, a countdown to the next check on a waiting sync, and the
+  duration and outcome on each History row. Syncs that closed with nothing
+  to copy have their own filter.
+- **Webhooks shows where each one went.** A live sync status with View sync,
+  the reason on a Manual or Failed webhook, and a library filter.
 
 ## 2.4.4
 
