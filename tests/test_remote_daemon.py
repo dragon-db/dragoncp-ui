@@ -952,6 +952,62 @@ class IdleGraceTests(unittest.TestCase):
         self.wait_past_the_grace()
         self.assertEqual(len(self.stops()), 1)
 
+    def uninstallable(self, stop_code=0):
+        """An uninstall that can run: the files go, and the stop answers `stop_code`."""
+        class Ssh:
+            @staticmethod
+            def _quote_remote_path(path):
+                return path
+
+            @staticmethod
+            def execute_command(command):
+                return (1 if command.startswith('test -e') else 0), '', ''
+
+        @contextmanager
+        def ssh():
+            yield Ssh()
+
+        def run(_ssh, command):
+            self.commands.append(command)
+            return (stop_code if ' stop ' in command else 0), '', ''
+
+        self.service._ssh = ssh
+        self.service._run = run
+        self.service._home = lambda _ssh: '/home/someone'
+
+    def test_an_uninstall_calls_the_waiting_stop_off(self):
+        # Uninstalled within the grace period of the last copy. The timer used
+        # to log in later to stop a unit that was gone.
+        self.uninstallable()
+        self.service.release(lambda: False)
+        self.assertIsNotNone(self.service.idle_stop_in())
+        self.assertTrue(os.path.exists(self.marker()))
+        self.answers = [probe.ProbeResult(probe.UNREACHABLE, 'Connection refused')]
+
+        ok, message = self.service.uninstall()
+        self.assertTrue(ok, message)
+        self.assertIsNone(self.service.idle_stop_in())
+        self.assertFalse(os.path.exists(self.marker()))
+        self.assertEqual(len(self.stops()), 1, "the uninstall's own stop")
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1, 'nothing logged in again to stop it')
+
+    def test_an_uninstall_that_could_not_stop_it_leaves_the_stop_owed(self):
+        self.uninstallable(stop_code=1)
+        self.service.release(lambda: False)
+        ok, _message = self.service.uninstall()
+        self.assertFalse(ok)
+        self.assertIsNotNone(self.service.idle_stop_in())
+        self.assertTrue(os.path.exists(self.marker()))
+
+    def test_an_uninstall_that_finds_it_still_answering_leaves_the_stop_owed(self):
+        self.uninstallable()
+        self.service.release(lambda: False)   # the probe still says Ready
+        ok, message = self.service.uninstall()
+        self.assertFalse(ok)
+        self.assertIn('still answering', message)
+        self.assertIsNotNone(self.service.idle_stop_in())
+
     def test_a_pending_stop_is_written_down_and_crossed_off(self):
         self.assertFalse(os.path.exists(self.marker()))
         self.service.release(lambda: False)

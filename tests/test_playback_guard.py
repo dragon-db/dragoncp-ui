@@ -478,6 +478,63 @@ class GateTests(EngineTestCase):
         self.assertEqual(self.get_run(run_id)['state'], S.WAITING_STATE)
         self.assertIn(same, self.stage(run_id, S.SAFETY)['summary'])
 
+    # -- a file edited here that the copy keeps is not one it replaces --------
+
+    def edited_here(self, kept=(), written_over=(), sure=True):
+        self.coordinator.transfer_service.result.update(
+            edited_files=list(kept), edited_count=len(kept),
+            edited_replaced_files=list(written_over),
+            edited_replaced_count=len(written_over), edited_replaced_sure=sure)
+
+    def test_someone_watching_a_kept_edited_file_does_not_hold_the_sync(self):
+        """The copy leaves it alone, so the new episode next to it need not wait."""
+        edited = 'Example Show - S01E05 - Echo.mkv'
+        write(os.path.join(self.dest, edited))
+        self.dry_run(incoming=[edited, E11], local_only=[])
+        self.edited_here(kept=[edited])
+        self.watch(edited)
+        run_id = self.upgrade()
+        self.assertEqual(self.get_run(run_id)['state'], S.TRANSFERRING)
+        self.assertEqual(self.jellyfin.asked, 0, 'it replaces nothing: nobody is asked')
+        self.assertNotIn(os.path.join(self.dest, edited),
+                         (self.get_run(run_id).get('options') or {}).get('playback_files') or [])
+
+    def test_a_kept_edited_file_is_left_out_and_the_old_version_still_counts(self):
+        edited = 'Example Show - S01E05 - Echo.mkv'
+        write(os.path.join(self.dest, edited))
+        self.dry_run(incoming=[NEW_E01, edited], local_only=[OLD_E01])
+        self.edited_here(kept=[edited])
+        self.watch(edited)
+        run_id = self.upgrade()
+        self.assertEqual(self.get_run(run_id)['state'], S.TRANSFERRING)
+        self.assertTrue(self.said(run_id, 'Jellyfin: nobody is watching the 1 file(s) this '
+                                          'sync replaces.'))
+        # The old version it does replace holds it as before.
+        self.watch(OLD_E01)
+        second = self.sonarr(self.series_webhook('e2', 2))
+        self.clock.advance(SETTLE_SECONDS)
+        self.tick()
+        self.assertEqual(self.get_run(second.run_id)['state'], S.WAITING_STATE)
+
+    def test_an_edited_file_the_copy_writes_over_still_holds_it(self):
+        edited = 'Example Show - S01E05 - Echo.mkv'
+        write(os.path.join(self.dest, edited))
+        self.dry_run(incoming=[edited], local_only=[])
+        self.edited_here(written_over=[edited])
+        self.watch(edited)
+        run_id = self.upgrade()
+        self.assertEqual(self.get_run(run_id)['state'], S.WAITING_STATE)
+        self.assertIn(edited, self.stage(run_id, S.SAFETY)['summary'])
+
+    def test_an_edited_file_rsync_could_not_place_still_holds_it(self):
+        edited = 'Example Show - S01E05 - Echo.mkv'
+        write(os.path.join(self.dest, edited))
+        self.dry_run(incoming=[edited], local_only=[])
+        self.edited_here(written_over=[edited], sure=False)
+        self.watch(edited)
+        run_id = self.upgrade()
+        self.assertEqual(self.get_run(run_id)['state'], S.WAITING_STATE)
+
     def test_with_the_switch_off_nothing_waits_and_the_sync_says_why(self):
         self.jellyfin.hold = False
         self.watch()

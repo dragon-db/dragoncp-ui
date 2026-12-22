@@ -358,6 +358,7 @@ class TransferCoordinator:
                 self._hook('on_transfer_started', transfer_id)
                 # Finalize backup and send notifications once this run ends
                 self._watch(transfer_id)
+                self._after_started(transfer_id)
                 return (True, 'running')  # Transfer started successfully
             else:
                 # If failed to start, unregister from queue manager
@@ -572,6 +573,32 @@ class TransferCoordinator:
             args=(transfer_id, attempt, sync_run_id),
             daemon=True
         ).start()
+
+    def _after_started(self, transfer_id: str) -> None:
+        """
+        A copy has just started. If it went over SSH with the fast route
+        switched on, look at the queue again.
+
+        The queue allows two copies while the fast route is in use and three
+        when every running copy is on SSH, and it only learns a copy's route
+        once rsync starts. Three syncs arriving together while the transfer
+        server is down: the first two take the two slots before either route
+        is written, the third queues, and both then start over SSH. Nothing
+        asked again, so the third waited for one of them to finish with a slot
+        free. A fallback in the middle of a copy already asks
+        (`_on_route_fallback`); this is the same for a copy that started on SSH.
+
+        Only then. On the fast route, or with it switched off, a start changes
+        nothing the queue has not counted already.
+        """
+        try:
+            if not self.remote_daemon.switched_on():
+                return
+            row = self.transfer_model.get(transfer_id) or {}
+            if row.get('transport') in self.queue_manager.SSH_TRANSPORTS:
+                self.queue_manager.promote_waiting()
+        except Exception as error:  # noqa: BLE001 - the copy is running either way
+            print(f"⚠️  Could not look at the queue after {transfer_id} started: {error}")
 
     def _after_failed_start(self, transfer_id: str) -> None:
         """
@@ -828,7 +855,9 @@ class TransferCoordinator:
                 'status': 'queued',
                 'progress': 'Resumed - waiting in queue...',
                 'queue_reason': 'slot',
-                'paused_at': None
+                'paused_at': None,
+                # Not the route of the run before the pause (see `_requeue_transfer`).
+                'transport': None,
             })
             print(f"⏳ Resumed transfer {transfer_id} added to queue")
 
@@ -848,7 +877,8 @@ class TransferCoordinator:
             'status': 'pending',
             'progress': 'Resuming transfer...',
             'paused_at': None,
-            'end_time': None
+            'end_time': None,
+            'transport': None,
         })
 
         backup_dir = self._staging_dir(transfer_id)
@@ -895,6 +925,7 @@ class TransferCoordinator:
             return False, 'Failed to resume transfer'
 
         self._watch(transfer_id)
+        self._after_started(transfer_id)
 
         return True, 'Transfer resumed'
 
@@ -946,6 +977,9 @@ class TransferCoordinator:
             'rsync_process_id': None, 'end_time': None, 'paused_at': None,
             'start_time': datetime.now().isoformat(), 'progress_percent': 0,
             'bytes_transferred': 0, 'speed_bps': 0, 'eta_seconds': None,
+            # The route of the try before is not this one's. Left in place, the
+            # queue counted a retry by it until rsync started (`slot_limit`).
+            'transport': None,
         }
         if sync_run_id:
             reset['sync_run_id'] = sync_run_id
@@ -989,6 +1023,7 @@ class TransferCoordinator:
             return False, 'failed'
         self._hook('on_transfer_started', transfer_id)
         self._watch(transfer_id)
+        self._after_started(transfer_id)
         return True, 'running'
 
     def _staging_dir(self, transfer_id: str) -> Optional[str]:
@@ -1115,6 +1150,7 @@ class TransferCoordinator:
             self._hook('on_transfer_started', transfer_id)
             # Finalize once this run ends
             self._watch(transfer_id)
+            self._after_started(transfer_id)
         else:
             # The sync is told before the folder is handed to the next transfer.
             self._start_failed(transfer_id)

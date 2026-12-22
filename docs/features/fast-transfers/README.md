@@ -187,7 +187,10 @@ the stop, `IDLE_GRACE_SECONDS` (120) ahead:
   starts during the wait finds the server running and pays for nothing;
 - when the wait ends, "does anything still need it?" is asked then, not when it
   was scheduled, and counts copies whose rsync is still alive;
-- a stop by hand from the panel calls it off too;
+- a stop by hand from the panel calls it off too, and so does an uninstall,
+  once its own stop has succeeded. Left armed, the timer logged in up to two
+  minutes later to stop a unit that was gone. An uninstall that could not stop
+  the server leaves the stop owed;
 - the pending stop is written to `dragoncp_rsyncd.idle` beside the password
   file (gitignored). A restart during the wait reads it at start-up
   (`resume_idle_stop`) and starts the wait again, so a server is never left up

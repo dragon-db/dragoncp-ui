@@ -23,10 +23,13 @@ in step. A sync still only adds files and replaces old versions.
   stop. A failed copy names its reason, not just a number. A copy that
   could not be recorded or watched is stopped before its slot is handed on.
 - **A sync with nothing to copy ends at the safety check.** It closes in
-  seconds, takes no slot, and sends no message.
+  seconds, takes no slot, and sends no message. A folder that differs only
+  by a file you edited here counts as nothing to copy, and someone watching
+  that file no longer holds up new episodes.
 - **The queue follows the route.** Three copies at once over SSH, two on the
   fast transfer server, where one copy already fills the link. A slot is
-  handed on only when the copy before it has gone.
+  handed on only when the copy before it has gone. With the fast server
+  down, a third copy starts over SSH straight away.
 - **The fast transfer server stays up for two minutes** after its last use,
   so the safety check and the copy, and a season arriving as several syncs,
   share one start.

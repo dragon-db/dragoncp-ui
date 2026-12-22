@@ -172,7 +172,9 @@ plays nor a page open.
 - **Which files.** Only the files the sync takes away or writes over: the old
   versions its plan moves to Backups, and each arriving video whose name is
   already here. A sync that only adds files asks nothing. Someone watching
-  another episode of the same season does not hold it.
+  another episode of the same season does not hold it, and neither does
+  someone watching a file whose tracks were edited here when the copy keeps
+  that file.
 - **Matching.** Jellyfin names a file by its container's path, so a file is
   "being watched" when the playing path ends with the file's path below its
   library folder (`Example Show/Season 01/x.mkv`). When a session carries no

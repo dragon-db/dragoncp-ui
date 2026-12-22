@@ -567,14 +567,31 @@ class SafetyStageTests(EngineTestCase):
         self.assertNotIn('edited here', stage['summary'])
         self.assertEqual(stage['detail']['edited_count'], 0)
 
-    def test_a_sync_whose_only_listed_file_is_edited_still_runs_its_copy(self):
-        """The copy decides: with --update it keeps the edited file, or brings a
-        remote copy that is newer. Closing the sync here would skip that."""
+    def test_a_sync_whose_only_listed_file_is_edited_and_kept_runs_no_copy(self):
+        """rsync has said the copy keeps it (`_sort_edited`), so there is nothing
+        for a copy to do. Until that was asked the copy had to run to find out."""
         run_id = self.checked(incoming_count=1, incoming_files=[EP1], edited_count=1,
                               edited_files=[EP1], rsync_exit_code=0, change_count=1)
+        self.assertEqual(self.get_run(run_id)['state'], S.COMPLETED)
+        summary = self.stage(run_id, S.SAFETY)['summary']
+        self.assertIn('Nothing to copy: the only difference is 1 file(s) edited here', summary)
+        self.assertIn('0 file(s) to copy, 1 edited here and kept', summary)
+
+    def test_a_sync_whose_only_listed_file_is_written_over_still_runs_its_copy(self):
+        """The remote file is the newer one: the copy brings it, and closing the
+        sync here would skip that."""
+        run_id = self.checked(incoming_count=1, incoming_files=[EP1], edited_count=0,
+                              edited_files=[], edited_replaced_count=1,
+                              edited_replaced_files=[EP1], rsync_exit_code=0,
+                              change_count=1)
         self.assertEqual(self.get_run(run_id)['state'], S.TRANSFERRING)
-        self.assertIn('0 file(s) to copy, 1 edited here and kept',
-                      self.stage(run_id, S.SAFETY)['summary'])
+
+    def test_one_rsync_could_not_place_still_runs_its_copy(self):
+        run_id = self.checked(incoming_count=1, incoming_files=[EP1], edited_count=0,
+                              edited_files=[], edited_replaced_count=1,
+                              edited_replaced_files=[EP1], edited_replaced_sure=False,
+                              rsync_exit_code=0, change_count=1)
+        self.assertEqual(self.get_run(run_id)['state'], S.TRANSFERRING)
 
 
 if __name__ == '__main__':

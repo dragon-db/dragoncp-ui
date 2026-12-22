@@ -1468,7 +1468,15 @@ class SyncEngine:
         """
         dest = run.get('dest_path') or ''
         names = [name for name in replaced if name]
+        # A file edited here that the copy keeps is listed as arriving (its
+        # size differs) and is not touched: someone watching it holds nothing
+        # up. One a newer remote file writes over is not in this list
+        # (`edited_replaced_files`), and neither is any when rsync could not
+        # say which side is newer, so those still count.
+        kept_edited = set(result.get('edited_files') or [])
         for name in result.get('incoming_files') or []:
+            if name in kept_edited:
+                continue
             if name not in names and os.path.isfile(os.path.join(dest, name)):
                 names.append(name)
         return [os.path.join(dest, name) for name in names]
@@ -1905,6 +1913,10 @@ class SyncEngine:
           good enough answer for a safety check, not for skipping the copy.
         - it listed nothing to bring or create, of any kind. `incoming_count`
           counts videos only; a lone subtitle or .nfo is still something to copy.
+          A file edited here that the copy keeps is the one exception: the dry
+          run lists it because its size differs, and the copy (`--update`)
+          leaves it alone. rsync itself said so (`_sort_edited`); when it
+          could not say, none is counted as kept and the copy runs.
         - no old version is waiting to be moved to Backups. A retry can have
           one with nothing arriving: the new file came in on the first try.
         - the sync has no transfer yet. A restart of a transfer goes through
@@ -1912,7 +1924,10 @@ class SyncEngine:
         - nothing joined while rsync was listing the folder. A webhook that
           arrived after the listing may name a file the listing never saw.
         """
-        if result.get('rsync_exit_code') != 0 or result.get('change_count') != 0:
+        changes = result.get('change_count')
+        if result.get('rsync_exit_code') != 0 or not isinstance(changes, int):
+            return False
+        if changes - len(result.get('edited_files') or []) != 0:
             return False
         if replaced or run.get('transfer_id'):
             return False
@@ -1924,9 +1939,13 @@ class SyncEngine:
         Until 2.4.5 such a sync still took a slot and ran rsync over the whole
         folder a second time, to copy nothing.
         """
-        self._stage(run_id, S.SAFETY, S.PASSED,
-                    f"Nothing to copy: everything on the remote server is already here. "
-                    f"{counts}.", detail=detail)
+        edited = int(detail.get('edited_count') or 0)
+        if edited:
+            what = (f"Nothing to copy: the only difference is {edited} file(s) edited "
+                    f"here, and the copy leaves those as they are.")
+        else:
+            what = 'Nothing to copy: everything on the remote server is already here.'
+        self._stage(run_id, S.SAFETY, S.PASSED, f"{what} {counts}.", detail=detail)
         why = 'Not needed: the dry run found nothing to copy, so no copy was started.'
         self.store.set_stage(run_id, S.QUEUE, S.SKIPPED, why)
         self.store.set_stage(run_id, S.TRANSFER, S.SKIPPED, why)

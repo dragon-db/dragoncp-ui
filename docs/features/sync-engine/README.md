@@ -315,7 +315,16 @@ The copy is skipped only when all of this holds
   `>f`, `cf` and `cd` line). The "files to copy" figure on the stage counts
   videos only; a lone subtitle or `.nfo` is still copied. The real copy uses
   the same excludes and `--size-only`, and adds `--update`, so it can never
-  bring a file the dry run did not list;
+  bring a file the dry run did not list. One kind of line is taken off the
+  count: a file whose tracks were edited here and which the copy keeps
+  (`edited_files`, see "Edited files" below). The dry run lists it because its
+  size differs, and the copy leaves it alone. A folder that differs only by
+  such files closes with "Nothing to copy: the only difference is 1 file(s)
+  edited here, and the copy leaves those as they are". Before this it ran a
+  copy that copied nothing, took a slot and was announced. Only files rsync
+  itself said the copy keeps are taken off: one a newer remote file writes
+  over (`edited_replaced_files`) counts, and when rsync could not say, none is
+  counted as kept and the copy runs;
 - no old version is waiting to be moved to Backups. A retry can have one with
   nothing arriving, because the new file came in on the first try;
 - the sync has no transfer yet. A restart of a transfer goes through the copy
@@ -413,7 +422,12 @@ Each answer is a line on this stage:
 | Not asked: Jellyfin is off, not set up, or the switch is off | Goes to the queue, and says which ("Not asked who is watching: …") |
 | No answer | Asks again every 30 seconds; after 3 tries it goes ahead and says so, with a warning |
 
-A sync that only adds files asks nothing and has no line. An Explore plan
+A sync that only adds files asks nothing and has no line. A file edited here
+that the copy keeps is not one it replaces (`SyncEngine._files_replaced` leaves
+out `edited_files`): someone watching it does not hold the sync, so a new
+episode in the same folder does not wait for them. An edited file a newer
+remote file writes over still counts, and so does every edited file when rsync
+could not say which side is newer. An Explore plan
 brings its own list: the files it moves to Backups and each arriving file
 whose name is already here (see [Explore](../explore/README.md)). A single-file
 sync asks about that one file. A restore asks before it starts and is refused

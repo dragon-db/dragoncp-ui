@@ -72,7 +72,18 @@ Nothing running is ever stopped to get under the limit: three copies that
 started over SSH finish, and the next one waits for two to end. When a copy
 gives up on the fast route and carries on over SSH, the queue looks again
 (`TransferCoordinator._on_route_fallback`), so a waiting copy starts as soon as
-the last fast one has gone. `/api/transfers/active` reports the limit in force
+the last fast one has gone. The same look follows a copy that *starts* over SSH
+with fast transfers switched on (`_after_started`, called after every start
+that worked: first start, resume, retry, start from the queue). Without it,
+three syncs arriving together while the transfer server was down left the third
+queued with a slot free: the first two took their slots before either had a
+route written, both then started over SSH, and nobody asked again until one of
+them finished.
+
+A retry or a resume keeps its row, and the row still said how the try before
+it travelled. `transport` is now cleared when the transfer is put back
+(`_requeue_transfer`, `_resume_transfer`), so until rsync starts it counts as a
+copy with no route yet, which is a fast one. `/api/transfers/active` reports the limit in force
 as `queue_status.max_concurrent`, which is what the Transfers page and the
 dashboard show.
 

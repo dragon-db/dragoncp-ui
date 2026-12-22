@@ -473,6 +473,10 @@ class RemoteDaemonService:
                     'The transfer server is still answering after being asked to '
                     'stop, so nothing was removed.'
                 )
+            # It is stopped, so no stop is owed. Left armed, the idle timer
+            # logged in up to two minutes later to stop a unit that is gone,
+            # and its marker had the next start of DragonCP do it once more.
+            self._cancel_idle_stop()
 
             code, _, err = self._run(ssh, f'systemctl --user disable {layout.UNIT_NAME}')
             # Not fatal — the service is already stopped and the files are about

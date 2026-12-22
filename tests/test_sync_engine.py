@@ -778,6 +778,74 @@ class NothingToCopyTests(EngineTestCase):
         run = self.go(self.series_webhook('e1', 1))
         self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
 
+    # -- a file edited here that the copy keeps is not something to copy --
+
+    EDITED = 'Example Show - S01E03 - Charlie.mkv'
+
+    def test_a_folder_that_differs_only_by_a_kept_edited_file_closes_without_a_copy(self):
+        # The dry run lists it (its size differs); the copy leaves it alone.
+        self.in_sync(incoming_count=1, change_count=1, incoming_files=[self.EDITED],
+                     edited_files=[self.EDITED], edited_count=1)
+        run = self.go(self.series_webhook('e1', 1))
+        row = self.get_run(run.run_id)
+        self.assertEqual(row['state'], S.COMPLETED)
+        self.assertIsNone(row['transfer_id'])
+        self.assertEqual(self.coordinator.started, [], 'no slot taken, no second rsync')
+        summary = self.stage(run.run_id, S.SAFETY)['summary']
+        self.assertIn('Nothing to copy: the only difference is 1 file(s) edited here', summary)
+        self.assertIn('the copy leaves those as they are', summary)
+        self.assertNotIn('everything on the remote server is already here', summary)
+        self.assertEqual(self.coordinator.notification_service.sent, [])
+
+    def test_several_kept_edited_files_and_nothing_else_close_it_too(self):
+        names = [self.EDITED, 'Example Show - S01E04 - Delta.mkv']
+        self.in_sync(incoming_count=2, change_count=2, incoming_files=names,
+                     edited_files=names, edited_count=2)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.COMPLETED)
+        self.assertIn('2 file(s) edited here', self.stage(run.run_id, S.SAFETY)['summary'])
+
+    def test_an_edited_file_a_newer_remote_file_writes_over_is_copied(self):
+        self.in_sync(incoming_count=1, change_count=1, incoming_files=[self.EDITED],
+                     edited_files=[], edited_count=0,
+                     edited_replaced_files=[self.EDITED], edited_replaced_count=1)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+        self.assertEqual(len(self.coordinator.started), 1)
+
+    def test_an_edited_file_rsync_could_not_place_is_copied(self):
+        # Unsure which side is newer: none is counted as kept.
+        self.in_sync(incoming_count=1, change_count=1, incoming_files=[self.EDITED],
+                     edited_files=[], edited_count=0,
+                     edited_replaced_files=[self.EDITED], edited_replaced_count=1,
+                     edited_replaced_sure=False)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+
+    def test_a_kept_edited_file_next_to_something_to_bring_is_still_a_copy(self):
+        # A subtitle arrives as well: two listed, one of them kept.
+        self.in_sync(incoming_count=1, change_count=2, incoming_files=[self.EDITED],
+                     edited_files=[self.EDITED], edited_count=1)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+        self.assertEqual(len(self.coordinator.started), 1)
+
+    def test_the_kept_count_never_talks_a_copy_away(self):
+        run = {'options': {}}
+        kept = ['a.mkv', 'b.mkv']
+        for changes, expected in ((2, True), (3, False), (1, False), (0, False)):
+            result = {'rsync_exit_code': 0, 'change_count': changes, 'edited_files': kept}
+            self.assertEqual(SyncEngine._nothing_to_copy(run, result, []), expected, changes)
+        # Vanishing files, an old version to move, a webhook that joined: as before.
+        result = {'rsync_exit_code': 24, 'change_count': 2, 'edited_files': kept}
+        self.assertFalse(SyncEngine._nothing_to_copy(run, result, []))
+        result = {'rsync_exit_code': 0, 'change_count': 2, 'edited_files': kept}
+        self.assertFalse(SyncEngine._nothing_to_copy(run, result, ['Old - S01E01.mkv']))
+        self.assertFalse(SyncEngine._nothing_to_copy(
+            {'options': {'joined_during_check': True}}, result, []))
+        self.assertFalse(SyncEngine._nothing_to_copy(
+            {'options': {}, 'transfer_id': 't1'}, result, []))
+
     def test_an_old_version_waiting_to_be_replaced_is_still_carried_out(self):
         # A retry: the new file came in on the first try, which then failed.
         self.in_sync()
