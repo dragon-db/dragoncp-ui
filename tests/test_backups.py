@@ -1776,8 +1776,8 @@ class ServiceTests(BackupsTestCase):
             'transfer_id': 'sim_1', 'media_type': 'tvshows',
             'dest_path': sim_dest, 'is_simulation': 1,
         })
-        touch(os.path.join(self.layout.staging_dir('sim_1'), 'simulation_1.bin'))
-
+        # Its staging folder is inside the simulation's own root, never in
+        # Backups, so there is nothing here for the sorter to find.
         summary = self.service.sort_after_transfer('sim_1')
         self.assertEqual(summary['captures'], 0)
         self.assertEqual(self.tree(), [])

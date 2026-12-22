@@ -244,6 +244,16 @@ class ArrConnector(Connector):
     def api_key(self) -> str:
         return self.secret('api_key')
 
+    def check_service(self) -> CheckResult:
+        """
+        Whether the service itself answers, and nothing else.
+
+        `check` is what the Test button runs, and an adapter may add to it
+        (Sonarr also tests its TMDB key). A sync asking "is Sonarr up?" must not
+        be told no because some other service was slow.
+        """
+        return ArrConnector.check(self)
+
     def check(self) -> CheckResult:
         base = self.base_url()
         if not base:

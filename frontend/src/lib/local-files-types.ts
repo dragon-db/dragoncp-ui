@@ -226,4 +226,6 @@ export interface UploadedFile {
   where: string;
   rehearsal: boolean;
   message: string;
+  /** What Jellyfin was told about the file, or "" when nobody wanted it told. */
+  jellyfin?: string;
 }

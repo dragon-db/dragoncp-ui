@@ -50,6 +50,45 @@ function exploreTarget(
   };
 }
 
+interface ReapplyTarget {
+  type: string;
+  path: string;
+  job?: string;
+  count: number;
+}
+
+/**
+ * What an "edited file replaced" alert is about: one entry per folder and per
+ * edit that was lost. Explore (Local) opens that folder and Edit tracks on the
+ * files the sync replaced there, with the lost edit's choices filled in.
+ */
+function reapplyTargets(data: Record<string, unknown>): ReapplyTarget[] {
+  if (!Array.isArray(data.reapply)) return [];
+  const targets: ReapplyTarget[] = [];
+  for (const one of data.reapply) {
+    if (!one || typeof one !== "object") continue;
+    const { media_type, path, files, job } = one as Record<string, unknown>;
+    if (typeof media_type !== "string" || !media_type || typeof path !== "string") continue;
+    const count = Array.isArray(files) ? files.length : 0;
+    if (!count) continue;
+    targets.push({
+      type: media_type,
+      path,
+      job: typeof job === "string" && job ? job : undefined,
+      count,
+    });
+  }
+  return targets;
+}
+
+/** "Re-apply last edit", with the count and the folder when there is more than one. */
+function reapplyLabel(target: ReapplyTarget, several: boolean): string {
+  const what = target.count === 1 ? "Re-apply last edit" : `Re-apply to ${target.count} files`;
+  if (!several) return what;
+  const folder = target.path.split("/").pop() || target.path;
+  return `${what} in ${folder}`;
+}
+
 /** Where the link goes: the whole library under a filter, or one folder. */
 function exploreSearch(target: NonNullable<ReturnType<typeof exploreTarget>>) {
   if (target.filter) return { filter: target.filter };
@@ -75,6 +114,7 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
   const tone = SEVERITY_TONE[alert.severity] ?? "warn";
   const open = alert.state === "open";
   const explore = exploreTarget(alert.data ?? {});
+  const reapply = alert.transfer_id ? reapplyTargets(alert.data ?? {}) : [];
   const Glyph =
     alert.kind === "sync_refused"
       ? IconShieldExclamation
@@ -164,6 +204,24 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
               <IconArrowRight className="size-3.5" />
             </Link>
           )}
+
+          {reapply.map((target) => (
+            <Link
+              key={`${target.path}|${target.job ?? ""}`}
+              to="/media/$type"
+              params={{ type: target.type }}
+              search={{
+                view: "local",
+                path: target.path,
+                replaced: alert.transfer_id ?? undefined,
+                job: target.job,
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-brand-hover hover:underline"
+            >
+              {reapplyLabel(target, reapply.length > 1)}
+              <IconArrowRight className="size-3.5" />
+            </Link>
+          ))}
 
           {showRunLink && alert.run_id && (
             <Link

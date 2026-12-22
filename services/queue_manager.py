@@ -13,13 +13,23 @@ from typing import Dict, List, Optional, Tuple
 class QueueManager:
     """Manages transfer queue with destination tracking and concurrency limits"""
     
-    # Maximum number of concurrent transfers allowed
+    # Copies at once over SSH. One SSH stream is far slower than the link, so
+    # three of them really do bring three times as much.
     MAX_CONCURRENT_TRANSFERS = 3
-    
+    # Copies at once on the fast transfer server. One of those already fills
+    # the link, so a third only slows the other two down and makes the disk
+    # write three files in turns (decided 2026-12-22).
+    FAST_ROUTE_CONCURRENT_TRANSFERS = 2
+    # What `transfers.transport` says for a copy that is going over SSH.
+    SSH_TRANSPORTS = ('ssh', 'ssh_fallback')
+
     def __init__(self, transfer_model, socketio=None):
         self.transfer_model = transfer_model
         self.socketio = socketio
         self.coordinator = None  # Will be set by coordinator after initialization
+        # "Is the fast route switched on and set up?" Asked without touching
+        # the network. Set by the coordinator; None means SSH only.
+        self.fast_route_on = None
         
         # Track active destinations to prevent duplicates
         # Format: {normalized_dest_path: transfer_id}
@@ -122,13 +132,45 @@ class QueueManager:
         with self.lock:
             return self._check_duplicate_destination_internal(dest_path, proposed_transfer_id)
     
+    def slot_limit(self) -> int:
+        """How many copies may run at once right now (lock held by the caller).
+
+        Three over SSH, two while the fast route is carrying copies. The route
+        of a copy is only known once it starts, so the count goes by what is
+        running: with the fast route switched on the limit is two, unless two
+        copies are running and every one of them is on SSH: then the fast
+        route is plainly not being used, and a third may start. A copy whose
+        route is not written down yet counts as a fast one.
+        """
+        limit = self.MAX_CONCURRENT_TRANSFERS
+        try:
+            fast = bool(self.fast_route_on and self.fast_route_on())
+        except Exception as error:  # noqa: BLE001 - never stall the queue over this
+            print(f"⚠️  Could not tell whether the fast route is on: {error}")
+            fast = False
+        if not fast:
+            return limit
+        fast_limit = min(limit, self.FAST_ROUTE_CONCURRENT_TRANSFERS)
+        running = list(self.running_transfers)
+        if len(running) < fast_limit:
+            return fast_limit
+        try:
+            transports = self.transfer_model.transports(running)
+        except Exception as error:  # noqa: BLE001
+            print(f"⚠️  Could not read the routes of the running copies: {error}")
+            return fast_limit
+        if all(transports.get(tid) in self.SSH_TRANSPORTS for tid in running):
+            return limit
+        return fast_limit
+
     def can_start_transfer(self) -> bool:
-        """Check if a new transfer can start (< MAX_CONCURRENT_TRANSFERS running)"""
+        """Check if a new transfer can start (fewer running than `slot_limit()`)"""
         # Note: This method should ONLY be called when lock is already held by caller
         running_count = len(self.running_transfers)
-        can_start = running_count < self.MAX_CONCURRENT_TRANSFERS
-        
-        print(f"📊 Queue status: {running_count}/{self.MAX_CONCURRENT_TRANSFERS} running, can_start={can_start}")
+        limit = self.slot_limit()
+        can_start = running_count < limit
+
+        print(f"📊 Queue status: {running_count}/{limit} running, can_start={can_start}")
 
         return can_start
 
@@ -254,7 +296,7 @@ class QueueManager:
                 # IMPORTANT: Still reserve the destination to prevent duplicate queued transfers
                 self.active_destinations[normalized_dest] = transfer_id
                 print(f"⏳ Transfer {transfer_id} should be QUEUED -> {dest_path}")
-                print(f"   (Currently {len(self.running_transfers)}/{self.MAX_CONCURRENT_TRANSFERS} transfers running)")
+                print(f"   (Currently {len(self.running_transfers)}/{self.slot_limit()} transfers running)")
                 print(f"   Destination reserved to prevent duplicates")
                 return (False, 'queued')
     
@@ -300,7 +342,7 @@ class QueueManager:
                         del self.active_destinations[stored_dest_path]
                 
                 print(f"✅ Transfer {transfer_id} unregistered")
-                print(f"📊 Queue status: {len(self.running_transfers)}/{self.MAX_CONCURRENT_TRANSFERS} running")
+                print(f"📊 Queue status: {len(self.running_transfers)}/{self.slot_limit()} running")
             else:
                 # Handle queued/cancelled transfers that never ran
                 # Still need to remove from active_destinations
@@ -336,8 +378,9 @@ class QueueManager:
             return
         
         # Check if we have capacity for another transfer
-        if len(self.running_transfers) >= self.MAX_CONCURRENT_TRANSFERS:
-            print(f"⏸️  Path {dest_path} freed, but max transfers ({self.MAX_CONCURRENT_TRANSFERS}) reached")
+        limit = self.slot_limit()
+        if len(self.running_transfers) >= limit:
+            print(f"⏸️  Path {dest_path} freed, but max transfers ({limit}) reached")
             return
         
         # Get all queued transfers from database (both transfer records and webhook notifications)
@@ -420,7 +463,7 @@ class QueueManager:
             return
 
         # Check if we have capacity
-        if len(self.running_transfers) >= self.MAX_CONCURRENT_TRANSFERS:
+        if len(self.running_transfers) >= self.slot_limit():
             return
         
         # Get all queued transfers from database
@@ -509,7 +552,7 @@ class QueueManager:
                 continue
 
             print(f"🎉 PROMOTED: Transfer {transfer_id} from queue")
-            print(f"📊 Queue status: {len(self.running_transfers)}/{self.MAX_CONCURRENT_TRANSFERS} running")
+            print(f"📊 Queue status: {len(self.running_transfers)}/{self.slot_limit()} running")
             
             # Emit WebSocket event if available
             if self.socketio:
@@ -550,11 +593,12 @@ class QueueManager:
                 if t['status'] == 'queued'
             ]
             
+            limit = self.slot_limit()
             return {
-                'max_concurrent': self.MAX_CONCURRENT_TRANSFERS,
+                'max_concurrent': limit,
                 'running_count': len(running_transfers),
                 'queued_count': len(queued_transfers),
-                'available_slots': max(0, self.MAX_CONCURRENT_TRANSFERS - len(running_transfers)),
+                'available_slots': max(0, limit - len(running_transfers)),
                 'running_transfer_ids': [t['transfer_id'] for t in running_transfers],
                 'queued_transfer_ids': [t['transfer_id'] for t in queued_transfers],
                 'active_destinations': list(self.active_destinations.values())
@@ -642,7 +686,7 @@ class QueueManager:
 
     def _promote_while_room(self) -> None:
         """Promote until the slots are full or nothing more can start (lock held)."""
-        while self.coordinator and len(self.running_transfers) < self.MAX_CONCURRENT_TRANSFERS:
+        while self.coordinator and len(self.running_transfers) < self.slot_limit():
             running_before = len(self.running_transfers)
             self._promote_next_queued_transfer()
             if len(self.running_transfers) == running_before:

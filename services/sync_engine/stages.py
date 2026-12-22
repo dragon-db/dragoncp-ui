@@ -66,7 +66,8 @@ STAGES: Tuple[Stage, ...] = (
           'stops only when the dry run itself cannot finish.'),
     Stage(QUEUE, 'Queue', 'Wait for a turn',
           'Waits while anything writes to the same season or the series it '
-          'belongs to, and for a free slot — three transfers at once.'),
+          'belongs to, and for a free slot: two transfers at once on the fast '
+          'transfer server, three over SSH.'),
     Stage(TRANSFER, 'Transfer', 'Copy the files',
           'rsync copies the folder and deletes nothing. Once the copy is in, '
           'the old version of each file that arrived is moved to Backups; a '

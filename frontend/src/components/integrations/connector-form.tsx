@@ -51,7 +51,7 @@ function savedValues(connector: Connector): Record<string, string> {
       ? connector.secrets_set[field.name]
         ? REDACTED
         : ""
-      : connector.config[field.name] || (field.kind === "choice" ? (field.default ?? "") : "");
+      : connector.config[field.name] || (field.default ?? "");
   }
   return values;
 }

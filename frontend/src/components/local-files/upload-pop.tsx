@@ -146,6 +146,8 @@ function Body({
   const [dropped, setDropped] = useState(0);
   const [phase, setPhase] = useState<"choose" | "sending" | "done">("choose");
   const [sent, setSent] = useState<Record<string, Sent>>({});
+  // What Jellyfin was told about the files of this upload: the last word wins.
+  const [jellyfin, setJellyfin] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const headRef = useRef<HTMLHeadingElement>(null);
   const stopRef = useRef<AbortController | null>(null);
@@ -300,6 +302,7 @@ function Body({
     stopRef.current = controller;
     sending.current = true;
     setSent({ ...state });
+    setJellyfin("");
     setPhase("sending");
 
     for (const { choice, file } of queue) {
@@ -318,6 +321,7 @@ function Body({
           controller.signal
         );
         mark(choice.key, { status: "done", message: saved.message, bytes: file.size });
+        if (saved.jellyfin) setJellyfin(saved.jellyfin);
       } catch (error) {
         if (axios.isCancel(error)) {
           mark(choice.key, { status: "stopped", message: "Stopped. None of this file was kept." });
@@ -395,9 +399,9 @@ function Body({
               {count(done, "file")} {rehearsal ? "checked" : "uploaded"}
               {order.length > done && ` · ${order.length - done} left out`}.{" "}
               {rehearsal
-                ? "Test mode. Nothing was saved."
+                ? `Test mode. Nothing was saved.${done && jellyfin ? ` ${jellyfin}` : ""}`
                 : done
-                  ? `Saved in ${where}. Jellyfin shows new files after its next library scan.`
+                  ? `Saved in ${where}. ${jellyfin || "Jellyfin shows new files after its next library scan."}`
                   : "Nothing on the media server changed."}
             </p>
           ) : (
@@ -471,6 +475,7 @@ function Body({
                 onClick={() => {
                   setRows([]);
                   setSent({});
+                  setJellyfin("");
                   setDropped(0);
                   setPhase("choose");
                 }}

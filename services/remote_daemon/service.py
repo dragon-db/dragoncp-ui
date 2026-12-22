@@ -49,6 +49,23 @@ SECRET_FILENAME = 'dragoncp_rsyncd.secret'
 #: reporting yesterday's news.
 PROBE_CACHE_SECONDS = 20.0
 
+#: How long an on-demand server is left up after the last job that used it.
+#:
+#: Every sync uses it twice a moment apart: the safety check's dry run, then the
+#: copy. Stopping it the instant the dry run ended meant one login to stop it
+#: and, about a tenth of a second later, another to start it again, with its
+#: start-up checks: 12 to 16 seconds of every sync, measured on production. A
+#: batch of webhooks did the same between each of its syncs. Two minutes covers
+#: both, and the port is still closed for all but minutes of a day.
+IDLE_GRACE_SECONDS = 120.0
+
+#: Written while a stop is waiting for the grace period, removed once it has
+#: happened or been called off. If DragonCP restarts in between, the timer is
+#: gone with the process; this is how the next start knows it left the server
+#: up and still owes it a stop. Beside the password file, and not in version
+#: control, for the same reason.
+IDLE_MARKER_FILENAME = 'dragoncp_rsyncd.idle'
+
 #: Every remote command is prefixed with this. A non-interactive session usually
 #: has the user service manager's address set already, but "usually" is not a
 #: property to build the start button on.
@@ -75,6 +92,12 @@ class RemoteDaemonService:
         # idle shutdown decides to stop it. Separate from the cache lock, which
         # is taken for microseconds; this one is held across SSH round trips.
         self._use_lock = threading.RLock()
+        # The stop that is waiting for the grace period, if one is.
+        self.idle_grace = IDLE_GRACE_SECONDS
+        self._idle_lock = threading.Lock()
+        self._idle_timer: Optional[threading.Timer] = None
+        self._idle_generation = 0
+        self._idle_due_at: Optional[float] = None
 
     # ---- configuration ----------------------------------------------------
 
@@ -135,6 +158,17 @@ class RemoteDaemonService:
                 'environment file, or switch to password-only access.'
             )
         return True, ''
+
+    def switched_on(self) -> bool:
+        """Whether transfers are meant to take this route: switched on and set up.
+
+        Read from settings and the password file only; nothing is asked of the
+        remote server. `route_for` says whether it actually works right now.
+        """
+        if not self.settings.get_bool('FAST_TRANSPORT_ENABLED'):
+            return False
+        configured, _ = self.configured()
+        return bool(configured and self.password(create=False))
 
     # ---- the generated password -------------------------------------------
 
@@ -496,8 +530,13 @@ class RemoteDaemonService:
                 return False, f"Could not {action} the transfer server: {err or code}"
         self._forget_probe()
         if action == 'stop':
+            # Stopped by hand or by the idle stop: either way no stop is owed.
+            self._cancel_idle_stop()
             return True, f"The transfer server was {past}"
         result = self._probe_now(retries=3)
+        # Kept, so the caller that asked for the start does not ask the server
+        # the same question again a moment later.
+        self._remember_probe(result)
         if result.ok:
             return True, f"The transfer server was {past} and is answering"
         return True, f"The transfer server was {past}, but it is not answering: {result.detail}"
@@ -514,6 +553,9 @@ class RemoteDaemonService:
         idle shutdown in `release`.
         """
         with self._use_lock:
+            # Something is about to use it, so a stop that was waiting for it
+            # to go idle is off. Whoever uses it releases it again afterwards.
+            self._cancel_idle_stop()
             result = self.health()
             if result.ok:
                 return True, 'Ready'
@@ -525,7 +567,10 @@ class RemoteDaemonService:
             started, message = self.start()
             if not started:
                 return False, message
-            return self.health(refresh=True).ok, message
+            # `start` has just asked the server, up to three times, and kept
+            # the answer. Until 2.4.5 it was thrown away and asked for again
+            # here, which cost every sync a second connection for nothing.
+            return self.health().ok, message
 
     @contextmanager
     def borrowed(self, still_needed: Optional[Callable[[], bool]] = None):
@@ -549,7 +594,9 @@ class RemoteDaemonService:
 
     def release(self, still_needed: Callable[[], bool]) -> bool:
         """
-        Switch it off after a dry run or a transfer, if this instance uses it.
+        Switch it off after a dry run or a transfer, if this instance uses it:
+        not at once, but `IDLE_GRACE_SECONDS` after the last job that used it,
+        so the next job finds it running. Using it again calls the stop off.
 
         An instance with the fast route switched off never started the server,
         so it does not stop it either. Two instances can share one media host —
@@ -561,7 +608,95 @@ class RemoteDaemonService:
         """
         if not self.settings.get_bool('FAST_TRANSPORT_ENABLED'):
             return False
-        return self._release(still_needed)
+        if self.start_at_boot:
+            # Told to stay up. Nothing to do.
+            return False
+        if self.idle_grace <= 0:
+            return self._release(still_needed)
+        self._schedule_idle_stop(still_needed)
+        # Not stopped now: it stops when the grace period ends with nothing
+        # needing it.
+        return False
+
+    # ---- the stop that waits for the grace period ---------------------------
+
+    def _idle_marker(self) -> str:
+        return os.path.join(_app_dir(), IDLE_MARKER_FILENAME)
+
+    def _schedule_idle_stop(self, still_needed: Callable[[], bool]) -> None:
+        """
+        Stop the server `idle_grace` seconds from now, unless it is used again.
+
+        Each release starts the wait over, so the grace period runs from the
+        end of the last job. `still_needed` is asked when the wait ends, not
+        now: what matters is whether anything needs the server then.
+        """
+        with self._idle_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            self._idle_generation += 1
+            timer = threading.Timer(self.idle_grace, self._idle_stop,
+                                    args=(self._idle_generation, still_needed))
+            timer.daemon = True
+            self._idle_timer = timer
+            self._idle_due_at = time.time() + self.idle_grace
+            timer.start()
+        try:
+            with open(self._idle_marker(), 'w', encoding='utf-8') as handle:
+                handle.write(f"{time.time():.0f}\n")
+        except OSError as error:
+            print(f"⚠️  Could not note the pending transfer server stop: {error}")
+
+    def _cancel_idle_stop(self) -> None:
+        with self._idle_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            self._idle_timer = None
+            self._idle_due_at = None
+            self._idle_generation += 1
+        try:
+            os.unlink(self._idle_marker())
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            print(f"⚠️  Could not clear the pending transfer server stop: {error}")
+
+    def _idle_stop(self, generation: int, still_needed: Callable[[], bool]) -> None:
+        """The grace period ended: stop it, if nothing came along in between."""
+        # Under the use lock, the one a starting job holds while it calls the
+        # stop off: this either runs before that job looks, or sees that it did.
+        with self._use_lock:
+            with self._idle_lock:
+                if generation != self._idle_generation:
+                    # Used again, or released again, since this was set.
+                    return
+                self._idle_timer = None
+                self._idle_due_at = None
+            # `_release` asks `still_needed`. When something does still need
+            # it, that job releases it when it ends, which starts a new wait;
+            # when the stop is carried out, `stop` clears the marker.
+            self._release(still_needed)
+
+    def idle_stop_in(self) -> Optional[float]:
+        """Seconds until the waiting stop, or None when none is waiting."""
+        with self._idle_lock:
+            due = self._idle_due_at
+        return None if due is None else max(0.0, due - time.time())
+
+    def resume_idle_stop(self, still_needed: Callable[[], bool]) -> bool:
+        """
+        At start-up: if the last run of DragonCP left the server up, waiting
+        for the grace period, start that wait again.
+
+        Only then. An instance that owes no stop must not go and stop a server
+        another instance may be copying through.
+        """
+        if not os.path.exists(self._idle_marker()):
+            return False
+        if not self.settings.get_bool('FAST_TRANSPORT_ENABLED') or self.start_at_boot:
+            return False
+        self._schedule_idle_stop(still_needed)
+        return True
 
     def _release(self, still_needed: Callable[[], bool]) -> bool:
         """
@@ -659,9 +794,12 @@ class RemoteDaemonService:
             if not refresh and cached and (time.monotonic() - cached[0]) < PROBE_CACHE_SECONDS:
                 return cached[1]
         result = self._probe_now()
+        self._remember_probe(result)
+        return result
+
+    def _remember_probe(self, result: probe.ProbeResult) -> None:
         with self._lock:
             self._probe_cache = (time.monotonic(), result)
-        return result
 
     def _probe_now(self, retries: int = 1) -> probe.ProbeResult:
         roots = self.module_roots()
@@ -707,6 +845,9 @@ class RemoteDaemonService:
             'access_mode': self.access_mode,
             'has_allowed_address': bool(self.allowed_address),
             'start_at_boot': self.start_at_boot,
+            # An on-demand server is left up for a short while after the last
+            # job, so the next one finds it running. Seconds until it stops.
+            'idle_stop_in': self.idle_stop_in(),
             'enabled_for_transfers': self.settings.get_bool('FAST_TRANSPORT_ENABLED'),
             'libraries': [name for name, _ in roots],
             # Never allowed to raise. An unreadable password file is something

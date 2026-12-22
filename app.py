@@ -61,7 +61,8 @@ from routes.storage import init_storage_routes, storage_bp
 from routes.media_tools import init_media_tools_routes, init_track_edit_routes, media_tools_bp
 from routes.media_titles import init_media_titles_routes, media_titles_bp
 from routes.media_files import init_media_files_routes, media_files_bp
-from services.jellyfin import JellyfinService
+from services.jellyfin import JellyfinService, LibraryRefresher, PlaybackGuard
+from services.jellyfin import refresh as jellyfin_refresh_registry
 from services.seerr import SeerrService
 from services.prowlarr import ProwlarrService
 from services.remote_space import RemoteSpace
@@ -72,6 +73,9 @@ from services.downloads.qbittorrent_page import QbittorrentPage
 from services.storage import StorageMonitor
 from services.media_tools import MediaToolsService
 from services.media_tools.track_edits import TrackEditService
+from services.media_tools.service import LIBRARIES as MEDIA_TOOL_LIBRARIES
+from services import edited_ledger
+from services.edited_ledger import EditedLedger
 from services.media_titles import MediaTitlesService
 from services.media_files import configure as configure_media_files
 from services.media_files.service import MediaFilesService
@@ -413,6 +417,13 @@ track_edit_service.purge_work_dir()
 track_edit_service.recover_interrupted_jobs()
 init_track_edit_routes(track_edit_service)
 explore_service.set_edit_ledger(track_edit_service.edited_sizes)
+# The same record for everything else that compares by size: the Library tab
+# and the safety check's report read an edited file as the file it was made
+# from (services/edited_ledger.py).
+edited_ledger.configure(EditedLedger(
+    track_edit_service.ledger_rows,
+    lambda: {library: (config.get(key) or '').strip()
+             for library, _label, key, _remote in MEDIA_TOOL_LIBRARIES}))
 
 # The title table: every show and film folder on the media server, with its
 # TMDB id. A scan reads Sonarr's and Radarr's title lists (one request each),
@@ -440,7 +451,16 @@ init_connector_routes(connector_service, connector_store)
 # Jellyfin: what is playing, and a record of every play (TASK-030). One more
 # scheduler job, off until "Record plays" is switched on in its Connection tab.
 jellyfin_service = JellyfinService(db_manager, secret=app.config['SECRET_KEY'])
-init_jellyfin_routes(jellyfin_service)
+# And, from 2.4.5, a library scan when a sync has put files in that library.
+jellyfin_refresh = LibraryRefresher(jellyfin_service.adapter, config.get_destination_paths)
+transfer_coordinator.sync_engine.jellyfin_refresh = jellyfin_refresh
+# And who is watching: a sync does not replace a file someone is playing.
+transfer_coordinator.sync_engine.playback_guard = PlaybackGuard(
+    jellyfin_service.adapter, config.get_destination_paths)
+# Uploads and track edits reach the same one, so a sync and an upload into one
+# library within a few seconds still ask for a single scan.
+jellyfin_refresh_registry.configure(jellyfin_refresh)
+init_jellyfin_routes(jellyfin_service, jellyfin_refresh)
 transfer_coordinator.scheduler.register(jellyfin_service.scheduler_job())
 
 # Seerr: requests, where approved ones have got to, and issues (TASK-030). Its

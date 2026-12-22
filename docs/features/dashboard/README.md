@@ -76,7 +76,8 @@ A single line across the top. Left to right:
   no disk data is available.
 - **Queue.** Running transfers against the concurrency cap, for example `2/3`.
   Both numbers come from `queue_status` on `/api/transfers/active`; the cap is
-  `MAX_CONCURRENT_TRANSFERS` in `services/queue_manager.py`, currently 3. While
+  `QueueManager.slot_limit()` in `services/queue_manager.py`: 3 over SSH, 2
+  while fast transfers are on (see [queue](../queue/README.md)). While
   the first request is in flight, or if it fails, this reads `0/3` - the `3` is
   a hardcoded frontend fallback, not a value from the server.
 - **Queued.** Count of transfers in `queued` state, from the same response.

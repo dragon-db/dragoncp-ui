@@ -98,7 +98,7 @@ Flow:
 
 Queue manager (`QueueManager` in `services/queue_manager.py`) enforces two constraints:
 - Folder exclusivity: no two active transfers whose destinations are the same folder or one inside the other (`QueueManager._overlaps`). Two different seasons of a show may copy together; a whole-series copy waits for any of its seasons, and the other way round.
-- Global concurrency cap: `MAX_CONCURRENT_TRANSFERS = 3` (`QueueManager.MAX_CONCURRENT_TRANSFERS`).
+- Global concurrency cap: three copies over SSH, two on the fast transfer server (`QueueManager.slot_limit`, 2.4.5). See `../features/queue/README.md`.
 
 Queue states represented through transfer + webhook state coupling:
 - `QUEUED_PATH`: waiting for a colliding folder to be freed.
@@ -238,10 +238,8 @@ and no data movement regardless of file size.
 - Impact: response slowdown as webhook history grows.
 - Improvement: use the indexed lookups already available, `WebhookNotification.get_by_transfer_id` and `SeriesWebhookNotification.get_by_transfer_id` in `models/webhook.py`.
 
-3. Replace polling completion watcher with event-driven completion propagation.
-- Current behavior: the coordinator polls transfer status every 5 seconds per transfer (`TransferCoordinator._post_transfer_completion`), and the sync engine's Finish and Tell stages run from that watcher, so they trail a transfer's end by up to 5 seconds.
-- Impact: unnecessary DB load and delayed downstream actions.
-- Improvement: emit coordinator callback directly from transfer monitor completion path (`TransferService._monitor_transfer`).
+3. ~~Replace polling completion watcher with event-driven completion propagation.~~ Done in 2.4.5.
+- Each run of rsync has a `CopyAttempt`; its watcher (`TransferCoordinator._post_transfer_completion`) sleeps on the attempt's `done` event and wakes when rsync exits, so Finish and Tell follow at once. Only a transfer with no attempt (its rsync was already gone at start-up) is still read every 5 seconds. See `docs/features/transfers/README.md` §6.
 
 4. Persist scheduler jobs across restarts.
 - Done (2026-10-05): batches are `sync_run` rows, written as they change, and the in-memory scheduler (`services/auto_sync_scheduler.py`) was deleted. A restart marks a batch that was waiting as interrupted and opens an alert instead of resuming it — on purpose: nothing restarts behind anyone's back.
@@ -262,7 +260,7 @@ and no data movement regardless of file size.
 ## Priority C (operational QoS)
 
 8. Add adaptive concurrency and backpressure.
-- Current behavior: fixed global concurrency of 3 (`QueueManager.MAX_CONCURRENT_TRANSFERS`).
+- Current behavior: three copies at once over SSH, two on the fast transfer server (`QueueManager.slot_limit`, 2.4.5). The limit follows the route, not load.
 - Improvement: dynamic slots based on IO wait, disk usage, and destination saturation signals.
 
 9. Improve dry-run confidence model.

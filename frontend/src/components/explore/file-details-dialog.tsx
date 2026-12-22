@@ -5,6 +5,7 @@ import {
   IconChevronDown,
   IconClock,
   IconDatabase,
+  IconDownload,
   IconFileInfo,
   IconGauge,
   IconMovie,
@@ -32,6 +33,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useFileHistory } from "@/hooks/useMediaFiles";
 import { useFileDetails } from "@/hooks/useMediaTools";
 import { errorText } from "@/lib/api-error";
 import { formatBytes } from "@/lib/explore-format";
@@ -56,6 +58,8 @@ import {
   type Verdict,
 } from "@/lib/media-details";
 import type { ExploreEpisode } from "@/lib/explore-types";
+import type { FileEvent } from "@/lib/media-file-types";
+import { EVENT_LABEL, whenText } from "@/lib/media-index-format";
 import type { MediaInfo, MediaProbe, MediaTrack } from "@/lib/media-tools-types";
 import { LocationIcon } from "./explore-bits";
 import { cn } from "@/lib/utils";
@@ -93,6 +97,7 @@ export function FileDetailsDialog({
   episode,
   localView = false,
   onEditTracks,
+  onFreshCopy,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -104,7 +109,14 @@ export function FileDetailsDialog({
   localView?: boolean;
   /** The media server has the file: open Edit tracks on it. */
   onEditTracks?: () => void;
+  /**
+   * Both servers have the file: fetch the remote copy on purpose, over the one
+   * here. Opens the usual Replace review, where the copy here goes to Backups.
+   */
+  onFreshCopy?: () => void;
 }) {
+  const [tab, setTab] = useState<"inside" | "history">("inside");
+  const history = useFileHistory(mediaType, episode?.local_path ?? null, open && tab === "history");
   const local = useFileDetails(
     "local",
     mediaType,
@@ -155,7 +167,32 @@ export function FileDetailsDialog({
         )}
       >
         <DialogHeader className="shrink-0 gap-1.5 border-b border-border bg-sidebar px-4 py-3">
-          <p className="text-[0.8125rem] text-foreground-2">What’s inside</p>
+          <div className="flex items-center gap-1" role="tablist" aria-label="File details">
+            {(
+              [
+                ["inside", "What’s inside"],
+                ["history", "History"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                // History is of the copy on the media server.
+                disabled={id === "history" && !episode?.local_path}
+                onClick={() => setTab(id)}
+                className={cn(
+                  "rounded-md px-2 py-1 text-[0.8125rem] transition-colors disabled:opacity-40",
+                  tab === id
+                    ? "bg-elevated font-medium text-foreground"
+                    : "text-foreground-2 hover:text-foreground"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <DialogTitle className="line-clamp-2 text-left leading-tight" title={title}>
             {episode && !isMovie && (
               <span className="mr-2 inline-flex align-middle">
@@ -169,7 +206,23 @@ export function FileDetailsDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto">
-          {episode && (
+          {episode && tab === "history" && (
+            <HistoryPane
+              loading={history.isPending}
+              error={
+                history.isError
+                  ? errorText(history.error, "Could not load this file’s history.")
+                  : null
+              }
+              known={Boolean(history.data?.file)}
+              events={history.data?.events ?? []}
+              edited={Boolean(episode.local_edited)}
+              onFreshCopy={
+                onFreshCopy && episode.local_path && episode.remote_path ? onFreshCopy : undefined
+              }
+            />
+          )}
+          {episode && tab === "inside" && (
             <>
               {!localView && (
                 <div className="p-3">
@@ -187,6 +240,117 @@ export function FileDetailsDialog({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ history
+
+/**
+ * What happened to the copy on the media server, newest first: arrived,
+ * replaced, upgraded, tracks edited, renamed, restored. The same lines the
+ * Media index shows; here they are one click from the file.
+ */
+function HistoryPane({
+  loading,
+  error,
+  known,
+  events,
+  edited,
+  onFreshCopy,
+}: {
+  loading: boolean;
+  error: string | null;
+  known: boolean;
+  events: FileEvent[];
+  edited: boolean;
+  onFreshCopy?: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3 p-4">
+      {onFreshCopy && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-well px-3 py-2.5">
+          <p className="min-w-0 flex-1 text-[0.8125rem] text-foreground-2">
+            {edited
+              ? "The tracks of this file were edited here. The remote server still has it as it was."
+              : "The remote server has a copy of this file."}{" "}
+            A fresh copy replaces the one here, which is kept in Backups.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 text-[0.8125rem]"
+            onClick={onFreshCopy}
+          >
+            <IconDownload className="size-3.5" />
+            Get a fresh copy
+          </Button>
+        </div>
+      )}
+      {loading ? (
+        <div className="flex flex-col gap-2">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-2/3" />
+        </div>
+      ) : error ? (
+        <Note Icon={IconAlertTriangle} text={error} />
+      ) : !known || !events.length ? (
+        <Note
+          Icon={IconInfoCircle}
+          text="Nothing is recorded for this file yet. History starts when a sync, an edit, a rename or a restore touches it, or when Check files reads the library (Library → Media index). Test mode records nothing."
+        />
+      ) : (
+        <ol className="flex flex-col">
+          {events.map((event) => (
+            <HistoryLine key={event.id} event={event} />
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function HistoryLine({ event }: { event: FileEvent }) {
+  const moved = event.path_before && event.path_after && event.path_before !== event.path_after;
+  const resized =
+    event.size_before != null && event.size_after != null && event.size_before !== event.size_after;
+  const lostEdit = Boolean(event.detail?.edit_replaced);
+  return (
+    <li className="flex flex-col gap-0.5 border-t border-border py-2.5 first:border-t-0 first:pt-0">
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <b className="text-[0.875rem] font-semibold text-foreground">
+          {EVENT_LABEL[event.kind] ?? event.kind}
+        </b>
+        <span className="text-xs text-muted-foreground">
+          {whenText(event.at)}
+          {event.actor_name ? `, by ${event.actor_name}` : ""}
+        </span>
+      </span>
+      {event.summary && <p className="text-[0.8125rem] text-foreground-2">{event.summary}</p>}
+      {lostEdit && (
+        <p className="text-[0.8125rem] text-amber-300/90">
+          The copy it replaced had edited tracks. That copy is in Backups; the edit can be made
+          again with Edit tracks → Re-apply last edit.
+        </p>
+      )}
+      {moved && (
+        <p className="font-mono text-[11px] break-all text-muted-foreground">
+          was {event.path_before}
+        </p>
+      )}
+      {resized && (
+        <p className="text-xs text-muted-foreground">
+          Size {formatBytes(event.size_before)} to {formatBytes(event.size_after)}
+        </p>
+      )}
+      {(event.transfer_id || event.backup_capture_id || event.edit_job_id) && (
+        <span className="mt-0.5 flex flex-wrap gap-1.5">
+          {event.transfer_id && <Tag>Transfer {event.transfer_id}</Tag>}
+          {event.backup_capture_id && <Tag>Kept in Backups</Tag>}
+          {event.edit_job_id && <Tag>Edit {event.edit_job_id}</Tag>}
+        </span>
+      )}
+    </li>
   );
 }
 

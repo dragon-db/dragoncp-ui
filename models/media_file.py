@@ -294,6 +294,46 @@ class MediaFileStore:
             item['detail'] = None
         return item
 
+    def edits_replaced(self, transfer_id: str) -> List[Dict[str, Any]]:
+        """Each edited file a transfer replaced, with the edit it lost.
+
+        One dict per file: where the file is now (`media_type`, `rel_path`),
+        where the edited one was (`path_before`), the Backups copy holding it
+        (`backup_capture_id`), and the last `edited` line before the
+        replacement as `edit` (`at`, `actor_name`, `summary`, `edit_job_id`),
+        or None when that line is gone.
+        """
+        if not transfer_id:
+            return []
+        with self.db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT e.id, e.media_file_id, e.at, e.kind, e.path_before, e.path_after, "
+                "       e.backup_capture_id, e.detail, f.media_type, f.rel_path "
+                "  FROM media_file_event e JOIN media_file f ON f.id = e.media_file_id "
+                " WHERE e.transfer_id = ? AND e.kind IN ('replaced', 'upgraded') "
+                " ORDER BY e.id", (transfer_id,)).fetchall()
+            out = []
+            for row in rows:
+                try:
+                    detail = json.loads(row['detail']) if row['detail'] else {}
+                except (TypeError, ValueError):
+                    detail = {}
+                if not detail.get('edit_replaced'):
+                    continue
+                edit = conn.execute(
+                    "SELECT at, actor_name, summary, edit_job_id FROM media_file_event "
+                    " WHERE media_file_id = ? AND kind = 'edited' AND id < ? "
+                    " ORDER BY id DESC LIMIT 1", (row['media_file_id'], row['id'])).fetchone()
+                out.append({
+                    'media_file_id': row['media_file_id'], 'media_type': row['media_type'],
+                    'rel_path': row['path_after'] or row['rel_path'],
+                    'path_before': row['path_before'] or row['path_after'] or row['rel_path'],
+                    'kind': row['kind'], 'at': row['at'],
+                    'backup_capture_id': row['backup_capture_id'],
+                    'edit': dict(edit) if edit is not None else None,
+                })
+        return out
+
     def summary(self) -> Dict[str, Any]:
         """Counts for the Media index page: files per library, edited, removed, checksums."""
         with self.db.get_connection() as conn:

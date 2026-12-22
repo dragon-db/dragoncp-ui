@@ -271,6 +271,13 @@ edit of this title" strip when Edit tracks opens again) works backwards:
 A file that changed since the edit (another edit, a sync, a restore) is left
 alone and reported. A rehearsal has nothing to undo.
 
+- **Undo follows a renamed file (2.4.5).** An edit is recorded against the
+  path the file had then, and linked to the file's row in the
+  [file history](../media-index/README.md), which moves with a rename. Undo
+  looks the file up where it is now, and puts the old names or the original
+  back under the new name. The copy in Backups is still found by the name
+  the file had when it was edited.
+
 - **Undo stays open until every file is back.** An Undo that puts back some
   files and fails on others leaves the edit undoable; the next Undo works
   on the files still edited. The edit reads *undone* once none is left.
@@ -295,15 +302,97 @@ row says *tracks edited*. A sync keeps the edited file too: its rsync runs
 with `--update`, which skips a local file newer than the remote one. A real
 upgrade (a new release, a new name) replaces it as usual.
 
-Not covered yet: the Sonarr / Radarr **Library** tab compares sizes too, so a
-rewritten movie reads *Out of sync* there. A rename by Explore's Renames
-changes the path, so the record no longer matches and the file reads Upgrade.
+**Everything that compares by size reads the same record (2.4.5).**
+`services/edited_ledger.py` answers one question: given a file's path, size and
+modified time, the size it had before its first edit when it is still exactly
+what an edit left, else the size it has.
+
+| Who asks | What it changes |
+| --- | --- |
+| Explore (above) | In sync, *tracks edited* |
+| The Sonarr / Radarr **Library** tab | A rewritten film or episode reads **In sync**; it read *Out of sync* for good. All of the tab's measurements go through it (`local_library._measured`) |
+| The safety check | An edited file rsync lists is reported as **edited here, kept**, not as a file to copy (see [sync engine](../sync-engine/README.md#5-safety-check--dry-run-first)) |
+
+- **A rename keeps the edit.** The record is looked up where the file is now
+  (`TrackEditService.ledger_rows`, through the file history's row), and a
+  rename keeps size and time, so a renamed edited file still reads In sync. A
+  second edit after a rename keeps the first edit's original size.
+- **Cheap.** The record is one row per edited file, read whole and kept for
+  20 seconds; an edit, an undo or a recorded rename drops the kept copy at
+  once. The Library list's per-season size cache also carries the record's
+  generation, because an edit in place does not touch the folder.
+- **Test mode records no rename**, so on a test instance a renamed file's
+  edit is found only at the old path.
+
+### When a sync replaces an edited file (2.4.5)
+
+A real upgrade replaces an edited file like any other, and the edited copy
+goes to Backups. The edit is not carried over to the new file. Until 2.4.5
+only the file's history showed that. Now the sync says so:
+
+1. **Its own Discord message.** "Sync finished" gains **Edited copy replaced
+   (N)**: each file, when its tracks were edited, by whom and what the edit
+   was, that the edited copy is in Backups, and how to re-apply. One message,
+   not two. For a sync that started by itself the message is a **warning**
+   (orange), which is what makes it ping; for one a person started it is
+   listed and stays a plain "finished".
+2. **The ping rule.** "Sync finished" now pings on a warning or failure by
+   default (it was never). A plain finish is a success and still pings
+   nobody. A route already set to never stays never.
+3. **An alert**, *Edited file replaced*, on the Notifications page, with the
+   same lines and a **Re-apply last edit** link. It is not announced a second
+   time. The sync's **Tell** stage says the message went out as a warning.
+
+**Each file keeps its own edit.** An Apply writes one record per file
+(`media_edit`: that file's tracks before and after) under one job
+(`media_edit_job`: the choices). Twelve episodes edited together are twelve
+records under one job; an episode edited on its own has its own job. The file
+history pairs each replaced file with the new file for the same episode, so
+the alert names exactly the files that lost an edit, each with when it was
+edited, by whom and what the edit was. An episode nobody edited is not listed,
+whatever else the sync replaced.
+
+**Re-apply last edit** opens Explore (Local) on the folder and Edit tracks on
+the new files, with the options filled in from the edit that was lost
+(`media_edit_job.recipe`, returned as `recipe` on a job). The alert has one
+link per folder and per edit (`data.reapply`, a list: `media_type`, `path`,
+`files`, `job`): two episodes that lost the same edit open together
+("Re-apply to 2 files"), and one that lost another edit has its own link with
+its own choices. Explore asks which files those are
+(`GET /api/media-files/replaced-edits?transfer=…`), so the link stays short
+however many files it covers. **Dismiss** is the other answer: the new file
+is left as it arrived. Nothing is
+written: the preview shows what those choices do to the new file's tracks, and
+Apply is still a press. Choices made per track are not carried over; they
+belonged to the old file's tracks. The same button is on the **Last edit of
+this title** strip whenever that edit's choices were kept. Apply already
+refuses a file that changed since its preview, and Undo one that changed since
+its edit.
+
+Which files count is read from the file history
+(`MediaFilesService.edits_replaced_by`: `replaced` or `upgraded` lines of that
+transfer marked `edit_replaced`, with the last `edited` line before each). An
+edit that was undone before the sync is not reported. **Test mode records no
+history, so none of this fires on a test instance.**
+
+### Jellyfin after an edit (2.4.5)
+
+Jellyfin reads a file's tracks when it scans the file, so after an edit it
+goes on offering the old track list until its next scan. When an Apply or an
+Undo has changed at least one file, Jellyfin is asked to scan that library:
+one request for the whole job, not one per file. The job's summary ends with
+what was asked ("Edited 9 of 9 files. Jellyfin will be asked to scan "Shows" in
+a moment."), or why it could not be. With Jellyfin's connection or its "Scan
+the library when files arrive" switch off, the summary says nothing about it.
+The job carries the same sentence as `jellyfin`. It can never fail the edit.
+See [Jellyfin](../jellyfin/README.md).
 
 ### Test mode
 
 Apply and Undo rehearse: the same reads, checks and per-file report
 (*Would rename 9 tracks, …*), nothing run, nothing recorded per file, no
-folder held. The window says so.
+folder held. The window says so. Jellyfin is asked nothing; the job's
+`jellyfin` says what it would be asked.
 
 ## Behaviour worth knowing
 
@@ -356,7 +445,7 @@ or time changes. Remote reads are never kept.
 | POST | `/api/media-tools/edits` | The same plus `stamps`: start the job (`202`) |
 | GET | `/api/media-tools/edits/<job>` | A job's progress, file by file |
 | POST | `/api/media-tools/edits/<job>/undo` | Undo a job (`202`, a new job) |
-| GET | `/api/media-tools/edits?library=&folder=` | The last 5 jobs of one title |
+| GET | `/api/media-tools/edits?library=&folder=` | The last 5 jobs of one title, each with the `recipe` it applied |
 
 Full shapes: [`../../reference/api.md`](../../reference/api.md#media-tools).
 

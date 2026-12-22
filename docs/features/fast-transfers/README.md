@@ -169,10 +169,34 @@ the database, never returned by any endpoint, and never printed to a log —
 does not recognise, so a setting added later is protected by default.
 
 **On demand by default.** The server is started when a transfer needs it and
-stopped when the queue empties, so the port is open for the minutes a day
-transfers actually run rather than permanently. Setting it to run always is a
-supported choice and a reasonable one — the address restriction is in force
-either way.
+stopped once nothing has needed it for two minutes, so the port is open for the
+minutes a day transfers actually run rather than permanently. Setting it to run
+always is a supported choice and a reasonable one — the address restriction is
+in force either way.
+
+**The two-minute wait (2.4.5).** Until then the server was stopped the moment
+the last transfer or dry run ended. A season arrives as a run of syncs seconds
+apart, and each has a safety dry run before its copy, so the server was started
+and stopped several times a minute and every start cost an SSH login, a
+`systemctl --user start` and up to three checks. Now `release()` only schedules
+the stop, `IDLE_GRACE_SECONDS` (120) ahead:
+
+- every release starts the wait over, so it runs from the end of the last job;
+- `ensure_running()` calls the stop off, under the same lock, so a job that
+  starts during the wait finds the server running and pays for nothing;
+- when the wait ends, "does anything still need it?" is asked then, not when it
+  was scheduled, and counts copies whose rsync is still alive;
+- a stop by hand from the panel calls it off too;
+- the pending stop is written to `dragoncp_rsyncd.idle` beside the password
+  file (gitignored). A restart during the wait reads it at start-up
+  (`resume_idle_stop`) and starts the wait again, so a server is never left up
+  by a restart. An instance with no marker owes no stop and sends none: the
+  beta starting up must not stop the server under a production copy;
+- `status()` carries `idle_stop_in`, the seconds left, or null.
+
+`start()` also keeps the answer of the check it has just made, so
+`ensure_running()` no longer asks the server the same question again a moment
+later: one connection fewer on every cold start.
 
 ## 6. When your address changes
 

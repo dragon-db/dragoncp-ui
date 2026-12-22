@@ -7,6 +7,8 @@ Main orchestrator that coordinates transfer, backup, webhook, and notification s
 import os
 import time
 import json
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -32,6 +34,13 @@ from services.path_service import PathService
 from services.settings_service import SettingsService
 from services.remote_daemon import RemoteDaemonService
 from services.media_files import recorder as media_files_recorder
+
+from services.simulation_service import simulation_staging_dir
+
+# How long a pause, a resume or a retry waits for the copy before it to be
+# gone and tidied up after. rsync normally stops within a second, and the wait
+# only bounds the request: past it, the answer says the copy is still stopping.
+SETTLE_WAIT_SECONDS = 10.0
 
 # The model owns the definition of "active"; importing it here keeps one list
 # rather than two that can drift.
@@ -113,7 +122,15 @@ class TransferCoordinator:
             self.scheduler.register(job)
         self.alerts.scheduler = self.scheduler
         self.queue_manager.set_coordinator(self)
+        # Two copies at once on the fast route, three over SSH.
+        self.queue_manager.fast_route_on = self.remote_daemon.switched_on
         self.transfer_service.on_route_fallback = self._on_route_fallback
+
+        # One pause, resume, cancel or retry of a transfer at a time. Two of
+        # them interleaved is how a slot was released for a copy that had just
+        # been given it.
+        self._op_locks: Dict[str, threading.Lock] = {}
+        self._op_guard = threading.Lock()
 
         print(f"✅ TransferCoordinator initialized")
 
@@ -144,13 +161,16 @@ class TransferCoordinator:
         # queued transfer — which recovery would then take for one a restart
         # cut off. So the engine looks before anything is allowed to move.
         self.sync_engine.start()
-        import threading
         for transfer_id in self._resumed_transfer_ids or []:
-            threading.Thread(
-                target=self._post_transfer_completion,
-                args=(transfer_id,),
-                daemon=True
-            ).start()
+            self._watch(transfer_id)
+        # Half-copied pieces of old failed copies that nobody retried.
+        self._sweep_stale_fragments()
+        # If the last run of DragonCP left the transfer server up, waiting to
+        # stop it, that stop is still owed.
+        try:
+            self.remote_daemon.resume_idle_stop(self._transfers_still_active)
+        except Exception as error:  # noqa: BLE001 - housekeeping only
+            print(f"⚠️  Could not pick up the pending transfer server stop: {error}")
         # After recovery: a transfer started now goes through the engine's
         # hooks like any other, instead of being mistaken for an interrupted one.
         self.queue_manager.promote_waiting()
@@ -335,13 +355,8 @@ class TransferCoordinator:
 
             if success:
                 self._hook('on_transfer_started', transfer_id)
-                # Start a thread to finalize backup and send notifications after completion
-                import threading
-                threading.Thread(
-                    target=self._post_transfer_completion, 
-                    args=(transfer_id,), 
-                    daemon=True
-                ).start()
+                # Finalize backup and send notifications once this run ends
+                self._watch(transfer_id)
                 return (True, 'running')  # Transfer started successfully
             else:
                 # If failed to start, unregister from queue manager
@@ -370,6 +385,11 @@ class TransferCoordinator:
         between only to start it again is churn for nothing.
         """
         try:
+            # An rsync that has not exited yet still needs the server, whatever
+            # its row says: a paused or cancelled copy is "paused" the moment
+            # it is asked to stop, and can go on reading for a while after.
+            if self.transfer_service.live_copies():
+                return True
             active = self.transfer_model.get_all(
                 statuses=['running', 'queued', 'pending'], include_logs=False)
             # Simulations copy fixture files on this machine and never touch the
@@ -389,6 +409,8 @@ class TransferCoordinator:
         self.alerts.fast_route_failed(transfer, return_code, reason)
         # The Transfer stage still says "over the fast transfer server".
         self._hook('on_transfer_started', transfer_id)
+        # With every running copy now on SSH a third may start.
+        self.queue_manager.promote_waiting()
 
     def _release_fast_route(self) -> None:
         """Let the transfer server stop if it is meant to run only on demand."""
@@ -468,56 +490,210 @@ class TransferCoordinator:
         def say(line: str) -> None:
             self.transfer_model.add_log(transfer_id, line)
 
+        # One more look at who is watching, now that the copy is in: it may
+        # have run long enough for someone to have started one of these since
+        # the sync was let through. A file being watched stays; the next sync
+        # of the folder moves it (`SyncEngine.left_while_watched`).
+        watched = [] if test_mode_enabled() else engine.watched_among(
+            transfer.get('dest_path') or '', [item.get('old') for item in plan['replaced']])
+        waiting = [item for item in plan['replaced'] if item.get('old') in watched]
+        if waiting:
+            plan = dict(plan, replaced=[item for item in plan['replaced']
+                                        if item.get('old') not in watched])
+            for item in waiting:
+                say(f"Left in place, it is being watched: {item.get('old')}")
+
         result = carry_out_replacements(
             plan, transfer.get('dest_path') or '', staging,
             rehearsal=test_mode_enabled(), say=say)
+        if waiting:
+            result.setdefault('left', []).extend(
+                {'old': item.get('old'), 'why': 'it is being watched'} for item in waiting)
+            engine.left_while_watched(transfer, waiting, plan.get('planned_at'))
         if result.get('moved'):
             print(f"♻️  {transfer_id}: moved {len(result['moved'])} old version(s) to Backups")
+        # Each line above went through the log, which also makes it the
+        # transfer's last message. The last message of a finished copy is its
+        # result, not the last step.
+        finished = transfer.get('progress') or ''
+        self.transfer_model.update(transfer_id, {
+            'progress': finished if test_mode_enabled() and finished
+            else self._result_line(finished, result)})
         engine.note_replacements(transfer, result)
         return result
 
-    def _post_transfer_completion(self, transfer_id: str):
-        """Wait for transfer to complete, then finalize backup and send notifications"""
-        # Poll until transfer is no longer running
+    @staticmethod
+    def _result_line(finished: str, result: Dict) -> str:
+        """What a completed copy says last, once its old versions are dealt with.
+
+        `finished` is what the copy said when rsync ended. It stands when
+        nothing was moved or left.
+        """
+        def versions(count: int) -> str:
+            return f"{count} old version{'' if count == 1 else 's'}"
+
+        moved = len(result.get('moved') or [])
+        left = len(result.get('left') or [])
+        failed = len(result.get('errors') or [])
+        parts = []
+        if moved:
+            parts.append(f"{versions(moved)} moved to Backups")
+        if left:
+            parts.append(f"{versions(left)} left in place")
+        if failed:
+            parts.append(f"{failed} could not be moved")
+        if not parts:
+            return finished or 'Transfer completed successfully!'
+        return 'Transfer completed. ' + ', '.join(parts) + '.'
+
+    @contextmanager
+    def _operating_on(self, transfer_id: str):
+        """Hold a transfer for one pause, resume, cancel or retry."""
+        with self._op_guard:
+            lock = self._op_locks.setdefault(transfer_id, threading.Lock())
+        with lock:
+            yield
+
+    def _watch(self, transfer_id: str) -> None:
+        """
+        Start the completion watcher for the run of rsync that just started.
+
+        The run is read here, on the caller's thread, so the watcher is tied to
+        this run and no other: a later run of the same transfer gets its own.
+        """
+        attempt = self.transfer_service.current_attempt(transfer_id)
+        # And the sync it belongs to. A Retry gives the same transfer a new
+        # sync; when this run ends, the sync it closes is the one it ran for.
+        sync_run_id = (self.transfer_model.get(transfer_id) or {}).get('sync_run_id')
+        threading.Thread(
+            target=self._post_transfer_completion,
+            args=(transfer_id, attempt, sync_run_id),
+            daemon=True
+        ).start()
+
+    def _previous_copy_gone(self, transfer_id: str,
+                            wait: float = SETTLE_WAIT_SECONDS) -> bool:
+        """
+        Whether the last rsync of this transfer has exited and been tidied up
+        after, waiting a bounded time for it.
+
+        A new copy starts only when this is true. Otherwise two rsyncs write
+        one folder and one half-copied file, and the old one's watcher releases
+        the slot and the transfer server the new one is using.
+        """
+        attempt = self.transfer_service.current_attempt(transfer_id)
+        if attempt is None:
+            return True
+        return attempt.settled.wait(wait)
+
+    def _sweep_stale_fragments(self) -> None:
+        try:
+            self.backups.sweep_stale_fragments()
+        except Exception as error:  # noqa: BLE001 - housekeeping only
+            print(f"⚠️  Could not sweep old half-copied files: {error}")
+
+    def _post_transfer_completion(self, transfer_id: str, attempt=None,
+                                  sync_run_id: Optional[str] = None):
+        """
+        Wait for one run of rsync to end, then finalize backup and send
+        notifications.
+
+        Bound to `attempt`, the run it was started for, and woken by that run
+        ending (`attempt.done`), not by reading a status off the transfer every
+        few seconds. That status is shared by every run of the transfer, and a
+        pause or cancel writes it the moment rsync is asked to stop, which can
+        be well before it has: acting on it freed the folder and the slot under
+        a copy that was still writing. It also made every sync wait up to five
+        seconds for the next look.
+
+        Without a run to wait for (a transfer from before a restart whose rsync
+        is gone, or one started by something that keeps no run) it falls back
+        to reading the status.
+        """
+        if attempt is None:
+            attempt = self.transfer_service.current_attempt(transfer_id)
+        announce = None
+        try:
+            announce = self._finalize_when_ended(transfer_id, attempt, sync_run_id)
+        finally:
+            # The slot and the folder are free: the next run may start. Said
+            # before the sync is told, because a Retry waits for this while it
+            # holds the sync engine's lock on the folder, which telling the
+            # engine needs too. Told first, the two waited on each other until
+            # the Retry gave up.
+            self.transfer_service.settle(attempt)
+        if announce is not None:
+            announce()
+
+    def _finalize_when_ended(self, transfer_id: str, attempt,
+                             sync_run_id: Optional[str] = None):
+        """
+        Free what the run held. Returns what is left to do once the next run
+        is allowed to start (tell the sync engine, announce, let the transfer
+        server go), or None when there is nothing.
+        """
         max_wait = 24 * 60 * 60  # 24 hours max wait
         waited = 0
-        check_interval = 5  # Check every 5 seconds
-        
+        check_interval = 5  # How often a wait with no run to watch looks again
+
         while waited < max_wait:
-            transfer = self.transfer_model.get(transfer_id)
-            if not transfer or transfer['status'] not in ['running', 'pending']:
-                # Transfer completed or failed
+            if attempt is not None:
+                if not attempt.done.wait(check_interval):
+                    waited += check_interval
+                    continue
+                transfer = self.transfer_model.get(transfer_id)
+                status = attempt.outcome or (transfer['status'] if transfer else 'unknown')
+                current = self.transfer_service.current_attempt(transfer_id)
+                if current is not None and current is not attempt:
+                    # Cannot happen while a resume waits for `settled`; if it
+                    # ever does, the newer run owns the slot and the folder.
+                    print(f"↩️  {transfer_id}: a newer copy is running; nothing to "
+                          f"tidy up for the one that ended ({status})")
+                    return None
+            else:
+                transfer = self.transfer_model.get(transfer_id)
+                if transfer and transfer['status'] in ['running', 'pending']:
+                    time.sleep(check_interval)
+                    waited += check_interval
+                    continue
                 status = transfer['status'] if transfer else 'unknown'
-                dest_path = transfer.get('dest_path') if transfer else None
 
-                if status == 'paused':
-                    # A pause is not an outcome. Release the slot and the
-                    # destination so queued work can proceed, but leave webhook
-                    # state and backup records alone - resume_transfer() starts
-                    # a fresh watcher that finalizes them when it really ends.
-                    print(f"⏸️  Transfer {transfer_id} paused, releasing queue slot")
-                    self.queue_manager.unregister_transfer(transfer_id, dest_path)
-                    # A pause can last hours. Leaving the transfer server up for
-                    # all of it is exactly what "only while transfers run" is
-                    # supposed to prevent, and resuming starts it again anyway.
-                    self._release_fast_route()
-                    break
+            dest_path = transfer.get('dest_path') if transfer else None
 
-                print(f"🏁 Transfer {transfer_id} finished with status: {status}")
-                try:
-                    # While the folder is still this transfer's: freeing it
-                    # starts the next transfer waiting for the same folder,
-                    # whose files would be read as this one's.
-                    self._record_what_changed(transfer_id, status)
-                finally:
-                    # Unregister from queue manager (will promote next queued transfer)
-                    # Pass dest_path for path-specific queue promotion
-                    self.queue_manager.unregister_transfer(transfer_id, dest_path)
+            if status == 'paused':
+                # A pause is not an outcome. Release the slot and the
+                # destination so queued work can proceed, but leave webhook
+                # state and backup records alone - resume_transfer() starts
+                # a fresh watcher that finalizes them when it really ends.
+                # The half-copied file stays where rsync left it.
+                print(f"⏸️  Transfer {transfer_id} paused, releasing queue slot")
+                self.queue_manager.unregister_transfer(transfer_id, dest_path)
+                # A pause can last hours. Leaving the transfer server up for
+                # all of it is exactly what "only while transfers run" is
+                # supposed to prevent, and resuming starts it again anyway.
+                return self._release_fast_route
 
-                if transfer and transfer.get('sync_run_id') and getattr(self, 'sync_engine', None):
+            print(f"🏁 Transfer {transfer_id} finished with status: {status}")
+            try:
+                # While the folder is still this transfer's: freeing it
+                # starts the next transfer waiting for the same folder,
+                # whose files would be read as this one's.
+                self._record_what_changed(transfer_id, status)
+            finally:
+                # Unregister from queue manager (will promote next queued transfer)
+                # Pass dest_path for path-specific queue promotion
+                self.queue_manager.unregister_transfer(transfer_id, dest_path)
+
+            run_id = sync_run_id or (transfer.get('sync_run_id') if transfer else None)
+
+            def announce() -> None:
+                if run_id and getattr(self, 'sync_engine', None):
                     # The pipeline's Finish and Tell stages: webhooks marked,
                     # the outcome announced, alerts opened, follow-ups told.
-                    self._hook('on_transfer_finished', transfer_id, status)
+                    # For the sync this run was started for, by name: a Retry
+                    # pressed meanwhile has given the transfer a new one, and
+                    # this outcome is not that one's.
+                    self._hook('on_transfer_finished', transfer_id, status, run_id)
                 else:
                     # A transfer from before the engine existed — finished the
                     # way it would have been then.
@@ -532,46 +708,60 @@ class TransferCoordinator:
                 # last, and after the queue has had its chance to promote the
                 # next transfer, so a queue that is still working keeps it.
                 self._release_fast_route()
+                self._sweep_stale_fragments()
 
-                break
-            
-            time.sleep(check_interval)
-            waited += check_interval
-    
+            return announce
+        return None
+
     def cancel_transfer(self, transfer_id: str) -> bool:
         """Cancel a running or queued transfer"""
-        before = self.transfer_model.get(transfer_id) or {}
-        result = self.transfer_service.cancel_transfer(transfer_id)
+        with self._operating_on(transfer_id):
+            before = self.transfer_model.get(transfer_id) or {}
+            # Asked before the cancel: once rsync is told to stop, its watcher
+            # frees the slot and the folder when it has really gone.
+            copy_alive = self.transfer_service.copy_alive(transfer_id)
+            result = self.transfer_service.cancel_transfer(transfer_id)
 
-        # Unregister from queue manager if it was running
-        if result:
-            self.queue_manager.unregister_transfer(transfer_id)
-            # A queued or paused transfer has no completion watcher, so nothing
-            # else would ever close its run.
-            if before.get('status') in ('queued', 'paused', 'pending'):
-                self._hook('on_transfer_finished', transfer_id, 'cancelled')
+            if result:
+                if not copy_alive:
+                    # Nothing is copying, so there is no watcher to wait for.
+                    self.queue_manager.unregister_transfer(transfer_id)
+                # A queued or paused transfer has no completion watcher, so nothing
+                # else would ever close its run.
+                if before.get('status') in ('queued', 'paused', 'pending'):
+                    self._hook('on_transfer_finished', transfer_id, 'cancelled')
 
-        return result
-    
+            return result
+
     def pause_transfer(self, transfer_id: str) -> Tuple[bool, str]:
         """
-        Pause a running transfer and release its queue slot.
+        Pause a running transfer.
 
-        The slot is released here rather than left to _post_transfer_completion,
-        which only polls every few seconds - a resume issued inside that window
-        would otherwise be told the queue is full and be needlessly queued.
-        Unregistering twice is harmless, so the watcher can still run.
+        The queue slot and the folder stay with the copy until rsync has really
+        stopped; its completion watcher releases them then. Until 2.4.5 they
+        were released here, the moment rsync was asked to stop, so another
+        transfer could be let into a folder the old rsync was still writing.
+
+        rsync normally stops within a second, and this waits for that, so the
+        answer comes back with the slot already free and a resume can follow
+        straight away.
         """
-        transfer = self.transfer_model.get(transfer_id)
-        dest_path = transfer.get('dest_path') if transfer else None
+        with self._operating_on(transfer_id):
+            transfer = self.transfer_model.get(transfer_id)
+            dest_path = transfer.get('dest_path') if transfer else None
+            attempt = self.transfer_service.current_attempt(transfer_id)
 
-        success, message = self.transfer_service.pause_transfer(transfer_id)
+            success, message = self.transfer_service.pause_transfer(transfer_id)
 
-        if success:
-            self.queue_manager.unregister_transfer(transfer_id, dest_path)
-            self._hook('on_transfer_paused', transfer_id)
+            if success:
+                if attempt is None:
+                    # No rsync of ours behind this row, so no watcher either.
+                    self.queue_manager.unregister_transfer(transfer_id, dest_path)
+                else:
+                    attempt.settled.wait(SETTLE_WAIT_SECONDS)
+                self._hook('on_transfer_paused', transfer_id)
 
-        return success, message
+            return success, message
 
     def resume_transfer(self, transfer_id: str) -> Tuple[bool, str]:
         """
@@ -580,13 +770,25 @@ class TransferCoordinator:
         Goes back through the queue manager rather than starting rsync directly,
         so a resume respects the concurrency limit and cannot collide with a
         transfer that claimed the same destination while this one was paused.
+
+        Refused while the copy that was paused is still stopping: its rsync
+        would be writing the same folder, and the same half-copied file, as the
+        one this starts.
         """
+        with self._operating_on(transfer_id):
+            return self._resume_transfer(transfer_id)
+
+    def _resume_transfer(self, transfer_id: str) -> Tuple[bool, str]:
         transfer = self.transfer_model.get(transfer_id)
         if not transfer:
             return False, 'Transfer not found'
 
         if transfer['status'] != 'paused':
             return False, f"Only paused transfers can be resumed (currently {transfer['status']})"
+
+        if not self._previous_copy_gone(transfer_id):
+            return False, ('The copy is still stopping. Resume again in a moment; '
+                           'nothing is lost.')
 
         can_start, queue_status = self.queue_manager.register_transfer(
             transfer_id, transfer['dest_path']
@@ -665,12 +867,7 @@ class TransferCoordinator:
                        'resume again to continue.')
             return False, 'Failed to resume transfer'
 
-        import threading
-        threading.Thread(
-            target=self._post_transfer_completion,
-            args=(transfer_id,),
-            daemon=True
-        ).start()
+        self._watch(transfer_id)
 
         return True, 'Transfer resumed'
 
@@ -699,15 +896,24 @@ class TransferCoordinator:
         """Run an existing transfer row again, through the queue.
 
         The same folder check and slot limit a new transfer gets, and the same
-        completion watcher afterwards. rsync picks up its partial files, so a
-        retry continues rather than starts over.
+        completion watcher afterwards. The half-copied file of the attempt
+        before is kept, so a retry continues rather than starts over.
         """
+        with self._operating_on(transfer_id):
+            return self._requeue_transfer(transfer_id, sync_run_id)
+
+    def _requeue_transfer(self, transfer_id: str, sync_run_id: Optional[str] = None) -> Tuple[bool, str]:
         transfer = self.transfer_model.get(transfer_id)
         if not transfer:
             return False, 'missing'
         if transfer.get('status') in ('queued', 'pending', 'running', 'paused'):
             # Already on its way: a second request must not start a second rsync.
             return False, 'already_active'
+        if not self._previous_copy_gone(transfer_id):
+            # Cancelled or failed a moment ago and its rsync has not gone yet.
+            self.transfer_model.update(transfer_id, {
+                'progress': 'The earlier copy has not stopped yet. Retry in a moment.'})
+            return False, 'still_stopping'
         dest_path = transfer['dest_path']
         reset = {
             'rsync_process_id': None, 'end_time': None, 'paused_at': None,
@@ -754,9 +960,7 @@ class TransferCoordinator:
             self._release_fast_route()
             return False, 'failed'
         self._hook('on_transfer_started', transfer_id)
-        import threading
-        threading.Thread(target=self._post_transfer_completion, args=(transfer_id,),
-                         daemon=True).start()
+        self._watch(transfer_id)
         return True, 'running'
 
     def _staging_dir(self, transfer_id: str) -> Optional[str]:
@@ -770,6 +974,11 @@ class TransferCoordinator:
         backups look like they worked and be unrecoverable.
         """
         try:
+            row = self.transfer_model.get(transfer_id) or {}
+            if row.get('is_simulation'):
+                # A rehearsal keeps everything inside its sandbox, including
+                # the half-copied file a pause leaves behind.
+                return simulation_staging_dir(transfer_id)
             return self.backups.staging_dir(transfer_id)
         except BackupPathNotConfigured as error:
             print(f"🛑 {error}")
@@ -871,13 +1080,8 @@ class TransferCoordinator:
 
         if success:
             self._hook('on_transfer_started', transfer_id)
-            # Start post-completion thread
-            import threading
-            threading.Thread(
-                target=self._post_transfer_completion,
-                args=(transfer_id,),
-                daemon=True
-            ).start()
+            # Finalize once this run ends
+            self._watch(transfer_id)
         else:
             # The sync is told before the folder is handed to the next transfer.
             self._start_failed(transfer_id)

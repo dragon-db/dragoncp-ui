@@ -261,7 +261,8 @@ file list, so it cannot remove anything, artwork and subtitles included.
 season folder: it is what the queue locks on, what a webhook produces, and what
 history and backups are keyed by. So a five-season series sync is not one large
 run — it is five ordinary ones. They land on distinct destinations, so the queue
-runs them in parallel up to `MAX_CONCURRENT_TRANSFERS` (3) instead of pushing
+runs them in parallel up to the queue's limit (3 over SSH, 2 on the fast
+transfer server) instead of pushing
 one run through every season in turn, and each shows its own progress.
 
 The *plan* stays whole: one verdict, one set of safety checks, one review
@@ -381,6 +382,26 @@ quality in all 4,316 files and identified the 48 files with no title. See
 [`../../getting-started/testing.md`](../../getting-started/testing.md).
 
 ## What's inside one file
+
+The window has two tabs since 2.4.5: **What's inside** (below) and
+**History**.
+
+**History** is what happened to the copy on the media server, newest first:
+found here, arrived, replaced, upgraded, tracks edited, edit undone, renamed,
+removed, restored. Each line says when, by whom, the old path after a rename
+or an upgrade, a size change, and the transfer, Backups copy or edit it came
+from. A replacement that took an edited copy says so. These are the lines the
+[Media index](../media-index/README.md) shows for a file; here they are read
+by the file's path (`GET /api/media-files/by-path`). A file with nothing
+recorded says so, and on a test instance that is every file a rehearsal
+touched.
+
+**Get a fresh copy**, on the History tab in the Remote view when both servers
+have the file, fetches the remote copy on purpose. It opens the usual
+**Replace** review for that one file: the copy here goes to Backups and the
+remote one is copied. It is the way to get the unedited file back when its
+tracks were edited here, and the way to fetch a repaired download of the same
+name and size, which a sync skips.
 
 Added 2026-11-14 (TASK-029). The file name says what the release claims; this
 says what the file holds. Every file row has an **ⓘ** at its end (quiet until

@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -512,6 +513,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_it_stops_once_nothing_needs_it(self):
         service = self.build(settings={'FAST_TRANSPORT_ENABLED': 'true'})
+        service.idle_grace = 0  # the wait has its own tests, in IdleGraceTests
         with patch.object(RemoteDaemonService, 'stop', return_value=(True, 'stopped')) as stop, \
                 patch.object(RemoteDaemonService, 'health',
                              return_value=probe.ProbeResult(probe.READY, 'Ready')):
@@ -685,6 +687,7 @@ class ThirdPassFindingsTests(unittest.TestCase):
 
     def test_release_says_whether_it_actually_stopped(self):
         service = self.build(settings={'FAST_TRANSPORT_ENABLED': 'true'})
+        service.idle_grace = 0  # stop at once, so there is an answer to read
         with patch.object(RemoteDaemonService, 'stop', return_value=(False, 'refused')):
             self.assertFalse(service.release(lambda: False))
         with patch.object(RemoteDaemonService, 'stop', return_value=(True, 'stopped')):
@@ -835,6 +838,186 @@ class StandingByTests(unittest.TestCase):
                            health=probe.ProbeResult(probe.READY, 'Ready').to_dict())
         self.assertFalse(state['standing_by'])
         self.assertEqual(RemoteDaemonService._summarise(state), 'Installed and answering')
+
+
+# ---------------------------------------------------------------------------
+# Staying up for a short while after the last job
+# ---------------------------------------------------------------------------
+class IdleGraceTests(unittest.TestCase):
+    """
+    On demand used to mean "stopped the moment a transfer ends". A season
+    arrives as a run of syncs a few seconds apart, and each one then paid to
+    start the server again. Since 2.4.5 the stop waits a short while after the
+    last job, and using the server again calls it off.
+    """
+
+    GRACE = 0.25
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = patch('services.remote_daemon.service._app_dir',
+                        return_value=self.tmp.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.commands = []   # what was run on the remote server
+        self.probes = []     # each time the server was asked whether it answers
+        self.answers = []    # what it says, in order; the last one repeats
+        self.service = self.build()
+        self.addCleanup(self.service._cancel_idle_stop)
+
+    def build(self, settings=None):
+        values = {'FAST_TRANSPORT_ENABLED': 'true'}
+        values.update(settings or {})
+        service = RemoteDaemonService(FakeConfig(), FakeSettings(values))
+        service.idle_grace = self.GRACE
+
+        @contextmanager
+        def ssh():
+            yield object()
+
+        def run(_ssh, command):
+            self.commands.append(command)
+            return 0, '', ''
+
+        def probe_now(retries=1):
+            self.probes.append(retries)
+            if len(self.answers) > 1:
+                return self.answers.pop(0)
+            if self.answers:
+                return self.answers[0]
+            return probe.ProbeResult(probe.READY, 'Ready')
+
+        service._ssh = ssh
+        service._run = run
+        service._probe_now = probe_now
+        return service
+
+    def stops(self):
+        return [c for c in self.commands if ' stop ' in c]
+
+    def starts(self):
+        return [c for c in self.commands if ' start ' in c]
+
+    def marker(self):
+        return os.path.join(self.tmp.name, 'dragoncp_rsyncd.idle')
+
+    def wait_past_the_grace(self):
+        time.sleep(self.GRACE * 3)
+
+    def test_the_last_job_ending_does_not_stop_it_at_once(self):
+        stopped = self.service.release(lambda: False)
+        self.assertFalse(stopped)
+        self.assertEqual(self.stops(), [])
+        self.assertIsNotNone(self.service.idle_stop_in())
+        self.assertLessEqual(self.service.idle_stop_in(), self.GRACE)
+
+    def test_it_stops_when_the_wait_ends_with_nothing_using_it(self):
+        self.service.release(lambda: False)
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1)
+        self.assertIsNone(self.service.idle_stop_in())
+
+    def test_a_job_that_starts_during_the_wait_finds_it_running(self):
+        self.service.release(lambda: False)
+        ready, _ = self.service.ensure_running()
+        self.assertTrue(ready)
+        self.assertIsNone(self.service.idle_stop_in())
+        self.wait_past_the_grace()
+        # Not stopped under the job that is now using it, and never restarted.
+        self.assertEqual(self.stops(), [])
+        self.assertEqual(self.starts(), [])
+
+    def test_the_wait_runs_from_the_end_of_the_last_job(self):
+        self.service.release(lambda: False)
+        time.sleep(self.GRACE * 0.6)
+        self.service.release(lambda: False)
+        time.sleep(self.GRACE * 0.6)
+        # Past the first release's deadline, inside the second's.
+        self.assertEqual(self.stops(), [])
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1)
+
+    def test_whether_it_is_needed_is_asked_when_the_wait_ends(self):
+        needed = {'now': False}
+        self.service.release(lambda: needed['now'])
+        needed['now'] = True   # a transfer was queued during the wait
+        self.wait_past_the_grace()
+        self.assertEqual(self.stops(), [])
+
+    def test_a_stop_by_hand_calls_the_waiting_stop_off(self):
+        self.service.release(lambda: False)
+        self.service.stop()
+        self.assertIsNone(self.service.idle_stop_in())
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1)
+
+    def test_a_pending_stop_is_written_down_and_crossed_off(self):
+        self.assertFalse(os.path.exists(self.marker()))
+        self.service.release(lambda: False)
+        self.assertTrue(os.path.exists(self.marker()))
+        self.wait_past_the_grace()
+        self.assertFalse(os.path.exists(self.marker()))
+
+        self.service.release(lambda: False)
+        self.assertTrue(os.path.exists(self.marker()))
+        self.service.ensure_running()
+        self.assertFalse(os.path.exists(self.marker()))
+
+    def test_a_restart_during_the_wait_still_stops_it(self):
+        self.service.release(lambda: False)
+        self.service._idle_timer.cancel()  # the process dies before the wait ends
+        after_restart = self.build()
+        self.addCleanup(after_restart._cancel_idle_stop)
+        self.assertTrue(after_restart.resume_idle_stop(lambda: False))
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1)
+
+    def test_a_start_up_that_owes_no_stop_leaves_the_server_alone(self):
+        # Production and the test instance share one remote server. Starting
+        # one of them must not stop the server under the other's copy.
+        self.assertFalse(self.service.resume_idle_stop(lambda: False))
+        self.wait_past_the_grace()
+        self.assertEqual(self.commands, [])
+
+    def test_an_instance_that_does_not_use_it_never_stops_it(self):
+        other = self.build(settings={'FAST_TRANSPORT_ENABLED': 'false'})
+        self.assertFalse(other.release(lambda: False))
+        self.assertIsNone(other.idle_stop_in())
+        # Nor does it take over a stop another instance wrote down.
+        with open(self.marker(), 'w', encoding='utf-8') as handle:
+            handle.write('0\n')
+        self.assertFalse(other.resume_idle_stop(lambda: False))
+        self.wait_past_the_grace()
+        self.assertEqual(self.commands, [])
+        self.assertTrue(os.path.exists(self.marker()))
+
+    def test_one_told_to_run_always_is_never_scheduled_to_stop(self):
+        always = self.build(settings={'FAST_TRANSPORT_LIFECYCLE': 'always'})
+        self.assertFalse(always.release(lambda: False))
+        self.assertIsNone(always.idle_stop_in())
+        self.assertFalse(os.path.exists(self.marker()))
+
+    def test_starting_it_asks_whether_it_answers_once_not_twice(self):
+        # Before the start: not answering. After it: ready.
+        self.answers = [probe.ProbeResult(probe.UNREACHABLE, 'Nothing is listening'),
+                        probe.ProbeResult(probe.READY, 'Ready')]
+        ready, _ = self.service.ensure_running()
+        self.assertTrue(ready)
+        self.assertEqual(len(self.starts()), 1)
+        # One look before starting, one (with retries) by the start itself.
+        # Until 2.4.5 a third followed, repeating the question just answered.
+        self.assertEqual(self.probes, [1, 3])
+
+    def test_a_server_already_running_costs_one_question_and_no_start(self):
+        ready, _ = self.service.ensure_running()
+        self.assertTrue(ready)
+        self.assertEqual(self.starts(), [])
+        self.assertEqual(self.probes, [1])
+        # And the next job within the cache window asks nothing at all.
+        self.service.ensure_running()
+        self.assertEqual(self.probes, [1])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -203,30 +204,38 @@ class IntentionalStopWindowTests(unittest.TestCase):
 
     def test_cancel_records_intent_with_no_live_process(self):
         self.make("gone", "running")
+        # The run whose rsync has exited and whose monitor has yet to finish.
+        attempt = self.service._begin_attempt("gone")
 
         self.assertTrue(self.service.cancel_transfer("gone"))
         self.assertEqual(self.model.get("gone")["status"], "cancelled")
-        # The monitor would read this and leave the row alone.
-        self.assertEqual(self.service._take_intentional_stop("gone"), "cancelled")
+        # The monitor reads this and leaves the row alone.
+        self.assertEqual(attempt.stop, "cancelled")
 
     def test_pause_keeps_intent_with_no_live_process(self):
         self.make("gone", "running")
+        attempt = self.service._begin_attempt("gone")
 
-        ok, _message = self.service.pause_transfer("gone")
+        with patch.object(transfer_service, "STOP_WAIT_SECONDS", 0.05):
+            ok, message = self.service.pause_transfer("gone")
 
         self.assertTrue(ok)
         self.assertEqual(self.model.get("gone")["status"], "paused")
-        self.assertEqual(self.service._take_intentional_stop("gone"), "paused")
+        self.assertEqual(attempt.stop, "paused")
+        # Its monitor has not finished, and the answer says so.
+        self.assertIn("still stopping", message)
 
-    def test_a_stale_intent_does_not_leak_into_the_next_run(self):
+    def test_a_stop_belongs_to_its_run_and_cannot_reach_the_next(self):
         """What makes recording it unconditionally safe."""
         self.make("again", "running")
+        first = self.service._begin_attempt("again")
         self.service.cancel_transfer("again")
-        self.assertIsNotNone(self.service._take_intentional_stop("again"))
+        self.assertEqual(first.stop, "cancelled")
 
-        self.service._mark_intentional_stop("again", "cancelled")
-        self.service._clear_intentional_stop("again")
-        self.assertIsNone(self.service._take_intentional_stop("again"))
+        second = self.service._begin_attempt("again")
+        self.assertIsNone(second.stop)
+        self.assertEqual(first.stop, "cancelled")
+        self.assertIs(self.service.current_attempt("again"), second)
 
 if __name__ == '__main__':
     unittest.main()

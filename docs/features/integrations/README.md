@@ -350,10 +350,12 @@ Who a message pings is decided once it has somewhere to go
 
 1. **When.** The route's rule, else the notification's `default_ping`:
    `never`; `attention`, which pings only a warning or a failure; or `always`.
-   Reports of something done — Sync finished, Rename finished, Old backups
-   deleted, Synced without a stuck download — default to never; everything
-   else to attention. So by default "Sync failed" pings and "Sync finished"
-   does not, and the auto-scanner pings when it cannot close a gap or finds a
+   Reports of something done — Rename finished, Old backups deleted, Synced
+   without a stuck download — default to never; everything else to attention.
+   "Sync finished" is attention since 2.4.5: a plain finish is a success and
+   pings nobody, and the one that replaced an edited file is a warning and
+   does. So by default "Sync failed" pings and "Sync finished" does not, and
+   the auto-scanner pings when it cannot close a gap or finds a
    missed auto-sync, but not when it starts syncs.
 2. **Whom.** The people the route picked; a route that picked nobody
    explicitly pings nobody. A route that never chose uses the webhook's own

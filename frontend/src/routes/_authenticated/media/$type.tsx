@@ -26,6 +26,13 @@ interface ExploreSearch {
   view?: "local";
   /** The folder open in the Local view, inside the library. */
   path?: string;
+  /**
+   * A sync (its transfer) that replaced edited files in that folder, and the
+   * edit they lost: Edit tracks opens on those files with that edit's choices
+   * filled in. The "edited file replaced" alert links here.
+   */
+  replaced?: string;
+  job?: string;
 }
 
 const LOCAL_LIBRARIES: readonly string[] = ["movies", "tvshows", "anime"];
@@ -48,6 +55,8 @@ export const Route = createFileRoute("/_authenticated/media/$type")({
     filter: text(search.filter),
     view: search.view === "local" ? "local" : undefined,
     path: search.view === "local" ? text(search.path) : undefined,
+    replaced: search.view === "local" ? text(search.replaced) : undefined,
+    job: search.view === "local" ? text(search.job) : undefined,
   }),
   component: ExploreComponent,
 });
@@ -55,7 +64,7 @@ export const Route = createFileRoute("/_authenticated/media/$type")({
 function ExploreComponent() {
   useExploreViewport();
   const { type } = Route.useParams();
-  const { series, season, filter, view, path } = Route.useSearch();
+  const { series, season, filter, view, path, replaced, job } = Route.useSearch();
   if (view === "local" && LOCAL_LIBRARIES.includes(type)) {
     // Keyed on the library only: opening a folder keeps the tree as it was.
     return (
@@ -64,6 +73,7 @@ function ExploreComponent() {
         library={type as FileLibrary}
         path={path ?? ""}
         initialFilter={filter}
+        reapply={replaced ? { transfer: replaced, job: job ?? "" } : undefined}
       />
     );
   }

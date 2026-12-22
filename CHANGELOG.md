@@ -11,6 +11,42 @@ Newest first.
 
 ---
 
+## 2.4.5
+
+The sync engine, round two: steadier copies, less waiting, and Jellyfin kept
+in step. A sync still only adds files and replaces old versions.
+
+- **Pause and Resume are dependable.** Pause answers once the copy has really
+  stopped, and Resume carries on with the half-copied file instead of
+  starting it again.
+- **Retry and Cancel no longer collide.** Retry waits for the old copy to
+  stop. A failed copy names its reason, not just a number.
+- **A sync with nothing to copy ends at the safety check.** It closes in
+  seconds, takes no slot, and sends no message.
+- **The queue follows the route.** Three copies at once over SSH, two on the
+  fast transfer server, where one copy already fills the link. A slot is
+  handed on only when the copy before it has gone.
+- **The fast transfer server stays up for two minutes** after its last use,
+  so the safety check and the copy, and a season arriving as several syncs,
+  share one start.
+- **The ready check asks Sonarr alone.** A slow TMDB no longer reads as
+  "Sonarr did not answer".
+- **Jellyfin scans the library when files arrive**: after a sync, an upload
+  in Explore, or Edit tracks. Many arrivals become one scan. There is a
+  switch for it in the Jellyfin connection.
+- **A file being watched is not replaced.** The sync waits at the safety
+  check and asks Jellyfin every minute; Go now skips the wait. A file someone
+  starts during the copy stays, and a follow-up sync moves it later.
+- **A sync that replaces a file you edited says so.** The safety check names
+  it before the copy, "Sync finished" arrives as a warning, and an alert
+  offers Re-apply last edit for every file that lost its edit.
+- **Edited files no longer look out of sync.** The Library tab and the safety
+  check read a file whose tracks you edited as the file it was made from.
+- **An upgrade ends with a clear result**: "Transfer completed. 2 old
+  versions moved to Backups."
+- **File history in Explore.** A file's details have a History tab and Get a
+  fresh copy.
+
 ## 2.4.4
 
 The download clients, round two: more to see before deciding what goes.

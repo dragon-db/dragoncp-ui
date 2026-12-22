@@ -147,7 +147,8 @@ export interface RunDetail extends RunSummary {
   source_path: string | null;
   dest_path: string | null;
   operation_type: string | null;
-  ready_mode: "ask" | "timer" | null;
+  /** "playback": past the ready check, waiting for someone to stop watching a file. */
+  ready_mode: "ask" | "timer" | "playback" | null;
   checks_made: number | null;
   timer_due_at: string | null;
   ready_deadline_at: string | null;

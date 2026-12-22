@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from activity_log import record
 from actor import current_actor
 from services.connectors.events import headline
+from services.media_files import replaced_edits
 from models.alert import DISMISSED, DONE, OPEN, WRONG, AlertStore
 
 log = logging.getLogger('dragoncp.alerts')
@@ -30,6 +31,9 @@ FAILURE = 'failure'
 
 #: How long a dismissed alert for a recurring condition stays quiet.
 QUIET_AFTER_DISMISS = timedelta(hours=24)
+
+#: Re-apply links on one "edited file replaced" alert: one per folder and edit.
+REAPPLY_GROUPS = 5
 
 #: What each action is called on a button.
 ACTION_LABELS = {
@@ -63,6 +67,7 @@ KINDS = {
     'fast_route_failed': 'Fast transfers',
     'titles_ready': 'Titles ready',
     'storage': 'Storage',
+    'edit_replaced': 'Edited file replaced',
 }
 
 
@@ -419,6 +424,48 @@ class AlertService:
             actions=('dismiss',) if restore else ('retry', 'mark_done', 'dismiss'),
             data={'transfer_id': run.get('transfer_id')},
             # The failure itself was announced by the pipeline's Tell stage.
+            announce_event=None)
+
+    def edit_replaced(self, run: Dict[str, Any], items: Sequence[Dict[str, Any]],
+                      by_hand: bool = False) -> None:
+        """A sync replaced a file whose tracks were edited here (2.4.5).
+
+        Not announced from here: the sync's own "finished" message carries it
+        (one message, not two). `data.reapply` is what the page needs to open
+        Edit tracks on the new files with the earlier choices filled in: one
+        entry per folder and per edit that was lost, each with its files, so
+        twelve episodes edited together are re-applied together and an episode
+        edited on its own keeps its own choices.
+        """
+        items = list(items or [])
+        if not items:
+            return
+        label = _run_label(run)
+        groups: List[Dict[str, Any]] = []
+        by_key: Dict[Any, Dict[str, Any]] = {}
+        for item in items:
+            name = item.get('name') or ''
+            if not name or not item.get('media_type'):
+                continue
+            key = (item['media_type'], item.get('folder') or '', item.get('edit_job_id') or '')
+            group = by_key.get(key)
+            if group is None:
+                group = by_key[key] = {'media_type': key[0], 'path': key[1], 'job': key[2],
+                                       'files': []}
+                groups.append(group)
+            group['files'].append(name)
+        self.raise_alert(
+            'edit_replaced',
+            f"A sync replaced {replaced_edits.count_text(len(items))}: {label}",
+            '\n'.join(replaced_edits.lines(items)),
+            INFO if by_hand else WARNING,
+            dedupe_key=f"edit_replaced:{run.get('transfer_id') or run['run_id']}",
+            run_id=run['run_id'], transfer_id=run.get('transfer_id'),
+            unit_key=run.get('unit_key'), actions=('dismiss',),
+            data={'transfer_id': run.get('transfer_id'),
+                  'files': [item.get('rel_path') for item in items][:50],
+                  'reapply': [dict(group, files=group['files'][:50])
+                              for group in groups[:REAPPLY_GROUPS]]},
             announce_event=None)
 
     def fast_route_failed(self, transfer: Dict[str, Any], return_code: int,

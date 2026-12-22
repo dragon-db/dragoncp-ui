@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Dict, List, Optional, Set, Tuple
 
 from security import PathTraversalError
+from services import transfer_resume
 
 from .identity import (
     SlotIdentity,
@@ -41,7 +42,7 @@ from .identity import (
 from .layout import BackupLayout, BackupPathNotConfigured, utc_now
 
 # Files rsync leaves behind that are not displaced media.
-_PARTIAL_DIR = '.rsync-partial'
+_FRAGMENT_DIRS = transfer_resume.FRAGMENT_DIRS
 
 
 @dataclass
@@ -89,13 +90,18 @@ class BackupSorter:
     # ---- entry point ------------------------------------------------------
 
     def sort_transfer(self, transfer: Dict, reason: str = 'sync_replace',
-                      moment: Optional[datetime] = None) -> SortResult:
+                      moment: Optional[datetime] = None,
+                      keep_fragments: bool = False) -> SortResult:
         """
         Sort everything a transfer displaced.
 
         `transfer` needs `transfer_id`, `media_type` and `dest_path`. The
         destination is what turns a staging-relative path back into a
         library-relative one, which is what identity is derived from.
+
+        `keep_fragments` leaves the half-copied pieces (and so the staging
+        folder) in place: the copy failed or was cancelled, and a retry
+        continues from them.
         """
         result = SortResult()
         transfer_id = transfer.get('transfer_id') or ''
@@ -148,7 +154,7 @@ class BackupSorter:
                 result.captures.append(capture)
                 result.unsorted_count = len(capture.files)
 
-        self._cleanup_staging(staging, result)
+        self._cleanup_staging(staging, result, keep_fragments)
         return result
 
     # ---- grouping ---------------------------------------------------------
@@ -204,10 +210,11 @@ class BackupSorter:
         unknown: List[Dict] = []
 
         for root, dirs, filenames in os.walk(staging):
-            # rsync's partial directory holds in-flight fragments of files that
-            # are still arriving, not displaced copies. Indexing them as
-            # backups was listing half-downloads as recoverable media.
-            dirs[:] = [d for d in dirs if d != _PARTIAL_DIR]
+            # rsync's partial directory, and the folder a resume starts from,
+            # hold in-flight fragments of files that are still arriving, not
+            # displaced copies. Indexing them as backups was listing
+            # half-downloads as recoverable media.
+            dirs[:] = [d for d in dirs if d not in _FRAGMENT_DIRS]
 
             for filename in filenames:
                 full = os.path.join(root, filename)
@@ -401,24 +408,31 @@ class BackupSorter:
         parsed = parse_capture_id(capture_id)
         return parsed[0] if parsed else utc_now()
 
-    def _cleanup_staging(self, staging: str, result: SortResult) -> None:
+    def _cleanup_staging(self, staging: str, result: SortResult,
+                         keep_fragments: bool = False) -> None:
         """
         Remove the staging folder once it holds nothing worth keeping.
 
-        Anything still in `.rsync-partial` is an in-flight fragment, so its
-        presence must not keep the folder alive forever — but a file left
-        directly in staging means the sort did not finish, and that folder is
-        deliberately preserved for the next run to pick up.
+        A file left directly in staging means the sort did not finish, and that
+        folder is deliberately preserved for the next run to pick up.
+
+        Half-copied pieces (`.rsync-partial`, `.resume`) are in-flight
+        fragments. After a copy that finished they are spent and go with the
+        folder. After one that failed or was cancelled (`keep_fragments`) they
+        are what a retry continues from, so they and the folder stay; until
+        2.4.5 they were removed here, and every retry sent the file again from
+        its first byte. Ones nobody comes back for are removed after
+        `transfer_resume.KEEP_DAYS` (`BackupsService.sweep_stale_fragments`).
         """
         if not os.path.isdir(staging):
             return
 
+        if keep_fragments and transfer_resume.has_fragments(staging):
+            return
+        transfer_resume.discard_fragments(staging)
+
         leftovers = []
         for root, dirs, files in os.walk(staging):
-            if os.path.basename(root) == _PARTIAL_DIR:
-                dirs[:] = []
-                continue
-            dirs[:] = [d for d in dirs if d != _PARTIAL_DIR]
             leftovers.extend(os.path.join(root, f) for f in files)
 
         if leftovers:

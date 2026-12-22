@@ -1483,6 +1483,22 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
         mediaType={mediaType}
         title={activeSeries?.name ?? selectedSeries ?? ""}
         episode={details}
+        onFreshCopy={
+          details && selectedSeries && selectedSeason
+            ? () => {
+                // The usual Replace review, for this one file: the copy here
+                // goes to Backups and the remote one is fetched.
+                setDetailsOpen(false);
+                openPlan({
+                  media_type: mediaType,
+                  operation: "replace",
+                  folder: selectedSeries,
+                  season: selectedSeason,
+                  codes: [details.code],
+                });
+              }
+            : undefined
+        }
       />
 
       <PlanDialog

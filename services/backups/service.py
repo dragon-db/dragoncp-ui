@@ -21,6 +21,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from env_flags import test_mode_enabled
 
+from services import transfer_resume
 from .identity import (
     SlotIdentity, identify, media_type_for_library, new_capture_id, parse_capture_id,
 )
@@ -121,13 +122,26 @@ class BackupsService:
         # anything it displaces is generated filler with no identity. Sorting it
         # would fill the unsorted bucket with `simulation_1.bin` and leave rows
         # the simulation cleanup — which deletes by `is_simulation` — cannot
-        # reach. Clear the staging folder and record nothing.
+        # reach. Its staging folder is inside the sandbox too
+        # (`simulation_service.simulation_staging_dir`): removed when the copy
+        # finishes, kept after a failure or a cancel so a retry can continue
+        # the half-copied file, as a real transfer's is.
         if transfer.get('is_simulation'):
-            self.discard_staging(transfer_id)
+            if transfer.get('status') == 'completed':
+                from services.simulation_service import simulation_staging_dir
+                try:
+                    shutil.rmtree(simulation_staging_dir(transfer_id), ignore_errors=True)
+                except Exception as error:  # noqa: BLE001 - housekeeping only
+                    print(f"⚠️  Could not clear the simulation's staging folder: {error}")
             return summary
 
+        # A copy that failed or was cancelled can be retried, and the retry
+        # continues from the half-copied pieces, so they stay.
+        keep_fragments = transfer.get('status') in ('failed', 'cancelled')
+
         try:
-            result: SortResult = self.sorter.sort_transfer(transfer, reason=reason)
+            result: SortResult = self.sorter.sort_transfer(
+                transfer, reason=reason, keep_fragments=keep_fragments)
         except BackupPathNotConfigured as error:
             summary['errors'].append(str(error))
             return summary
@@ -387,6 +401,37 @@ class BackupsService:
     def staging_dir(self, transfer_id: str) -> str:
         """Where rsync should send displaced files for this transfer."""
         return self.layout.staging_dir(transfer_id)
+
+    def sweep_stale_fragments(self) -> Dict:
+        """
+        Remove half-copied pieces of copies that failed or were cancelled and
+        were never retried, once they are older than
+        `transfer_resume.KEEP_DAYS`.
+
+        Never in test mode: this instance and production can share one Backups
+        folder, and the staging folders of the other are not this one's to
+        judge. A transfer that is waiting, copying or paused keeps its pieces
+        however old they are.
+        """
+        if test_mode_enabled():
+            return {'folders': 0, 'bytes': 0}
+        try:
+            root = self.layout.staging_root()
+        except Exception:  # noqa: BLE001 - nothing configured, nothing to sweep
+            return {'folders': 0, 'bytes': 0}
+
+        active = set(getattr(self.transfer_model, 'ACTIVE_STATUSES',
+                             ('running', 'pending', 'queued', 'paused')))
+
+        def is_active(transfer_id: str) -> bool:
+            row = self.transfer_model.get(transfer_id)
+            return bool(row) and row.get('status') in active
+
+        removed = transfer_resume.sweep_stale(root, is_active)
+        if removed['folders']:
+            print(f"🧹 Removed the half-copied pieces of {removed['folders']} old "
+                  f"transfer(s) ({removed['bytes']} bytes)")
+        return removed
 
     def discard_staging(self, transfer_id: str) -> None:
         """Throw a transfer's staging folder away without indexing anything."""

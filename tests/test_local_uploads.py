@@ -264,6 +264,74 @@ class TakeTests(Base):
         # A subtitle is not a video: file history has nothing to learn.
         self.assertEqual(self.history.arrived_files, [])
 
+    # -- Jellyfin is told (2.4.5) ---------------------------------------------
+
+    def jellyfin(self, asked=True, wanted=True,
+                 message='Jellyfin will be asked to scan "Shows" in a moment.'):
+        from services.jellyfin import refresh
+
+        class Refresher:
+            paths = []
+
+            def request(self, local_path, on_result=None):
+                self.paths.append(local_path)
+                return refresh.Answer(asked, message, 'Shows', wanted)
+
+        refresher = Refresher()
+        refresh.configure(refresher)
+        self.addCleanup(refresh.configure, None)
+        return refresher
+
+    def test_an_uploaded_subtitle_has_jellyfin_scan_its_library(self):
+        refresher = self.jellyfin()
+        name = f'{EPISODE}.en.srt'
+        got = self.take(self.service(), name, SRT)
+        self.assertEqual(refresher.paths, [os.path.join(self.season, name)])
+        self.assertEqual(got['jellyfin'], 'Jellyfin will be asked to scan "Shows" in a moment.')
+        self.assertEqual(got['message'], f"Saved in {got['where']}.")
+
+    def test_each_file_of_an_upload_asks_and_the_refresher_makes_it_one_scan(self):
+        refresher = self.jellyfin()
+        for code in ('en', 'fr', 'de'):
+            self.take(self.service(), f'{EPISODE}.{code}.srt', SRT)
+        self.assertEqual(len(refresher.paths), 3)
+
+    def test_with_jellyfin_switched_off_the_result_says_nothing_about_it(self):
+        self.jellyfin(asked=False, wanted=False, message='Jellyfin was not told: it is '
+                                                         'switched off or not set up.')
+        got = self.take(self.service(), f'{EPISODE}.en.srt', SRT)
+        self.assertEqual(got['jellyfin'], '')
+
+    def test_a_scan_that_could_not_be_asked_for_is_said(self):
+        self.jellyfin(asked=False, message='Jellyfin was not told: Could not reach Jellyfin.')
+        got = self.take(self.service(), f'{EPISODE}.en.srt', SRT)
+        self.assertIn('Could not reach Jellyfin', got['jellyfin'])
+        self.assertTrue(os.path.exists(os.path.join(self.season, f'{EPISODE}.en.srt')),
+                        'the upload is kept whatever Jellyfin says')
+
+    def test_trouble_asking_jellyfin_never_fails_an_upload(self):
+        from services.jellyfin import refresh
+
+        class Broken:
+            def request(self, local_path, on_result=None):
+                raise RuntimeError('boom')
+
+        refresh.configure(Broken())
+        self.addCleanup(refresh.configure, None)
+        got = self.take(self.service(), f'{EPISODE}.en.srt', SRT)
+        self.assertEqual(got['jellyfin'], '')
+        self.assertTrue(os.path.exists(os.path.join(self.season, f'{EPISODE}.en.srt')))
+
+    def test_a_refused_upload_asks_jellyfin_nothing(self):
+        refresher = self.jellyfin()
+        with self.assertRaises(Refused):
+            self.take(self.service(), f'{EPISODE}.en.srt', b'MZ' + b'\x00' * 64)
+        self.assertEqual(refresher.paths, [])
+
+    def test_with_no_refresher_an_upload_goes_as_before(self):
+        got = self.take(self.service(), f'{EPISODE}.en.srt', SRT)
+        self.assertEqual(got['jellyfin'], '')
+
     def test_a_video_is_told_to_file_history(self):
         data = MKV + os.urandom(3 * 1024 * 1024)
         self.take(self.service(), 'Example Show - S01E02 - Second.mkv', data)
@@ -402,6 +470,7 @@ class TakeTests(Base):
         got = service.uploads.take('tvshows', SEASON, 'new.mkv', len(data), stream.read)
         self.assertTrue(got['rehearsal'])
         self.assertIn('Nothing was saved', got['message'])
+        self.assertEqual(got['jellyfin'], '', 'no refresher here: nothing to say')
         self.assertEqual(stream.tell(), len(data))
         self.assertEqual(self.names(), [f'{EPISODE}.mkv'])
         self.assertEqual(self.recorded[-1][0][0], 'files.rehearsal')

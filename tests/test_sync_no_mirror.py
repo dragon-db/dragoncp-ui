@@ -44,6 +44,8 @@ from tests.test_transfer_routing import FakeConfig as TransferConfig
 
 OLD_E01 = 'Example Show - S01E01 - Alpha [WEBDL-1080p].mkv'
 NEW_E01 = 'Example Show - S01E01 - Alpha [Bluray-1080p].mkv'
+OLD_E02 = 'Example Show - S01E02 - Bravo [WEBDL-1080p].mkv'
+NEW_E02 = 'Example Show - S01E02 - Bravo [Bluray-1080p].mkv'
 E02 = 'Example Show - S01E02 - Bravo [WEBDL-1080p].mkv'
 E11 = 'Example Show - S01E11 - Kilo [WEBDL-1080p].mkv'
 
@@ -515,6 +517,7 @@ class CoordinatorStepTests(unittest.TestCase):
         self.me.transfer_model.get.side_effect = lambda _id: dict(self.transfer)
         self.me.sync_engine.replace_plan_for.return_value = self.plan
         self.me._staging_dir.return_value = self.staging
+        self.me._result_line = TransferCoordinator._result_line
 
     def run_step(self, test_mode=False):
         with patch('services.transfer_coordinator.test_mode_enabled', return_value=test_mode):
@@ -526,6 +529,60 @@ class CoordinatorStepTests(unittest.TestCase):
         self.assertEqual(names(self.dest), [NEW_E01])
         self.me.transfer_model.add_log.assert_called_once_with('t1', REPLACED_PREFIX + OLD_E01)
         self.me.sync_engine.note_replacements.assert_called_once()
+
+    # -- the transfer's last message (2.4.5) ---------------------------------
+    # Each "Old version moved to Backups: <file>" line is written through the
+    # transfer's log, which made the last of them the transfer's final message
+    # and, from there, the result of the whole sync.
+
+    def last_message(self):
+        updates = [call.args[1] for call in self.me.transfer_model.update.call_args_list
+                   if 'progress' in call.args[1]]
+        self.assertTrue(updates, 'the final message was never set')
+        return updates[-1]['progress']
+
+    def test_an_upgrade_ends_with_a_result_not_with_its_last_step(self):
+        self.transfer['progress'] = 'Transfer completed successfully!'
+        self.run_step()
+        self.assertEqual(self.last_message(),
+                         'Transfer completed. 1 old version moved to Backups.')
+
+    def test_the_result_counts_every_old_version_moved(self):
+        write(os.path.join(self.dest, OLD_E02), 'old')
+        self.plan = plan([NEW_E01, NEW_E02], [OLD_E01, OLD_E02], media_type='tvshows',
+                         dest_path=self.dest)
+        self.plan['planned_at'] = time.time() - 60
+        self.me.sync_engine.replace_plan_for.return_value = self.plan
+        write(os.path.join(self.dest, NEW_E02), 'new')
+        self.transfer['progress'] = 'Transfer completed successfully!'
+        self.run_step()
+        self.assertEqual(self.last_message(),
+                         'Transfer completed. 2 old versions moved to Backups.')
+
+    def test_an_old_version_left_behind_is_in_the_result(self):
+        # The plan paired it with a file that never arrived.
+        os.remove(os.path.join(self.dest, NEW_E01))
+        self.transfer['progress'] = 'Transfer completed successfully!'
+        self.run_step()
+        self.assertEqual(self.last_message(),
+                         'Transfer completed. 1 old version left in place.')
+
+    def test_the_file_lines_stay_in_the_log(self):
+        self.transfer['progress'] = 'Transfer completed successfully!'
+        self.run_step()
+        self.me.transfer_model.add_log.assert_called_once_with('t1', REPLACED_PREFIX + OLD_E01)
+
+    def test_a_rehearsal_keeps_saying_it_was_a_rehearsal(self):
+        said = 'Test mode: nothing was transferred (rsync ran as a dry run)'
+        self.transfer['progress'] = said
+        self.run_step(test_mode=True)
+        self.assertEqual(self.last_message(), said)
+
+    def test_a_sync_with_nothing_to_replace_keeps_its_own_message(self):
+        self.me.sync_engine.replace_plan_for.return_value = None
+        self.transfer['progress'] = 'Transfer completed successfully!'
+        self.run_step()
+        self.me.transfer_model.update.assert_not_called()
 
     def assert_untouched(self):
         self.assertEqual(names(self.dest), sorted([OLD_E01, NEW_E01]))

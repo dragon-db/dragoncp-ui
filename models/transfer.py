@@ -172,6 +172,18 @@ class Transfer:
                 return transfer
             return None
     
+    def transports(self, transfer_ids: List[str]) -> Dict[str, Optional[str]]:
+        """Which route each of these transfers is on, without loading their logs."""
+        ids = [tid for tid in transfer_ids if tid]
+        if not ids:
+            return {}
+        marks = ','.join('?' for _ in ids)
+        with self.db.get_connection() as conn:
+            rows = conn.execute(
+                f'SELECT transfer_id, transport FROM transfers WHERE transfer_id IN ({marks})',
+                ids).fetchall()
+        return {row['transfer_id']: row['transport'] for row in rows}
+
     def _columns_except_logs(self, conn) -> List[str]:
         """Column names for a listing query, cached per process."""
         if self._list_columns is None:
