@@ -108,7 +108,8 @@ A copy that then fails on it — the server dies, the connection drops, or the
 server refuses the files as in [§12](#12-what-broke-in-august-2026) — runs
 again **once, over SSH, as the same transfer**: same flags, same backup folder,
 same partial folder, so files already copied are skipped and a half-copied one
-carries on. It is not retried when rsync was stopped on purpose — pause,
+carries on (a resumed run is two commands, each with its own SSH stand-in; see
+[transfers](../transfers/README.md#7-pause-and-resume)). It is not retried when rsync was stopped on purpose — pause,
 cancel, or a signal (exit 19 or 20). A failure over SSH is final.
 
 The two dry runs (the safety check and Explore's rehearsal) do the same: one

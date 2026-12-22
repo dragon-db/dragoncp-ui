@@ -18,6 +18,9 @@ Pinned here:
   * the queue slot, the folder and the transfer server stay with a copy until
     its rsync has gone, and are released the moment it has;
   * a resumed or retried copy continues the half-copied file (with real rsync);
+  * a half-copied file is never put in place unchecked: it is finished by a
+    pass of its own that rsync verifies, before the transfer's ordinary
+    command runs, and no other file is compared any differently for it;
   * the half-copied pieces survive a failed or cancelled copy, are never
     indexed as backups, and are removed when nobody comes back for them;
   * a failure says why, in rsync's words.
@@ -43,7 +46,8 @@ from services import transfer_resume  # noqa: E402
 from services.backups.layout import BackupLayout  # noqa: E402
 from services.backups.sorter import BackupSorter  # noqa: E402
 from services.simulation_service import simulation_root  # noqa: E402
-from services.transfer_service import CopyAttempt, TransferService  # noqa: E402
+from services.transfer_service import (  # noqa: E402
+    SSH, CopyAttempt, TransferRoute, TransferService)
 from tests.test_test_mode_sync_paths import REMOTE_TV, RealCoordinatorTestCase  # noqa: E402
 from services.sync_engine import stages as S  # noqa: E402
 from services.sync_engine.engine import SyncRequest  # noqa: E402
@@ -392,14 +396,23 @@ class ResumeContinuesTheFileTests(unittest.TestCase):
         self.assertGreater(kept[1], kept[0])
         self.assertGreater(kept[2], kept[1])
 
-        # The first run was a plain copy; each resume continued the kept file.
-        self.assertIn('--whole-file', self.commands[0])
-        self.assertNotIn('--copy-dest', self.commands[0])
-        for command in self.commands[1:]:
+        # The first run was a plain copy. Each resume began with a pass that
+        # continues the kept file and verifies it; the last one, which was not
+        # paused, then ran the plain copy again for everything else.
+        plain = self.commands[0]
+        self.assertIn('--whole-file', plain)
+        self.assertIn('--size-only', plain)
+        self.assertNotIn('--copy-dest', plain)
+        self.assertEqual(len(self.commands), 5, self.commands)
+        for command in self.commands[1:4]:
             self.assertNotIn('--whole-file', command)
+            self.assertNotIn('--size-only', command)
             self.assertIn('--no-whole-file', command)
+            self.assertIn('--ignore-times', command)
+            self.assertIn('--files-from', command)
             self.assertEqual(command[command.index('--copy-dest') + 1],
                              transfer_resume.resume_dir(self.staging))
+        self.assertEqual(self.commands[4], plain)
 
         with open(os.path.join(self.source, EPISODE), 'rb') as a, \
                 open(os.path.join(self.dest, EPISODE), 'rb') as b:
@@ -407,8 +420,13 @@ class ResumeContinuesTheFileTests(unittest.TestCase):
 
         logs = self.model.row['logs']
         self.assertEqual(sum('Continuing 1 half-copied file' in line for line in logs), 3)
+        self.assertEqual(sum('Half-copied files finished and checked' in line
+                             for line in logs), 1)
         matched = [line for line in logs if line.startswith('Matched data:')]
-        self.assertTrue(matched and not matched[-1].startswith('Matched data: 0 '), matched)
+        # The last resume pass reused what was here; the plain copy after it
+        # had nothing left to send.
+        self.assertEqual(len(matched), 2, matched)
+        self.assertFalse(matched[0].startswith('Matched data: 0 '), matched)
         # rsync never had to throw its work away.
         self.assertFalse(any('failed verification' in line for line in logs))
 
@@ -417,12 +435,20 @@ class ResumeContinuesTheFileTests(unittest.TestCase):
 class AHalfCopiedFileIsNeverTheFinishedOneTests(unittest.TestCase):
     """
     The remote file changed between two attempts, and is now exactly as long
-    as the piece that was kept. rsync's quick check then takes the piece for
-    the finished file: it copies it into the library unchecked, names it
-    nowhere and exits 0. Real rsync, real bytes.
+    as the piece that was kept. Given a basis folder and a comparison by size,
+    rsync takes the piece for the finished file: it copies it into the library
+    unchecked, names it nowhere and exits 0.
+
+    So the half-copied files get a pass of their own, which rsync verifies,
+    and the ordinary command never sees a basis folder. Real rsync, real
+    bytes, and the service's own commands. Wherever it says "nobody watching",
+    the command is run by itself: nothing of DragonCP reads its output, waits
+    for it or tidies up after it.
     """
 
-    KEPT = 1024 * 1024          # what the starting point holds
+    KEPT = 1024 * 1024          # what the half-copied piece holds
+    SECOND = 'Example Show - S01E02 - Second.mkv'
+    THIRD = 'Example Show - S01E03 - Third.mkv'
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -434,16 +460,32 @@ class AHalfCopiedFileIsNeverTheFinishedOneTests(unittest.TestCase):
         os.makedirs(self.source)
         os.makedirs(self.dest)
         os.makedirs(transfer_resume.partial_dir(self.staging))
-        self.model = FakeModel(status='pending', is_simulation=1, simulation_bwlimit=100000)
-        self.service = TransferService(FakeConfig(), MagicMock(), self.model, None, None)
+        self.service, self.model = self.a_service()
 
-    def half_copied(self, data, name=EPISODE):
-        with open(os.path.join(transfer_resume.partial_dir(self.staging), name), 'wb') as handle:
+    @staticmethod
+    def a_service():
+        model = FakeModel(status='pending', is_simulation=1, simulation_bwlimit=100000)
+        return TransferService(FakeConfig(), MagicMock(), model, None, None), model
+
+    def half_copied(self, data, name=EPISODE, staging=None):
+        folder = transfer_resume.partial_dir(staging or self.staging)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, name), 'wb') as handle:
             handle.write(data)
 
-    def remote(self, data, name=EPISODE):
-        with open(os.path.join(self.source, name), 'wb') as handle:
+    def remote(self, data, name=EPISODE, when=None):
+        path = os.path.join(self.source, name)
+        with open(path, 'wb') as handle:
             handle.write(data)
+        if when:
+            os.utime(path, (when, when))
+
+    def here(self, data, name, when=None):
+        path = os.path.join(self.dest, name)
+        with open(path, 'wb') as handle:
+            handle.write(data)
+        if when:
+            os.utime(path, (when, when))
 
     def arrived(self, name=EPISODE):
         path = os.path.join(self.dest, name)
@@ -452,7 +494,36 @@ class AHalfCopiedFileIsNeverTheFinishedOneTests(unittest.TestCase):
         with open(path, 'rb') as handle:
             return handle.read()
 
+    def planned(self, staging=None):
+        """What the service starts for this transfer, and what it runs after:
+        (first command, the rest or None). Nothing is run."""
+        service, model = self.a_service()
+        process = MagicMock()
+        process.pid = 4242
+        process.poll.return_value = None
+        with patch('services.transfer_service.subprocess.Popen', return_value=process) as popen, \
+                patch('services.transfer_service.threading.Thread'):
+            self.assertTrue(service.start_rsync_process(
+                't1', self.source, self.dest, 'folder', staging or self.staging))
+        self.logged = list(model.row['logs'])
+        return popen.call_args[0][0], service.current_attempt('t1').rest
+
+    @staticmethod
+    def alone(command):
+        """Run one command with nobody watching it."""
+        return subprocess.run(command, capture_output=True, text=True)
+
+    @staticmethod
+    def reused(result):
+        """How many bytes rsync took from what was already here."""
+        line = [line for line in result.stdout.splitlines()
+                if line.startswith('Matched data:')][0]
+        figure = line.split()[2].replace(',', '')
+        scale = {'K': 1000, 'M': 1000 ** 2, 'G': 1000 ** 3}.get(figure[-1])
+        return int(float(figure[:-1]) * scale) if scale else int(figure)
+
     def copy(self):
+        """The whole transfer through the service, to its end."""
         self.model.update('t1', {'status': 'pending'})
         self.assertTrue(self.service.start_rsync_process(
             't1', self.source, self.dest, 'folder', self.staging))
@@ -460,189 +531,433 @@ class AHalfCopiedFileIsNeverTheFinishedOneTests(unittest.TestCase):
         self.assertTrue(attempt.done.wait(60), 'the copy did not end')
         return attempt
 
-    def rsync(self, *extra):
-        """The folder sync's own flags, straight to rsync, with the resume applied."""
-        files = transfer_resume.adopt_partials(self.staging, [], self.dest)
-        command = ['rsync', '-av', '--backup', '--backup-dir', self.staging, '--update',
-                   '--partial', '--partial-dir', transfer_resume.partial_dir(self.staging),
-                   '--size-only', '--no-checksum', '--whole-file', '--stats', '--no-motd',
-                   *extra]
-        command = transfer_resume.apply_resume(command, self.staging, files)
-        return subprocess.run(command + [self.source + '/', self.dest + '/'],
-                              capture_output=True, text=True)
+    def old_style(self, *flags):
+        """A basis folder on a command that compares by size: what 2.4.5 ran first."""
+        return ['rsync', '-av', '--backup', '--backup-dir', self.staging, '--update',
+                '--partial', '--partial-dir', transfer_resume.partial_dir(self.staging),
+                '--size-only', '--no-checksum', '--no-whole-file', '--copy-dest',
+                transfer_resume.resume_dir(self.staging), '--stats', '--no-motd', *flags,
+                self.source + '/', self.dest + '/']
 
-    def test_rsync_alone_installs_the_piece_and_it_is_recognised(self):
-        # What rsync does, so the guard below is not testing a guess.
-        self.half_copied(b'A' * (self.KEPT + 1))
+    # ---- the hazard, so that what follows is not testing a guess -------------
+
+    def test_rsync_given_a_basis_folder_and_size_only_installs_the_piece(self):
+        self.half_copied(b'A' * self.KEPT)
         new = os.urandom(self.KEPT)
         self.remote(new)
-        result = self.rsync()
+        transfer_resume.adopt_partials(self.staging, [], self.dest)
+        result = self.alone(self.old_style())
         self.assertEqual(result.returncode, 0)
-        self.assertNotEqual(self.arrived(), new)              # the wrong bytes, exit 0
+        self.assertEqual(self.arrived(), b'A' * self.KEPT)    # the wrong bytes, exit 0
         self.assertNotIn(EPISODE, result.stdout)              # and not a word about it
-        self.assertEqual(transfer_resume.unverified_installs(self.staging, self.dest),
-                         [EPISODE])
-        self.assertEqual(transfer_resume.remove_unverified(self.staging, self.dest), [EPISODE])
-        self.assertIsNone(self.arrived())
-        self.assertEqual(transfer_resume.resume_files(self.staging), [])
+        # --ignore-times does not help while --size-only is there.
+        os.unlink(os.path.join(self.dest, EPISODE))
+        self.alone(self.old_style('--ignore-times'))
+        self.assertEqual(self.arrived(), b'A' * self.KEPT)
 
-    def test_the_copy_does_not_end_as_a_success_and_the_wrong_file_is_gone(self):
-        self.half_copied(b'A' * (self.KEPT + 1))
-        new = os.urandom(self.KEPT)
-        self.remote(new)
+    def test_such_a_command_is_refused_before_it_is_run(self):
+        for command in (self.old_style(), self.old_style('--ignore-times'),
+                        ['rsync', '-av', '--copy-dest', 'x', 'a/', 'b/'],
+                        ['rsync', '-av', '--ignore-times', '--checksum', '--copy-dest=x', 'a/', 'b/'],
+                        ['rsync', '-av', '--ignore-times', '--whole-file', '--copy-dest', 'x',
+                         'a/', 'b/']):
+            with self.assertRaises(transfer_resume.NotVerified, msg=command):
+                transfer_resume.check_verified(command)
+        # A command with no basis folder is none of its business.
+        transfer_resume.check_verified(['rsync', '-av', '--size-only', '--whole-file', 'a/', 'b/'])
 
-        attempt = self.copy()
-        self.assertEqual(attempt.outcome, 'failed')
-        self.assertEqual(attempt.unverified, [EPISODE])
-        self.assertEqual(self.model.row['status'], 'failed')
-        self.assertEqual(self.model.row['progress'], transfer_service.UNVERIFIED_RESUME_MESSAGE)
-        self.assertNotIn('completed', self.model.statuses())
-        self.assertIsNone(self.arrived())                     # nothing wrong is left
-        self.assertEqual(transfer_resume.resume_files(self.staging), [])
-        self.assertTrue(any('put the half-copied file in place unchecked' in line
-                            for line in self.model.row['logs']))
+    # ---- the service's own command, with nobody watching ---------------------
 
-        # The retry has nothing to continue from and copies the file whole.
-        attempt = self.copy()
-        self.assertEqual(attempt.outcome, 'completed')
-        self.assertEqual(self.arrived(), new)
-
-    def test_one_left_behind_when_dragoncp_stopped_is_removed_by_the_next_attempt(self):
-        # rsync put the piece in place, and DragonCP stopped before it could
-        # take it out again. The file has the right length, so rsync alone
-        # would skip it for good.
-        self.half_copied(b'A' * (self.KEPT + 1))
-        new = os.urandom(self.KEPT)
-        self.remote(new)
-        self.assertEqual(self.rsync().returncode, 0)
-        self.assertNotEqual(self.arrived(), new)
-        self.assertEqual(self.rsync().returncode, 0)
-        self.assertEqual(self.arrived(), new, 'the next attempt removed it and copied it whole')
-        self.assertEqual(transfer_resume.resume_files(self.staging), [])
-
-    def test_the_service_does_the_same_after_a_restart(self):
-        self.half_copied(b'A' * (self.KEPT + 1))
-        new = os.urandom(self.KEPT)
-        self.remote(new)
-        self.assertEqual(self.rsync().returncode, 0)          # and then DragonCP stopped
-        self.assertNotEqual(self.arrived(), new)
-        attempt = self.copy()
-        self.assertEqual(attempt.outcome, 'completed')
-        self.assertEqual(self.arrived(), new)
-
-    def test_one_that_cannot_be_removed_stops_the_copy_from_starting(self):
-        self.half_copied(b'A' * (self.KEPT + 1))
-        self.remote(os.urandom(self.KEPT))
-        self.assertEqual(self.rsync().returncode, 0)
-        wrong = self.arrived()
-        self.model.update('t1', {'status': 'pending'})
-        with patch('services.transfer_resume.os.unlink', side_effect=OSError('read-only')), \
-                patch('services.transfer_service.subprocess.Popen') as popen:
-            self.assertFalse(self.service.start_rsync_process(
-                't1', self.source, self.dest, 'folder', self.staging))
-        popen.assert_not_called()
-        self.assertEqual(self.model.row['status'], 'failed')
-        self.assertIn('could not be removed', self.model.row['progress'])
-        self.assertEqual(self.arrived(), wrong, 'said, not hidden')
-
-    def test_it_is_taken_out_while_the_copy_is_still_running(self):
-        # A second, large file keeps rsync busy after the first was installed.
-        self.half_copied(b'A' * (self.KEPT + 1))
-        self.remote(os.urandom(self.KEPT))
-        self.remote(os.urandom(24 * 1024 * 1024), 'Example Show - S01E02 - Second.mkv')
-        self.model.update('t1', {'simulation_bwlimit': 4000})
-        with patch.object(transfer_service, 'RESUME_CHECK_INTERVAL', 0.2):
-            self.model.update('t1', {'status': 'pending'})
-            self.assertTrue(self.service.start_rsync_process(
-                't1', self.source, self.dest, 'folder', self.staging))
-            attempt = self.service.current_attempt('t1')
-            wait_for(lambda: attempt.unverified, timeout=20,
-                     message='the unchecked file to be noticed')
-            self.assertTrue(attempt.alive, 'noticed only when the copy had ended')
-            self.assertIsNone(self.arrived())
-            self.assertTrue(attempt.done.wait(60))
-        self.assertEqual(attempt.outcome, 'failed')
-        # The file that was copied properly is untouched.
-        self.assertEqual(len(self.arrived('Example Show - S01E02 - Second.mkv')), 24 * 1024 * 1024)
-
-    def test_a_pause_still_takes_it_out(self):
-        self.half_copied(b'A' * (self.KEPT + 1))
-        self.remote(os.urandom(self.KEPT))
-        self.remote(os.urandom(24 * 1024 * 1024), 'Example Show - S01E02 - Second.mkv')
-        self.model.update('t1', {'simulation_bwlimit': 2000, 'status': 'pending'})
-        self.assertTrue(self.service.start_rsync_process(
-            't1', self.source, self.dest, 'folder', self.staging))
-        attempt = self.service.current_attempt('t1')
-        wait_for(lambda: self.arrived() is not None, timeout=20, message='rsync to install it')
-        ok, message = self.service.pause_transfer('t1')
-        self.assertTrue(ok, message)
-        self.assertEqual(attempt.outcome, 'paused')
-        self.assertIsNone(self.arrived())
-
-    def test_a_remote_file_of_any_other_length_is_rebuilt_and_checked(self):
-        # One byte longer or shorter than the piece: rsync uses it only as a
-        # starting point and verifies what it builds.
-        for length in (self.KEPT - 1, self.KEPT + 1, self.KEPT * 2):
-            with self.subTest(length=length):
+    def test_the_right_bytes_are_in_place_when_rsync_exits(self):
+        # The piece one byte longer than, as long as, and shorter than the new
+        # remote file, and once with the same date as well as the same length.
+        for extra, same_date in ((1, False), (0, False), (-1, False), (0, True)):
+            with self.subTest(extra=extra, same_date=same_date):
+                shutil.rmtree(self.staging, ignore_errors=True)
                 shutil.rmtree(self.dest)
                 os.makedirs(self.dest)
-                self.half_copied(b'A' * (self.KEPT + 1))
-                new = os.urandom(length)
+                self.half_copied(b'A' * (self.KEPT + extra))
+                new = os.urandom(self.KEPT)
                 self.remote(new)
-                attempt = self.copy()
-                self.assertEqual(attempt.outcome, 'completed')
-                self.assertEqual(attempt.unverified, [])
+                if same_date:
+                    piece = os.path.join(transfer_resume.partial_dir(self.staging), EPISODE)
+                    stamp = os.stat(piece).st_mtime_ns
+                    os.utime(os.path.join(self.source, EPISODE), ns=(stamp, stamp))
+                first, rest = self.planned()
+                self.assertIsNotNone(rest)
+                result = self.alone(first)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.arrived(), new)
 
+    def test_dragoncp_gone_before_the_copy_ended_then_a_fresh_sync(self):
+        # The reviewer's case: rsync finishes with DragonCP not there to see
+        # it, the transfer is never retried, and a later sync of the folder,
+        # with its own staging folder, is the next thing to look at the file.
+        self.half_copied(b'A' * (self.KEPT + 1))
+        new = os.urandom(self.KEPT)
+        self.remote(new)
+        first, _rest = self.planned()
+        self.assertEqual(self.alone(first).returncode, 0)
+        self.assertEqual(self.arrived(), new, 'right already, with nothing to undo')
+
+        other_staging = os.path.join(self.root, 'staging', 't2')
+        fresh, nothing_after = self.planned(other_staging)
+        self.assertIsNone(nothing_after)
+        self.assertNotIn('--copy-dest', fresh)
+        self.assertEqual(self.alone(fresh).returncode, 0)
+        self.assertEqual(self.arrived(), new)
+        # And a size-only look finds nothing to do, this time rightly.
+        look = self.alone(['rsync', '-ani', '--size-only', self.source + '/', self.dest + '/'])
+        self.assertEqual([line for line in look.stdout.splitlines() if line.startswith('>f')], [])
+
+    def test_the_pass_names_only_the_half_copied_files(self):
+        self.half_copied(b'A' * self.KEPT)
+        self.remote(os.urandom(self.KEPT))
+        self.remote(os.urandom(5000), self.SECOND)
+        first, rest = self.planned()
+        with open(first[first.index('--files-from') + 1], encoding='utf-8') as handle:
+            self.assertEqual(handle.read().splitlines(), [EPISODE])
+        for flag in ('--ignore-times', '--no-whole-file', '--copy-dest', '--ignore-missing-args'):
+            self.assertIn(flag, first)
+        for flag in ('--size-only', '--whole-file'):
+            self.assertNotIn(flag, first)
+        # What follows is the transfer's ordinary command, as if nothing had
+        # been half-copied.
+        plain, plain_fallback = rest
+        self.assertIsNone(plain_fallback)
+        for flag in ('--size-only', '--whole-file', '--update'):
+            self.assertIn(flag, plain)
+        for flag in ('--copy-dest', '--ignore-times', '--files-from', '--no-whole-file'):
+            self.assertNotIn(flag, plain)
+        self.assertTrue(any('Continuing 1 half-copied file' in line for line in self.logged))
+
     def test_a_normal_resume_still_reuses_what_arrived(self):
-        # The same remote file, 6 MB of its 8 MB already here. All of it is
-        # reused but the marked last block; the rest is fetched.
+        # The same remote file, 6 MB of its 8 MB already here: all 6 MB are
+        # reused, 2 MB are fetched, and the result is verified.
         whole = os.urandom(8 * 1024 * 1024)
         self.remote(whole)
         self.half_copied(whole[:6 * 1024 * 1024])
-        result = self.rsync()
+        first, _rest = self.planned()
+        result = self.alone(first)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.arrived(), whole)
-        matched = [line for line in result.stdout.splitlines()
-                   if line.startswith('Matched data:')]
-        reused = int(matched[0].split()[2].replace(',', ''))
-        self.assertGreater(reused, 6 * 1024 * 1024 - 256 * 1024, matched)
-        self.assertEqual(transfer_resume.unverified_installs(self.staging, self.dest), [])
+        self.assertGreaterEqual(self.reused(result), 6 * 1024 * 1024 - 65536, result.stdout)
 
-    def test_an_explore_copy_is_guarded_too(self):
-        # No --size-only there: rsync wants the same time as well as the same
-        # length. Given both, it installs the piece just the same.
+    def test_a_piece_that_was_already_the_whole_file_is_verified_too(self):
+        whole = os.urandom(self.KEPT)
+        self.remote(whole)
+        self.half_copied(whole)
+        first, _rest = self.planned()
+        self.assertEqual(self.alone(first).returncode, 0)
+        self.assertEqual(self.arrived(), whole)
+
+    # ---- the whole transfer, through the service ------------------------------
+
+    def test_the_transfer_completes_with_the_remote_files_bytes(self):
         self.half_copied(b'A' * (self.KEPT + 1))
-        self.remote(os.urandom(self.KEPT))
+        new = os.urandom(self.KEPT)
+        self.remote(new)
+        second = os.urandom(70000)
+        self.remote(second, self.SECOND)
+        attempt = self.copy()
+        self.assertEqual(attempt.outcome, 'completed')
+        self.assertEqual(self.model.row['status'], 'completed')
+        self.assertEqual(self.arrived(), new)
+        self.assertEqual(self.arrived(self.SECOND), second, 'the rest was copied after it')
+        logs = self.model.row['logs']
+        self.assertTrue(any('Continuing 1 half-copied file' in line for line in logs))
+        self.assertTrue(any('Half-copied files finished and checked' in line for line in logs))
+        self.assertFalse(any('failed verification' in line for line in logs))
+
+    def test_no_other_file_in_the_folder_is_treated_any_differently(self):
+        self.half_copied(b'A' * self.KEPT)
+        new = os.urandom(self.KEPT)
+        self.remote(new)
+        # The same length here as on the remote server, other bytes, and the
+        # remote one is newer: a folder sync has always left that alone.
+        self.remote(b'R' * 5000, self.SECOND, when=1_700_000_000)
+        self.here(b'L' * 5000, self.SECOND, when=1_600_000_000)
+        # Edited here: shorter and newer. Kept, as --update always has.
+        self.remote(b'R' * 5000, self.THIRD, when=1_600_000_000)
+        self.here(b'E' * 4000, self.THIRD, when=1_700_000_000)
+
+        # The same folder, synced by a transfer that had nothing half-copied.
+        control = os.path.join(self.root, 'control')
+        shutil.copytree(self.dest, control, copy_function=shutil.copy2)
+        plain, nothing_after = self.planned(os.path.join(self.root, 'staging', 't2'))
+        self.assertIsNone(nothing_after)
+        plain[-1] = control + '/'
+        self.assertEqual(self.alone(plain).returncode, 0)
+
+        attempt = self.copy()
+        self.assertEqual(attempt.outcome, 'completed')
+        self.assertEqual(self.arrived(), new)
+        self.assertEqual(self.arrived(self.SECOND), b'L' * 5000)
+        self.assertEqual(self.arrived(self.THIRD), b'E' * 4000)
+        for name in (self.SECOND, self.THIRD):
+            ours, theirs = (os.stat(os.path.join(folder, name))
+                            for folder in (self.dest, control))
+            self.assertEqual((ours.st_size, ours.st_mtime), (theirs.st_size, theirs.st_mtime),
+                             f"{name}: exactly what a sync with nothing half-copied leaves")
+        displaced = [name for name in os.listdir(self.staging)
+                     if name not in transfer_resume.FRAGMENT_DIRS]
+        self.assertEqual(displaced, [], 'and nothing was set aside for Backups')
+
+    def test_a_half_copied_file_the_remote_server_no_longer_has_is_passed_over(self):
+        self.half_copied(b'A' * self.KEPT)
+        second = os.urandom(70000)
+        self.remote(second, self.SECOND)
+        attempt = self.copy()
+        self.assertEqual(attempt.outcome, 'completed', self.model.row['logs'][-12:])
+        self.assertIsNone(self.arrived())
+        self.assertEqual(self.arrived(self.SECOND), second)
+
+    def test_when_the_pass_cannot_be_prepared_the_files_are_copied_whole(self):
+        self.half_copied(b'A' * (self.KEPT + 1))
+        new = os.urandom(self.KEPT)
+        self.remote(new)
+        with patch('services.transfer_resume.resume_command',
+                   side_effect=transfer_resume.NotVerified('a basis folder with --size-only')):
+            first, rest = self.planned()
+        self.assertIsNone(rest)
+        self.assertNotIn('--copy-dest', first)
+        self.assertIn('--whole-file', first)
+        self.assertTrue(any('copying them whole' in line for line in self.logged))
+        self.assertEqual(self.alone(first).returncode, 0)
+        self.assertEqual(self.arrived(), new)
+
+    # ---- an Explore plan's command --------------------------------------------
+
+    def explore(self, names):
+        work = os.path.join(self.root, 'work')
+        os.makedirs(work, exist_ok=True)
+        files_from = os.path.join(work, 'files.txt')
+        with open(files_from, 'w', encoding='utf-8') as handle:
+            handle.write(''.join(f"{name}\n" for name in names))
+        return self.service.build_explore_rsync_command(
+            self.source, self.dest, self.staging, files_from, 'sync',
+            TransferRoute(SSH, self.source + '/', []))
+
+    def test_an_explore_plan_is_finished_the_same_way(self):
+        # No --size-only there: rsync wants the same date as well as the same
+        # length before it takes the piece for the file. Given both, it does.
+        self.half_copied(b'A' * self.KEPT)
+        new = os.urandom(self.KEPT)
+        self.remote(new)
+        self.remote(os.urandom(5000), self.SECOND)
+        self.remote(os.urandom(5000), self.THIRD)        # not in the plan
         files = transfer_resume.adopt_partials(self.staging, [], self.dest)
-        basis = os.path.join(transfer_resume.resume_dir(self.staging), files[0].relative_path)
+        basis = os.path.join(transfer_resume.resume_dir(self.staging), EPISODE)
         stamp = os.stat(basis).st_mtime_ns
         os.utime(os.path.join(self.source, EPISODE), ns=(stamp, stamp))
-        command = transfer_resume.apply_resume(
-            ['rsync', '-av', '--backup', '--backup-dir', self.staging, '--whole-file',
-             '--no-perms', '--no-owner', '--no-group', '--no-motd'], self.staging, files)
-        result = subprocess.run(command + [self.source + '/', self.dest + '/'],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(transfer_resume.unverified_installs(self.staging, self.dest),
-                         [EPISODE])
 
-    def test_a_copy_that_survived_a_restart_is_guarded_too(self):
-        # rsync is not this process's child after a restart: only its staging
-        # folder says it was continuing a file.
-        self.half_copied(b'A' * (self.KEPT + 1))
-        self.remote(os.urandom(self.KEPT))
-        self.assertEqual(self.rsync().returncode, 0)          # rsync, unwatched
-        self.assertIsNotNone(self.arrived())
-        self.service.staging_dir_of = lambda transfer_id: self.staging
+        plan = self.explore([EPISODE, self.SECOND])
+        first = transfer_resume.resume_command(plan, self.staging, files)
+        self.assertEqual(first.count('--files-from'), 1)
+        with open(first[first.index('--files-from') + 1], encoding='utf-8') as handle:
+            self.assertEqual(handle.read().splitlines(), [EPISODE])
+        self.assertEqual(self.alone(first).returncode, 0)
+        self.assertEqual(self.arrived(), new)
+        self.assertIsNone(self.arrived(self.SECOND), 'the plan itself runs after it')
+        self.assertEqual(self.alone(plan).returncode, 0)
+        self.assertIsNotNone(self.arrived(self.SECOND))
+        self.assertIsNone(self.arrived(self.THIRD))
+
+    def test_a_piece_the_plan_does_not_list_is_not_added_to_it(self):
+        self.half_copied(b'A' * self.KEPT, self.THIRD)
+        self.remote(os.urandom(self.KEPT), self.THIRD)
+        files = transfer_resume.adopt_partials(self.staging, [], self.dest)
+        self.assertIsNone(transfer_resume.resume_command(
+            self.explore([EPISODE, self.SECOND]), self.staging, files))
+
+    def test_the_fast_routes_list_entries_are_kept_as_they_are(self):
+        # On the fast route a plan's list is read from the library root:
+        # `folder/./name`. The starting point is filed under `name`.
+        whole = os.urandom(8 * 1024 * 1024)
+        season = os.path.join(self.source, 'Example Show', 'Season 01')
+        os.makedirs(season)
+        with open(os.path.join(season, EPISODE), 'wb') as handle:
+            handle.write(whole)
+        self.half_copied(whole[:6 * 1024 * 1024])
+        files = transfer_resume.adopt_partials(self.staging, [], self.dest)
+        listed = os.path.join(self.root, 'fast.txt')
+        with open(listed, 'w', encoding='utf-8') as handle:
+            handle.write(f"Example Show/Season 01/./{EPISODE}\n"
+                         f"Example Show/Season 01/./{self.SECOND}\n")
+        first = transfer_resume.resume_command(
+            ['rsync', '-av', f'--files-from={listed}', '--whole-file', '--stats', '--no-motd',
+             self.source + '/', self.dest + '/'], self.staging, files)
+        with open(first[first.index('--files-from') + 1], encoding='utf-8') as handle:
+            self.assertEqual(handle.read().splitlines(), [f"Example Show/Season 01/./{EPISODE}"])
+        result = self.alone(first)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.arrived(), whole)
+        self.assertGreaterEqual(self.reused(result), 6 * 1024 * 1024 - 65536, result.stdout)
+
+    def test_a_folder_copy_on_the_fast_route_reads_its_list_from_the_root(self):
+        # The folder's own command, given the library root to read from. The
+        # same file lands in the same place, continued from the same piece.
+        whole = os.urandom(8 * 1024 * 1024)
+        season = os.path.join(self.source, 'Example Show', 'Season 01')
+        os.makedirs(season)
+        with open(os.path.join(season, EPISODE), 'wb') as handle:
+            handle.write(whole)
+        self.half_copied(whole[:6 * 1024 * 1024])
+        files = transfer_resume.adopt_partials(self.staging, [], self.dest)
+        first = transfer_resume.resume_command(
+            ['rsync', '-av', '--size-only', '--whole-file', '--stats', '--no-motd',
+             season + '/', self.dest + '/'],
+            self.staging, files, root=(self.source + '/', 'Example Show/Season 01'))
+        self.assertEqual(first[-2:], [self.source + '/', self.dest + '/'])
+        with open(first[first.index('--files-from') + 1], encoding='utf-8') as handle:
+            self.assertEqual(handle.read().splitlines(), [f"Example Show/Season 01/./{EPISODE}"])
+        result = self.alone(first)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.arrived(), whole)
+        self.assertEqual(os.listdir(self.dest), [EPISODE], 'no folder of the root came with it')
+        self.assertGreaterEqual(self.reused(result), 6 * 1024 * 1024 - 65536, result.stdout)
+
+    def test_a_copy_of_one_named_file_is_its_own_pass(self):
+        self.half_copied(b'A' * self.KEPT)
+        new = os.urandom(self.KEPT)
+        self.remote(new)
+        files = transfer_resume.adopt_partials(self.staging, [], self.dest)
+        first = transfer_resume.resume_command(
+            ['rsync', '-av', '--size-only', '--whole-file', '--no-motd',
+             os.path.join(self.source, EPISODE), self.dest + '/'],
+            self.staging, files, listed=False)
+        self.assertNotIn('--files-from', first)
+        self.assertNotIn('--size-only', first)
+        self.assertEqual(self.alone(first).returncode, 0)
+        self.assertEqual(self.arrived(), new)
+
+
+class TheRestRunsOnlyAfterAGoodFirstPassTests(ServiceCase):
+    """
+    A run that continues half-copied files is two rsyncs. Exit 0 from the
+    first is not the transfer completing, and the second starts only then.
+    """
+
+    REST = ['rsync', '-av', '--size-only', '--whole-file', 'a/', 'b/']
+    REST_SSH = ['rsync', '-av', '--size-only', '--whole-file', '-e', 'ssh', 'a/', 'b/']
+
+    def first_pass(self, script, rest=None, **attempt_fields):
+        attempt = self.service._begin_attempt('t1')
+        attempt.rest = rest or (self.REST, None)
+        for name, value in attempt_fields.items():
+            setattr(attempt, name, value)
+        return attempt, sh(script)
+
+    def watch(self, attempt, process, following=None, **popen):
+        started = []
+        # Made before Popen is patched: `sh` uses it.
+        ready = sh(following) if following is not None else None
+        if ready is not None:
+            self.processes.append(ready)
+
+        def start(command, **_kwargs):
+            started.append(list(command))
+            if ready is None:
+                raise AssertionError('nothing may be started here')
+            return ready
+
+        with patch('services.transfer_service.subprocess.Popen',
+                   **(popen or {'side_effect': start})):
+            _attempt, thread = self.run_in_background(process, attempt)
+            thread.join(15)
+        self.assertFalse(thread.is_alive())
+        return started
+
+    def test_a_good_first_pass_is_followed_by_the_rest(self):
+        attempt, process = self.first_pass('echo first; exit 0')
+        started = self.watch(attempt, process, following='echo the rest; exit 0')
+        self.assertEqual(started, [self.REST])
+        self.assertEqual(attempt.outcome, 'completed')
+        self.assertEqual(self.model.row['status'], 'completed')
+        self.assertEqual([done['status'] for done in self.completions()], ['completed'])
+        logs = self.model.row['logs']
+        self.assertLess(logs.index('first'),
+                        logs.index('Half-copied files finished and checked. Copying the rest.'))
+        self.assertIn('the rest', logs)
+        self.assertIsNone(attempt.rest)
+
+    def test_a_failed_first_pass_fails_the_transfer_and_starts_nothing(self):
+        attempt, process = self.first_pass('echo "rsync error: some files (code 23)"; exit 23')
+        self.assertEqual(self.watch(attempt, process), [])
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertNotIn('completed', self.model.statuses())
+
+    def test_the_rest_failing_fails_the_transfer(self):
+        attempt, process = self.first_pass('exit 0')
+        self.watch(attempt, process, following='exit 12')
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertIn('exit code: 12', self.model.row['progress'])
+        self.assertNotIn('completed', self.model.statuses())
+
+    def test_a_pause_during_the_first_pass_starts_nothing(self):
+        attempt, process = self.first_pass('exit 0', stop='paused')
+        self.assertEqual(self.watch(attempt, process), [])
+        self.assertEqual(attempt.outcome, 'paused')
+        self.assertNotIn('completed', self.model.statuses())
+
+    def test_the_rest_that_cannot_be_started_is_not_a_success(self):
+        attempt, process = self.first_pass('exit 0')
+        self.watch(attempt, process, side_effect=OSError('no rsync'))
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertEqual(self.model.row['status'], 'failed')
+        self.assertNotIn('completed', self.model.statuses())
+
+    def test_a_transfer_no_longer_running_is_not_completed_by_its_first_pass(self):
+        attempt, process = self.first_pass('sleep 0.3; exit 0')
+        self.processes.append(process)
+        with patch('services.transfer_service.subprocess.Popen') as popen:
+            _attempt, thread = self.run_in_background(process, attempt)
+            self.model.update('t1', {'status': 'queued'})     # something else took it
+            thread.join(15)
+        popen.assert_not_called()
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertIn('before copying the rest', attempt.message)
+        self.assertNotIn('completed', self.model.statuses())
+
+    def test_after_a_move_to_ssh_the_rest_runs_over_ssh_with_no_second_fallback(self):
+        attempt, process = self.first_pass('exit 0', rest=(self.REST, self.REST_SSH),
+                                           fell_back=True)
+        started = self.watch(attempt, process, following='exit 0')
+        self.assertEqual(started, [self.REST_SSH])
+        self.assertIsNone(attempt.ssh_fallback)
+        self.assertEqual(attempt.outcome, 'completed')
+
+    def test_on_the_fast_route_the_rest_keeps_its_own_fallback(self):
+        attempt, process = self.first_pass('exit 0', rest=(self.REST, self.REST_SSH))
+        started = self.watch(attempt, process, following='exit 0')
+        self.assertEqual(started, [self.REST])
+        self.assertEqual(attempt.outcome, 'completed')
+
+    def test_the_rest_is_never_given_a_basis_folder(self):
+        attempt, process = self.first_pass(
+            'exit 0', rest=(['rsync', '-av', '--size-only', '--copy-dest', 'x', 'a/', 'b/'], None))
+        self.assertEqual(self.watch(attempt, process), [])
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertNotIn('completed', self.model.statuses())
+
+    def test_a_copy_that_survived_a_restart_is_not_completed_on_one_exit(self):
+        # After a restart rsync is not this process's child, and which of the
+        # two passes it is cannot be told. Starting points still in staging
+        # say the run had two.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        staging = os.path.join(tmp.name, 't1')
+        os.makedirs(transfer_resume.resume_dir(staging))
+        with open(os.path.join(transfer_resume.resume_dir(staging), EPISODE), 'wb') as handle:
+            handle.write(b'x' * 1000)
+        self.service.staging_dir_of = lambda transfer_id: staging
         process = sh('exit 0')
-        self.addCleanup(process.stdout.close)
-        self.model.update('t1', {'status': 'running', 'rsync_process_id': process.pid,
-                                 'dest_path': self.dest})
+        self.processes.append(process)
+        self.model.update('t1', {'status': 'running', 'rsync_process_id': process.pid})
         attempt = self.service._begin_attempt('t1')
         self.service._resume_transfer_monitoring('t1', attempt)
         self.assertEqual(attempt.outcome, 'failed')
-        self.assertIsNone(self.arrived())
+        self.assertEqual(self.model.row['progress'], transfer_service.UNKNOWN_RESULT_MESSAGE)
         self.assertNotIn('completed', self.model.statuses())
 
 
@@ -658,61 +973,19 @@ class AdoptPartialsTests(unittest.TestCase):
         with open(os.path.join(transfer_resume.partial_dir(self.staging), name), 'wb') as handle:
             handle.write(b'x' * size)
 
-    def test_a_half_copied_file_is_moved_and_made_one_byte_shorter(self):
+    def test_a_half_copied_file_is_moved_as_it_is(self):
         self.partial(EPISODE, 1000)
         files = transfer_resume.adopt_partials(self.staging, ['sending incremental file list',
                                                               EPISODE])
-        self.assertEqual([(f.relative_path, f.size) for f in files], [(EPISODE, 999)])
+        self.assertEqual([(f.relative_path, f.size) for f in files], [(EPISODE, 1000)])
         self.assertEqual(os.listdir(transfer_resume.partial_dir(self.staging)), [])
-        self.assertTrue(os.path.isfile(
-            os.path.join(transfer_resume.resume_dir(self.staging), EPISODE)))
+        with open(os.path.join(transfer_resume.resume_dir(self.staging), EPISODE), 'rb') as handle:
+            self.assertEqual(handle.read(), b'x' * 1000)
 
-    def test_every_starting_point_ends_in_a_fresh_random_mark(self):
-        self.partial(EPISODE, 1000)
-        transfer_resume.adopt_partials(self.staging, [])
-        basis = os.path.join(transfer_resume.resume_dir(self.staging), EPISODE)
-        with open(basis, 'rb') as handle:
-            first = handle.read()
-        self.assertEqual(first[:999 - transfer_resume.MARK_BYTES],
-                         b'x' * (999 - transfer_resume.MARK_BYTES))
-        self.assertNotEqual(first[-transfer_resume.MARK_BYTES:],
-                            b'x' * transfer_resume.MARK_BYTES)
-        # Marked again by every attempt, so one left by anything else is too.
-        transfer_resume.adopt_partials(self.staging, [])
-        with open(basis, 'rb') as handle:
-            second = handle.read()
-        self.assertEqual(len(second), 999)
-        self.assertNotEqual(first[-transfer_resume.MARK_BYTES:],
-                            second[-transfer_resume.MARK_BYTES:])
-
-    def test_a_piece_too_small_to_mark_is_not_kept(self):
-        self.partial(EPISODE, transfer_resume.MARK_BYTES + 1)
+    def test_an_empty_piece_is_not_kept(self):
+        self.partial(EPISODE, 0)
         self.assertEqual(transfer_resume.adopt_partials(self.staging, []), [])
         self.assertEqual(os.listdir(transfer_resume.partial_dir(self.staging)), [])
-
-    def test_a_starting_point_that_cannot_be_marked_is_not_handed_to_rsync(self):
-        self.partial(EPISODE, 1000)
-        with patch('services.transfer_resume.os.urandom', side_effect=OSError('no entropy')):
-            self.assertEqual(transfer_resume.adopt_partials(self.staging, []), [])
-        self.assertFalse(os.path.exists(
-            os.path.join(transfer_resume.resume_dir(self.staging), EPISODE)))
-
-    def test_only_an_exact_copy_of_a_starting_point_counts_as_unchecked(self):
-        dest = os.path.join(os.path.dirname(self.staging), 'dest')
-        os.makedirs(dest)
-        self.partial(EPISODE, 1000)
-        transfer_resume.adopt_partials(self.staging, [], dest)
-        basis = os.path.join(transfer_resume.resume_dir(self.staging), EPISODE)
-        arrived = os.path.join(dest, EPISODE)
-        # Nothing there, a file of another length, a file of the same length
-        # that was already in the library: none of them is the starting point.
-        self.assertEqual(transfer_resume.unverified_installs(self.staging, dest), [])
-        for content in (b'x' * 998, b'x' * 999, b'y' * 5000):
-            with open(arrived, 'wb') as handle:
-                handle.write(content)
-            self.assertEqual(transfer_resume.unverified_installs(self.staging, dest), [])
-        shutil.copyfile(basis, arrived)
-        self.assertEqual(transfer_resume.unverified_installs(self.staging, dest), [EPISODE])
 
     def test_a_file_in_a_sub_folder_goes_back_under_it(self):
         self.partial(EPISODE, 500)
@@ -733,10 +1006,10 @@ class AdoptPartialsTests(unittest.TestCase):
         transfer_resume.adopt_partials(self.staging, [])
         self.partial(EPISODE, 400)   # a later attempt that got less far
         files = transfer_resume.adopt_partials(self.staging, [])
-        self.assertEqual(files[0].size, 999)
+        self.assertEqual(files[0].size, 1000)
         self.partial(EPISODE, 5000)  # and one that got further
         files = transfer_resume.adopt_partials(self.staging, [])
-        self.assertEqual(files[0].size, 4999)
+        self.assertEqual(files[0].size, 5000)
 
     def test_the_starting_point_of_a_file_that_has_arrived_is_dropped(self):
         # Two files, paused twice: the first finished in between. Its starting
@@ -766,18 +1039,55 @@ class AdoptPartialsTests(unittest.TestCase):
         self.assertEqual([f.relative_path for f in files], [EPISODE])
         self.assertEqual(len(transfer_resume.adopt_partials(self.staging, [], dest)), 1)
 
-    def test_with_nothing_to_continue_the_command_is_untouched(self):
-        command = ['rsync', '-av', '--whole-file', '--preallocate']
-        self.assertEqual(transfer_resume.apply_resume(command, self.staging, []), command)
+    def test_preparing_never_touches_the_destination(self):
+        # Whatever is in the library and however it compares to a piece:
+        # the same length, the same bytes, the same ending. Nothing here
+        # removes or changes a library file.
+        dest = os.path.join(os.path.dirname(self.staging), 'dest')
+        os.makedirs(dest)
+        with open(os.path.join(dest, EPISODE), 'wb') as handle:
+            handle.write(b'x' * 1000)
+        before = os.stat(os.path.join(dest, EPISODE))
+        time.sleep(0.02)
+        self.partial(EPISODE, 1000)
+        for _again in range(2):
+            transfer_resume.adopt_partials(self.staging, [], dest)
+        after = os.stat(os.path.join(dest, EPISODE))
+        self.assertEqual((before.st_ino, before.st_size, before.st_mtime_ns),
+                         (after.st_ino, after.st_size, after.st_mtime_ns))
+
+    def test_with_nothing_to_continue_there_is_no_pass(self):
+        command = ['rsync', '-av', '--whole-file', '--preallocate', 'a/', 'b/']
+        self.assertIsNone(transfer_resume.resume_command(command, self.staging, []))
         self.assertEqual(transfer_resume.adopt_partials(self.staging, []), [])
 
-    def test_with_a_file_to_continue_whole_file_gives_way(self):
+    def test_the_pass_is_the_command_with_the_basis_and_no_quick_check(self):
         self.partial(EPISODE, 1000)
         files = transfer_resume.adopt_partials(self.staging, [])
-        command = transfer_resume.apply_resume(
-            ['rsync', '-av', '--whole-file', '--preallocate'], self.staging, files)
-        self.assertEqual(command, ['rsync', '-av', '--no-whole-file', '--copy-dest',
-                                   transfer_resume.resume_dir(self.staging), '--preallocate'])
+        original = ['rsync', '-av', '--size-only', '--whole-file', '--preallocate', 'a/', 'b/']
+        command = transfer_resume.resume_command(list(original), self.staging, files)
+        listed = command[command.index('--files-from') + 1]
+        self.assertEqual(command, [
+            'rsync', '--ignore-times', '--no-whole-file', '--copy-dest',
+            transfer_resume.resume_dir(self.staging), '--files-from', listed,
+            '--ignore-missing-args', '-av', '--preallocate', 'a/', 'b/'])
+        self.assertEqual(os.path.dirname(listed),
+                         os.path.join(self.staging, transfer_resume.LIST_DIR))
+        self.assertEqual(original, ['rsync', '-av', '--size-only', '--whole-file',
+                                    '--preallocate', 'a/', 'b/'], 'the caller keeps its own')
+
+    def test_the_lists_are_cleared_by_the_next_attempt_and_are_not_pieces(self):
+        self.partial(EPISODE, 1000)
+        files = transfer_resume.adopt_partials(self.staging, [])
+        transfer_resume.resume_command(['rsync', '-av', 'a/', 'b/'], self.staging, files)
+        lists = os.path.join(self.staging, transfer_resume.LIST_DIR)
+        self.assertEqual(len(os.listdir(lists)), 1)
+        self.assertIn(transfer_resume.LIST_DIR, transfer_resume.FRAGMENT_DIRS)
+        os.unlink(os.path.join(transfer_resume.resume_dir(self.staging), EPISODE))
+        self.assertFalse(transfer_resume.has_fragments(self.staging),
+                         'a list alone is nothing to come back for')
+        transfer_resume.adopt_partials(self.staging, [])
+        self.assertFalse(os.path.exists(lists))
 
 
 class SweepTests(unittest.TestCase):

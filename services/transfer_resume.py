@@ -21,53 +21,61 @@ What does work is handing the half-copied file over as a basis folder
 fetches the rest, and checks the finished file against the source's checksum
 before it puts it in place. So before an attempt starts, each file in the
 partial folder is moved into `<staging>/.resume/`, under the path it has in the
-destination, and the attempt is given that folder.
+destination.
 
-A copy with nothing to continue gets no extra flags and runs exactly as before.
+A basis folder must never be given to a copy that compares by size
+----------------------------------------------------------------------
 
-One thing rsync does with a basis folder has to be caught here. A file in it
-that rsync's quick check takes for the source's (the same length under
-`--size-only`; the same length and time without it) is not used as a starting
-point: rsync copies it into the library as the finished file, checks nothing,
-names it nowhere in its output and exits 0. No flag turns that off. A remote
-file replaced between two attempts can land on that length, so:
+A file in a basis folder that rsync's quick check takes for the source's file
+is not used as a starting point. rsync copies it into the library as the
+finished file, checks nothing, names it nowhere in its output and exits 0. No
+flag turns that off. A folder sync compares with `--size-only`, so a remote
+file replaced between two attempts that happens to be as long as the piece
+kept here would be "finished" with the old bytes. (Shown with rsync 3.2.7:
+a 4,096-byte piece of the old file, a new 4,096-byte remote file.)
 
-  * every starting point is one byte shorter than what rsync wrote, which
-    keeps a fully-written partial from being that file, and
-  * its last `MARK_BYTES` bytes are overwritten with random ones. A file in the
-    library that is exactly a starting point, mark included, can only have
-    been put there unchecked (`unverified_installs`). The copy looks for one
-    while it runs and when it ends, removes it with its starting point, and
-    does not report a success (`TransferService._drop_unverified`).
+So the half-copied files are not continued by the transfer's own command.
+They get a pass of their own, first (`resume_command`):
 
-The mark costs a resume one block: rsync fetches the last block of the
-starting point again, as it does the part that never arrived.
+  * only those files, by name (`--files-from`), so no other file in the
+    folder is compared any differently than before;
+  * with `--ignore-times` and without `--size-only`. rsync's quick check then
+    never passes, for any file, whatever its length or date. Every basis is
+    used as a starting point only: rebuilt, and verified against the remote
+    file's checksum before it is put in place. A stale or wrong basis costs
+    time and can never become a file in the library.
+
+When that pass has ended well, the transfer's ordinary command runs, exactly
+as it always has and with no basis folder (`TransferService._start_the_rest`).
+The files just finished are the right length, so it passes over them.
+
+Nothing here removes a file from the library, and nothing has to be noticed
+and undone afterwards: there is no moment at which a wrong file is in place.
+
+A copy with nothing to continue runs its ordinary command alone.
 """
 
 import os
 import shutil
 import time
+import hashlib
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 #: Where rsync keeps a file it was stopped in the middle of.
 PARTIAL_DIR = '.rsync-partial'
 #: Where those files wait to be the starting point of the next attempt.
 RESUME_DIR = '.resume'
-#: Folders in a staging folder that hold pieces of files still arriving, never
+#: Where the lists of files a resume pass is limited to are written.
+LIST_DIR = '.resume-lists'
+#: Folders in a staging folder that hold pieces of files still arriving.
+PIECE_DIRS = (PARTIAL_DIR, RESUME_DIR)
+#: Everything in a staging folder that belongs to a copy still arriving, never
 #: displaced library files. Backups must not index them.
-FRAGMENT_DIRS = (PARTIAL_DIR, RESUME_DIR)
+FRAGMENT_DIRS = PIECE_DIRS + (LIST_DIR,)
 
 #: How long the pieces of a failed or cancelled copy are kept for a retry.
 KEEP_DAYS = 7
-
-#: How many random bytes end every starting point. Enough that no real file
-#: ends in them by chance.
-MARK_BYTES = 32
-
-
-class UnverifiedLeft(OSError):
-    """A half-copied file is in the destination, unchecked, and cannot be removed."""
 
 
 @dataclass
@@ -122,35 +130,16 @@ def adopt_partials(staging: str, log_lines: Optional[Iterable[str]] = None,
     Move what the last attempt left half-copied to where the next can use it.
 
     Returns every file the next attempt can start from, including ones an
-    earlier call already moved. Each is one byte shorter than what rsync
-    wrote and ends in a fresh random mark (see the module's notes): a
-    starting point rsync puts in place unchecked is then recognisable.
+    earlier call already moved. The pieces are kept exactly as rsync wrote
+    them: they are only ever a starting point (see the module's notes), so
+    nothing about them has to be told apart from a finished file.
 
-    Raises OSError when a starting point can be neither marked nor removed.
-    The caller then runs without the resume flags: an unmarked file must not
-    be in a folder rsync is given.
-
-    With `dest_path`, two things happen first, in this order:
-
-      * a file an earlier attempt put in place unchecked and never got to
-        remove is removed now (`remove_unverified`). The watcher normally
-        does that within seconds, but DragonCP can stop in between, and the
-        old mark is the only thing that still tells that file apart. Marked
-        again, or taken for a file that has arrived, it would stay in the
-        library for good: rsync skips a file of the right length. Raises
-        `UnverifiedLeft` when it cannot be removed; the copy must not start.
-      * starting points of files that have since arrived are dropped
-        (`drop_finished`).
+    With `dest_path`, starting points of files that have since arrived are
+    dropped first (`drop_finished`).
     """
     if dest_path:
-        try:
-            removed = remove_unverified(staging, dest_path)
-        except OSError as error:
-            raise UnverifiedLeft(str(error)) from error
-        for name in removed:
-            print(f"⚠️  Removed {name}: an earlier attempt put the half-copied file "
-                  f"in place unchecked. It is copied whole now.")
         drop_finished(staging, dest_path)
+    shutil.rmtree(os.path.join(staging, LIST_DIR), ignore_errors=True)
     source = partial_dir(staging)
     target_root = resume_dir(staging)
     lines = list(log_lines or [])
@@ -162,114 +151,22 @@ def adopt_partials(staging: str, log_lines: Optional[Iterable[str]] = None,
                 continue
             try:
                 size = os.path.getsize(full)
-                if size - 1 <= MARK_BYTES:
-                    # Too little to be worth continuing, or to carry a mark.
+                if size == 0:
                     os.unlink(full)
                     continue
                 relative = _place_from_logs(name, lines)
                 target = os.path.join(target_root, relative)
                 # A newer attempt normally got further. When it did not, the
                 # longer starting point is the one worth keeping.
-                if os.path.isfile(target) and os.path.getsize(target) >= size - 1:
+                if os.path.isfile(target) and os.path.getsize(target) >= size:
                     os.unlink(full)
                     continue
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 os.replace(full, target)
-                os.truncate(target, size - 1)
             except OSError as error:
                 print(f"⚠️  Could not keep the half-copied {name} for a resume: {error}")
 
-    _mark_all(staging)
     return resume_files(staging)
-
-
-def _mark_all(staging: str) -> None:
-    """
-    End every starting point in a fresh random mark.
-
-    All of them, every time: whatever sits in the folder rsync is about to be
-    given was marked by this call, whoever put it there. One that cannot be
-    marked is removed. One that can be neither raises.
-    """
-    root = resume_dir(staging)
-    if not os.path.isdir(root):
-        return
-    for folder, _dirs, names in os.walk(root):
-        for name in names:
-            full = os.path.join(folder, name)
-            try:
-                if os.path.islink(full) or not os.path.isfile(full):
-                    os.unlink(full)
-                    continue
-                size = os.path.getsize(full)
-                if size <= MARK_BYTES:
-                    os.unlink(full)
-                    continue
-                with open(full, 'r+b') as handle:
-                    handle.seek(size - MARK_BYTES)
-                    handle.write(os.urandom(MARK_BYTES))
-            except OSError as error:
-                print(f"⚠️  Could not mark the half-copied {name}; sending it whole: {error}")
-                if os.path.lexists(full):
-                    os.unlink(full)
-
-
-def _tail(path: str, size: int) -> bytes:
-    with open(path, 'rb') as handle:
-        handle.seek(size - MARK_BYTES)
-        return handle.read(MARK_BYTES)
-
-
-def unverified_installs(staging: str, dest_path: str) -> List[str]:
-    """
-    Files in the destination that are a starting point, put there unchecked.
-
-    rsync installs a basis file as it is when its quick check takes it for the
-    source's file (see the module's notes). Such a file is as long as its
-    starting point and ends in that starting point's random mark, which
-    nothing that was received and verified, and nothing that was in the
-    library before, can end in.
-    """
-    root = resume_dir(staging)
-    found: List[str] = []
-    if not dest_path or not os.path.isdir(root):
-        return found
-    for item in resume_files(staging):
-        if item.size <= MARK_BYTES:
-            continue
-        basis = os.path.join(root, item.relative_path)
-        arrived = os.path.join(dest_path, item.relative_path)
-        try:
-            if os.path.islink(arrived) or not os.path.isfile(arrived):
-                continue
-            if os.path.getsize(arrived) != item.size:
-                continue
-            if _tail(arrived, item.size) == _tail(basis, item.size):
-                found.append(item.relative_path)
-        except OSError:
-            continue
-    return found
-
-
-def remove_unverified(staging: str, dest_path: str) -> List[str]:
-    """
-    Take every unchecked starting point back out of the destination.
-
-    Its starting point goes too, so the next attempt sends that file whole.
-    rsync only uses a basis folder for a file the destination does not have,
-    so nothing that was in the library is lost by this. Returns the files
-    removed; raises OSError when one could not be.
-    """
-    removed: List[str] = []
-    root = resume_dir(staging)
-    for relative in unverified_installs(staging, dest_path):
-        os.unlink(os.path.join(dest_path, relative))
-        try:
-            os.unlink(os.path.join(root, relative))
-        except OSError as error:
-            print(f"⚠️  Could not remove the starting point of {relative}: {error}")
-        removed.append(relative)
-    return removed
 
 
 def drop_finished(staging: str, dest_path: str) -> int:
@@ -325,23 +222,114 @@ def resume_files(staging: str) -> List[ResumeFile]:
     return sorted(found, key=lambda item: item.relative_path)
 
 
-def resume_args(staging: str, files: List[ResumeFile]) -> List[str]:
-    """The rsync flags that continue from `files`, or none when there are none."""
-    if not files:
-        return []
-    return ['--no-whole-file', '--copy-dest', resume_dir(staging)]
+class NotVerified(ValueError):
+    """A command that would hand rsync a basis folder without verifying it."""
 
 
-def apply_resume(command: List[str], staging: str, files: List[ResumeFile]) -> List[str]:
-    """`command` with the resume flags in place of `--whole-file`."""
-    extra = resume_args(staging, files)
-    if not extra:
-        return command
-    index = command.index('--whole-file') if '--whole-file' in command else None
-    if index is None:
-        # No source or destination has been added yet: the flags go at the end.
-        return command + extra
-    return command[:index] + extra + command[index + 1:]
+def _listed(command: List[str]) -> Optional[int]:
+    """Where `command` names its file list, or None."""
+    for index, arg in enumerate(command):
+        if arg == '--files-from' or arg.startswith('--files-from='):
+            return index
+    return None
+
+
+def _wanted(entries: List[str], files: List[ResumeFile]) -> List[str]:
+    """
+    Those of a command's own list entries that are a half-copied file.
+
+    An entry may carry a marker (`folder/./name`, the fast route's form):
+    what follows it is the path in the destination, which is what a starting
+    point is filed under.
+    """
+    here = {item.relative_path for item in files}
+    return [entry for entry in entries if entry.split('/./')[-1] in here]
+
+
+def resume_command(command: List[str], staging: str, files: List[ResumeFile],
+                   listed: bool = True,
+                   root: Optional[Tuple[str, str]] = None) -> Optional[List[str]]:
+    """
+    The command that finishes the half-copied files, and only those.
+
+    `command` is the transfer's complete rsync command. What comes back is
+    that command with:
+
+      * `--whole-file` replaced by `--no-whole-file --copy-dest <.resume>`;
+      * `--size-only` taken out and `--ignore-times` put in, so that rsync's
+        quick check never passes and every basis is rebuilt and verified;
+      * a file list of just the half-copied files (`listed`), so that no
+        other file is touched by those two changes. A command that already
+        has a list (an Explore plan) keeps only its own entries for them.
+        A name the remote server no longer has is passed over.
+
+    `listed=False` is for a command that names one file itself.
+
+    `root` is for a folder copy on the fast route: (the address of the library
+    root, the transfer's folder inside it). The transfer server fails every
+    file of a list read from a folder inside the library
+    (`remote_daemon.layout.split_daemon_source`), so the list is read from the
+    root instead, each entry marked where the folder starts
+    (`folder/./name`), and the command's source becomes the root. What lands,
+    and where, is the same. A command that brings its own list is already in
+    that form and is left as it is.
+
+    Returns None when there is nothing to continue. Raises `NotVerified`
+    when the result would still let a basis through unchecked; the caller
+    then copies whole, with no basis folder.
+    """
+    if not files or not command:
+        return None
+    result = [arg for arg in command if arg not in ('--size-only', '--whole-file')]
+    extra = ['--ignore-times', '--no-whole-file', '--copy-dest', resume_dir(staging)]
+
+    if listed:
+        index = _listed(result)
+        if index is not None:
+            if result[index] == '--files-from':
+                path = result[index + 1]
+                del result[index:index + 2]
+            else:
+                path = result[index].split('=', 1)[1]
+                del result[index]
+            with open(path, 'r', encoding='utf-8') as handle:
+                names = _wanted([line.rstrip('\n') for line in handle if line.strip()], files)
+        else:
+            names = [item.relative_path for item in files]
+            if root:
+                address, within = root
+                names = [f"{within}/./{name}" for name in names]
+                result[-2] = address
+        if not names:
+            return None
+        text = ''.join(f"{name}\n" for name in names)
+        folder = os.path.join(staging, LIST_DIR)
+        os.makedirs(folder, exist_ok=True)
+        list_path = os.path.join(
+            folder, hashlib.sha1(text.encode('utf-8')).hexdigest()[:16] + '.txt')
+        with open(list_path, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+        extra += ['--files-from', list_path, '--ignore-missing-args']
+
+    result[1:1] = extra
+    check_verified(result)
+    return result
+
+
+def check_verified(command: List[str]) -> None:
+    """
+    Refuse a command that gives rsync a basis folder and a quick check.
+
+    The one rule this module exists for, checked on the command itself, so
+    it holds whoever builds the command and however it changes later.
+    """
+    if not any(arg == '--copy-dest' or arg.startswith('--copy-dest=') for arg in command):
+        return
+    for flag in ('--size-only', '--checksum', '-c', '--whole-file'):
+        if flag in command:
+            raise NotVerified(f"a basis folder with {flag}")
+    if '--ignore-times' not in command:
+        raise NotVerified('a basis folder without --ignore-times')
 
 
 def describe(files: List[ResumeFile]) -> str:
@@ -349,7 +337,8 @@ def describe(files: List[ResumeFile]) -> str:
     total = sum(item.size for item in files)
     noun = 'file' if len(files) == 1 else 'files'
     return (f"Continuing {len(files)} half-copied {noun} from the earlier attempt "
-            f"({_human(total)} already here). rsync reuses what matches and fetches the rest.")
+            f"({_human(total)} already here), before the rest. rsync reuses what matches, "
+            f"fetches what is missing and checks each file against the remote one.")
 
 
 def _human(size: int) -> str:
@@ -363,7 +352,7 @@ def _human(size: int) -> str:
 
 def has_fragments(staging: str) -> bool:
     """Whether a staging folder still holds pieces of a file to continue."""
-    for name in FRAGMENT_DIRS:
+    for name in PIECE_DIRS:
         root = os.path.join(staging, name)
         if not os.path.isdir(root):
             continue

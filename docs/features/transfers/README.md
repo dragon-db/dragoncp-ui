@@ -125,7 +125,7 @@ The command it builds:
 | `--bwlimit=0` | No speed ceiling (a simulation replaces this, see below) |
 | `--block-size=65536`, `--no-compress`, `--no-checksum`, `--whole-file`, `--preallocate` | Throughput choices for large media files; `--whole-file` turns off the delta algorithm, `--no-compress` is paired with `Compression=no` on the ssh side. An Explore copy has had `--preallocate` too since 2.4.5 |
 | `--partial`, `--partial-dir` | A file rsync is stopped in the middle of is kept in `<backup dir>/.rsync-partial`, outside the library |
-| `--no-whole-file`, `--copy-dest <backup dir>/.resume` | Only on a run that has a half-copied file to continue, in place of `--whole-file` (section 7) |
+| `--no-whole-file`, `--copy-dest <backup dir>/.resume`, `--ignore-times`, `--files-from`, `--ignore-missing-args` | Only on the first command of a run that has a half-copied file to continue, which copies those files and nothing else; `--whole-file` and `--size-only` are taken out of it (section 7) |
 | `--timeout=300` | Five-minute I/O timeout. This is also the reason pause stops rsync rather than suspending it |
 | `--size-only` | Compare by size, not checksum or timestamp |
 | `--no-perms`, `--no-owner`, `--no-group` | Do not carry remote ownership or permissions onto local storage |
@@ -328,61 +328,95 @@ rsync 3.2.7 on this machine:
   verification, is "put into partial-dir", and the run ends with exit 23 and no
   file in the library.
 
-What works is giving rsync the half-copied file as a basis folder. Before a run
-starts, `adopt_partials()` moves each file in `.rsync-partial` to
-`<backup dir>/.resume/<its path inside the destination>` (the path is read from
-the run's own log lines, since the partial folder is flat) and makes it one byte
-shorter. `apply_resume()` then swaps `--whole-file` for `--no-whole-file
---copy-dest <backup dir>/.resume`, and the transfer's log says `Continuing N
-half-copied file(s) from the earlier attempt (X already here)`. rsync reuses
-every block that matches, fetches the rest, and checks the finished file against
-the source's checksum before putting it in place, so a wrong or stale basis
-costs time, never a wrong file. A run with nothing to continue gets no
-extra flags and runs exactly as before.
+What works is giving rsync the half-copied file as a basis folder
+(`--no-whole-file --copy-dest`): rsync reuses every block that matches, fetches
+the rest, and checks the finished file against the source's checksum before
+putting it in place. Before a run starts, `adopt_partials()` moves each file in
+`.rsync-partial` to `<backup dir>/.resume/<its path inside the destination>`
+(the path is read from the run's own log lines, since the partial folder is
+flat), exactly as rsync wrote it.
 
-**A half-copied file is never taken for the finished one.** There is one case
-where rsync does not rebuild and check. A file in a `--copy-dest` folder that
-its quick check takes for the source's (the same length under `--size-only`)
-is copied into the library as the finished file: nothing is compared, the file
-is named nowhere in rsync's output, and the run exits 0. No rsync flag turns
-that off; it was reproduced with rsync 3.2.7. The byte taken off keeps a fully
-written partial from being that file. It does not cover a remote file that was
-replaced between two attempts and happens to be exactly as long as the piece
-(a 4,097-byte piece, a new 4,096-byte source). So:
+**A basis folder is never given to a command that compares by size.** A file
+in a `--copy-dest` folder that rsync's quick check takes for the source's (the
+same length under `--size-only`) is not used as a starting point. rsync copies
+it into the library as the finished file: nothing is compared, the file is
+named nowhere in its output, and the run exits 0. No rsync flag turns that
+off. A remote file replaced between two attempts that happens to be as long
+as the piece kept here would be "finished" with the old bytes (reproduced with
+rsync 3.2.7: a 4,096-byte piece, a new 4,096-byte source).
 
-- `adopt_partials()` overwrites the last 32 bytes of every basis with random
-  ones, again before every attempt (`_mark_all`), and drops a piece too small
-  to carry them. A basis it cannot mark is removed, not handed to rsync.
-- A library file that is exactly as long as its basis and ends in the same 32
-  bytes can only have been put there unchecked (`unverified_installs`). The
-  watcher looks for one every 5 seconds while the copy runs and once more when
-  it ends, however it ended (completed, paused, cancelled, failed), and removes
-  it together with its basis (`TransferService._drop_unverified`).
-- The copy then **does not complete**. It ends failed with "Transfer failed: a
-  half-copied file no longer matched the remote file and was removed. Retry
-  copies it whole." The retry has no basis for that file and sends it whole.
-- A copy picked up again after a restart of DragonCP is watched the same way.
-- If DragonCP stops between rsync putting such a file in place and the watcher
-  removing it, the next attempt removes it before it does anything else
-  (`adopt_partials` calls `remove_unverified` before the marks are renewed and
-  before `drop_finished`). Left alone, rsync would skip the file for having
-  the right length. If it cannot be removed, the copy does not start:
-  "Transfer failed: a half-copied file is in the folder unchecked and could
-  not be removed (…). Remove it, then retry."
+So the half-copied files are not continued by the transfer's own command. A
+resumed or retried run is **two rsync commands, one after the other**:
 
-What this costs a normal resume is one block: the last block of the basis is
-fetched again, as the part that never arrived is. What it does not prevent: the
-wrong file can stand in the library for up to 5 seconds before it is removed. `drop_finished()` removes the basis of a
-file that has arrived since (a multi-file transfer paused more than once), so it
-is not kept until the end or counted as half-copied.
+1. **The half-copied files, verified** (`transfer_resume.resume_command`). The
+   transfer's command with:
+   - `--files-from` a list of only the half-copied files
+     (`<backup dir>/.resume-lists/`), so no other file in the folder is
+     compared any differently than it always was. An Explore plan keeps only
+     its own list's entries for them; a file the remote server no longer has
+     is passed over (`--ignore-missing-args`);
+   - `--size-only` taken out and `--ignore-times` put in. rsync's quick check
+     then never passes, whatever a basis' length or date, so every basis is
+     used as a starting point only: rebuilt and verified before it is put in
+     place. A stale or wrong basis costs time and cannot become a library
+     file;
+   - `--whole-file` replaced by `--no-whole-file --copy-dest <backup dir>/.resume`.
+
+   The log says `Continuing N half-copied file(s) from the earlier attempt (X
+   already here), before the rest. …`.
+2. **Everything else** (`TransferService._start_the_rest`): the transfer's
+   ordinary command, unchanged and with no basis folder. The files just
+   finished are the right length, so it passes over them. The log says
+   `Half-copied files finished and checked. Copying the rest.`
+
+The second starts only when the first exits 0 and the transfer is still
+running. A pause or cancel during the first stops there; a failure of the first
+is the transfer's failure; and exit 0 from the first alone never completes a
+transfer (if the second cannot be started the transfer fails: "…it stopped
+after finishing its half-copied files, before copying the rest. Retry carries
+on."). Both are one run: one slot, one watcher, one outcome. Progress starts
+again from 0 for the second.
+
+Three guards keep it that way:
+
+- `transfer_resume.check_verified()` refuses any command that has a basis
+  folder together with `--size-only`, `--checksum` or `--whole-file`, or
+  without `--ignore-times`. It is checked on the command that finishes the
+  half-copied files and on the ordinary command before it starts. When the
+  first cannot be built, the files are copied whole.
+- On the fast route the list is read from the library root with each entry
+  marked `folder/./name`, as an Explore plan's is: the transfer server fails
+  every file of a list read from a folder inside the library (see
+  [fast transfers](../fast-transfers/README.md)). The SSH fallback of that
+  command reads its list from the folder. If the first command had to fall
+  back, the second runs over SSH too.
+- A copy picked up again after a restart of DragonCP cannot tell which of the
+  two commands it is watching, so one whose staging folder still holds
+  starting points never ends as completed: "Result unknown", and Retry carries
+  on.
+
+Nothing here removes or rewrites a library file, and nothing has to be noticed
+and undone afterwards: there is no moment at which a wrong file is in place. If
+DragonCP stops while rsync is running, whatever rsync finishes is already
+verified.
+
+A copy of one named file is its own first command and has no second. A run with
+nothing to continue runs its ordinary command alone, exactly as before.
+`drop_finished()` removes the basis of a file that has arrived since (a
+multi-file transfer paused more than once), so it is not kept until the end or
+counted as half-copied.
+
+Until this was fixed, the transfer's own command (`--size-only`) was given the
+basis folder, with each piece made one byte shorter so that a fully written
+partial could not pass for the file. That did not cover a changed remote file.
 
 The same applies to an Explore copy and to the SSH fallback of a fast-route
 copy. A test-mode rehearsal writes nothing, so it prepares nothing; a simulation
 copies real bytes and stages inside its own sandbox
 (`.simulations/.staging/<transfer id>`).
 
-**How long the pieces are kept.** `.rsync-partial` and `.resume` are never
-indexed as backups (`BackupSorter` skips both). They are removed when the
+**How long the pieces are kept.** `.rsync-partial`, `.resume` and
+`.resume-lists` are never indexed as backups (`BackupSorter` skips them). They are removed when the
 transfer completes, kept when it fails or is cancelled so a retry can continue
 (`sort_transfer(keep_fragments=True)`), and swept after `KEEP_DAYS` (7) once
 nobody has come back for them (`sweep_stale`, run at start-up and after every

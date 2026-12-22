@@ -293,6 +293,50 @@ class StartRegistersTheFallbackTests(unittest.TestCase):
             [a for a in command[:-2] if a not in route_bits],
             [a for a in fallback[:-2] if a not in route_bits and not a.startswith('ssh ')])
 
+    def test_half_copied_files_are_finished_first_on_either_route(self):
+        """A resumed fast-route copy: the pass for its half-copied files reads
+        its list from the library root, which is the only place the transfer
+        server takes one from; its SSH stand-in reads it from the folder."""
+        from services import transfer_resume
+        name = 'Example Show - S01E01 - Alpha.mkv'
+        staging = os.path.join(self.tmp.name, 'staging', 't1')
+        os.makedirs(transfer_resume.partial_dir(staging))
+        with open(os.path.join(transfer_resume.partial_dir(staging), name), 'wb') as handle:
+            handle.write(b'x' * 5000)
+        service = self.service_with(TransferRoute(
+            DAEMON, 'dragoncp@remote.example::tvshows/Example Show/Season 01/',
+            ['--port=52314', '--password-file', '/tmp/pw']))
+        first = self.start(service)
+        attempt = service.current_attempt('t1')
+
+        def listed(command):
+            with open(command[command.index('--files-from') + 1], encoding='utf-8') as handle:
+                return handle.read().splitlines()
+
+        for command in (first, attempt.ssh_fallback):
+            self.assertIn('--ignore-times', command)
+            self.assertNotIn('--size-only', command)
+            self.assertNotIn('--whole-file', command)
+            self.assertEqual(command[command.index('--copy-dest') + 1],
+                             transfer_resume.resume_dir(staging))
+        self.assertEqual(first[-2], 'dragoncp@remote.example::tvshows/')
+        self.assertEqual(listed(first), [f'Example Show/Season 01/./{name}'])
+        self.assertEqual(attempt.ssh_fallback[-2],
+                         'someone@remote.example:/srv/media/tvshows/Example Show/Season 01/')
+        self.assertEqual(listed(attempt.ssh_fallback), [name])
+        self.assertEqual(first[-1], attempt.ssh_fallback[-1])
+
+        # What runs after it is the ordinary copy, with its ordinary fallback.
+        plain, plain_ssh = attempt.rest
+        self.assertEqual(plain[-2], 'dragoncp@remote.example::tvshows/Example Show/Season 01/')
+        self.assertEqual(plain_ssh[-2],
+                         'someone@remote.example:/srv/media/tvshows/Example Show/Season 01/')
+        for command in (plain, plain_ssh):
+            self.assertIn('--size-only', command)
+            self.assertIn('--whole-file', command)
+            for flag in ('--copy-dest', '--ignore-times', '--files-from'):
+                self.assertNotIn(flag, command)
+
     def test_an_rsync_that_exits_at_once_is_still_watched(self):
         # A fast-route rsync that has already failed by the time it is checked
         # must reach the monitor, which is what runs the SSH fallback.
