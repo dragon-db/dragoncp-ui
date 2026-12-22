@@ -28,7 +28,7 @@ from services import edited_ledger, library_compare as cmp, local_library
 from services.edited_ledger import EditedLedger
 from services.local_library import LocalLibrary
 from services.sync_engine import stages as S
-from services.sync_engine.engine import SETTLE_SECONDS
+from services.sync_engine.engine import SETTLE_SECONDS, SyncEngine
 from services.transfer_service import SSH, TransferRoute, TransferService
 from tests.test_sync_engine import EngineTestCase
 from tests.test_transfer_routing import FakeConfig as TransferConfig
@@ -435,6 +435,96 @@ class KeptOrWrittenOverTests(_Base):
         self.assertEqual(result['edited_replaced_files'], [EP1])
         self.copy()
         self.assertEqual(self.here(EP1), self.REMOTE_BYTES)
+
+    # -- only what rsync says outright is "kept" -------------------------------
+
+    def second_listing(self, returncode, stdout='', stderr=''):
+        """The first dry run is the real one; the one that sorts edited files answers this."""
+        real = self.service._dry_run_with_fallback
+
+        def run(label, *args, **kwargs):
+            if 'edited files' in label:
+                return subprocess.CompletedProcess([], returncode, stdout, stderr)
+            return real(label, *args, **kwargs)
+
+        return patch.object(self.service, '_dry_run_with_fallback', side_effect=run)
+
+    def engine_reads(self, result, also_arriving=()):
+        """(would the sync close without a copy, the files it asks Jellyfin about)."""
+        run = {'options': {}, 'dest_path': self.dest}
+        result = dict(result, incoming_files=list(result['incoming_files']) + list(also_arriving))
+        return (SyncEngine._nothing_to_copy(run, result, []),
+                SyncEngine._files_replaced(run, [], result))
+
+    def assert_not_promised(self, result, name=EP1):
+        self.assertEqual(result['rsync_exit_code'], 0, 'the first listing was complete')
+        self.assertEqual(result['edited_files'], [], 'not promised as kept')
+        self.assertEqual(result['edited_replaced_files'], [name])
+        self.assertFalse(result['edited_replaced_sure'])
+        skipped, asked_about = self.engine_reads(result)
+        self.assertFalse(skipped, 'the copy runs')
+        self.assertEqual(asked_about, [os.path.join(self.dest, name)],
+                         'and someone watching it still holds the sync')
+
+    def test_a_second_listing_cut_short_by_a_vanishing_file_promises_nothing(self):
+        # Exit 24: the remote file was not there for a moment, so it is not
+        # listed. That is not rsync saying the copy keeps the edit.
+        self.episode(EP1, remote_is='newer')
+        with self.second_listing(24, 'sending incremental file list\n', 'file has vanished'):
+            result = self.check()
+        self.assert_not_promised(result)
+        # The file is there again when the copy runs, and it is the newer one.
+        self.copy()
+        self.assertEqual(self.here(EP1), self.REMOTE_BYTES)
+
+    def test_a_complete_second_listing_that_does_not_name_the_file_promises_nothing(self):
+        # Exit 0, and the file is neither arriving nor said to be newer here:
+        # gone from the remote server between the two listings.
+        self.episode(EP1, remote_is='newer')
+        with self.second_listing(0, 'sending incremental file list\n.d          ./\n'):
+            result = self.check()
+        self.assert_not_promised(result)
+
+    def test_kept_is_what_rsync_calls_newer_here(self):
+        self.episode(EP1, remote_is='older')
+        self.episode(EP2, remote_is='older')
+        listing = f'sending incremental file list\n{EP1} is newer\n.d          ./\n'
+        with self.second_listing(0, listing):
+            result = self.check()
+        self.assertEqual(result['edited_files'], [EP1])
+        self.assertEqual(result['edited_replaced_files'], [EP2], 'not named: not promised')
+        self.assertFalse(result['edited_replaced_sure'])
+        skipped, asked_about = self.engine_reads(result)
+        self.assertFalse(skipped)
+        self.assertEqual(asked_about, [os.path.join(self.dest, EP2)])
+
+    def test_a_file_both_arriving_and_called_newer_is_not_kept(self):
+        # Cannot happen in one listing; if it ever does, arriving wins.
+        self.episode(EP1, remote_is='older')
+        listing = f'{EP1} is newer\n>f.st...... {EP1}\n'
+        with self.second_listing(0, listing):
+            result = self.check()
+        self.assertEqual(result['edited_files'], [])
+        self.assertEqual(result['edited_replaced_files'], [EP1])
+
+    def test_the_real_listing_names_the_kept_file_and_the_sync_closes(self):
+        # No stand-in: rsync itself says "is newer", and that is what closes it.
+        self.episode(EP1, remote_is='older')
+        result = self.check()
+        self.assertEqual(result['edited_files'], [EP1])
+        self.assertTrue(result['edited_replaced_sure'])
+        skipped, asked_about = self.engine_reads(result)
+        self.assertTrue(skipped)
+        self.assertEqual(asked_about, [])
+
+    def test_a_kept_file_in_a_sub_folder_is_named_with_its_folder(self):
+        nested = f'Extras/{EP1}'
+        os.makedirs(os.path.join(self.remote, 'Extras'))
+        os.makedirs(os.path.join(self.dest, 'Extras'), exist_ok=True)
+        self.episode(nested, remote_is='older')
+        result = self.check()
+        self.assertEqual(result['edited_files'], [nested])
+        self.assertTrue(result['edited_replaced_sure'])
 
     def test_when_rsync_cannot_say_no_file_is_promised_as_kept(self):
         self.episode(EP1, remote_is='older')

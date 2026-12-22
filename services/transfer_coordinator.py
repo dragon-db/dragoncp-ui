@@ -1191,6 +1191,10 @@ class TransferCoordinator:
             'queue_reason': QueueManager.PLAYBACK,
             'progress': waiting,
             'paused_at': None,
+            # A resume or a retry parked here has not started, and the route
+            # on its row is the one of the run before. Let go later, it would
+            # be counted by it (see `_requeue_transfer`).
+            'transport': None,
         })
         print(f"⏳ Transfer {transfer_id} waits for playback to end before starting")
         if self.socketio:

@@ -82,7 +82,8 @@ them finished.
 
 A retry or a resume keeps its row, and the row still said how the try before
 it travelled. `transport` is now cleared when the transfer is put back
-(`_requeue_transfer`, `_resume_transfer`), so until rsync starts it counts as a
+(`_requeue_transfer`, `_resume_transfer`), and when a copy about to start is
+parked for a viewer instead (`_hold_for_playback`), so until rsync starts it counts as a
 copy with no route yet, which is a fast one. `/api/transfers/active` reports the limit in force
 as `queue_status.max_concurrent`, which is what the Transfers page and the
 dashboard show.

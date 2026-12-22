@@ -390,11 +390,22 @@ an edited file, the same dry run is run once more with `--update`
 writes over. One more rsync connection, and only for a sync that lists an
 edited file.
 
+"Kept" is only what rsync says outright. For a file it skips because the one
+here is newer, rsync prints `<name> is newer` (the dry run is `-avv`), and only
+a file with that line is reported as kept. A file that is simply missing from
+the second listing is not: the remote file can be absent for that moment and be
+back, and newer, when the copy runs. So the second listing has to end with exit
+0 (exit 24, files vanished mid-scan, is good enough for the first dry run and
+not for this), and a file it neither lists as arriving nor calls newer is
+reported as possibly written over. This matters more since a sync closes
+without a copy, and a viewer is not asked about a file, on the strength of
+"kept".
+
 | Which is newer | The report says | The copy does |
 | --- | --- | --- |
 | The file edited here | "1 edited here and kept", listed under "Tracks edited here, kept" | Leaves it alone |
 | The remote file, or both the same second | "2 file(s) to copy, 1 of them over a file edited here (the remote file is newer; the edited one is kept in Backups)", listed as a warning | Writes over it; the edited file goes to Backups |
-| rsync could not say (the second dry run failed) | "1 of them possibly over a file edited here (rsync could not say which side is newer; …)" | Whichever applies. No file is promised as kept |
+| rsync could not say (the second dry run failed, ended with exit 24, or did not name the file) | "1 of them possibly over a file edited here (rsync could not say which side is newer; …)" | Whichever applies. That file is not promised as kept |
 
 A file written over is counted as a file to copy and is one of the files
 Jellyfin is asked about below. The sync is not held. After the copy, the same

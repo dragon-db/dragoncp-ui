@@ -41,6 +41,8 @@ _STOPPED_FROM_OUTSIDE = (19, 20)
 # A line of rsync's --itemize-changes output for something it would bring
 # over or create: a file, folder, link or device. Unchanged items start with
 # ".", and "*deleting" is not a transfer.
+# What rsync prints for a file `--update` skips because the one here is newer.
+_IS_NEWER = ' is newer'
 _ITEM_ARRIVES = re.compile(r'^[<>ch][fdLDS][.+?cstpoguaxn]{9} ')
 
 
@@ -952,10 +954,20 @@ class TransferService:
         same dry run is run once more with `--update`: what it still lists is
         what the copy will write over.
 
+        "Kept" is only what rsync says outright. For a file it skips because
+        the one here is newer it prints `<name> is newer` (the dry run is
+        `-avv`), and only a file with that line is reported as kept. A file
+        that is merely absent from the listing is not: the remote file may
+        have been missing for that moment (rsync exit 24, or gone between the
+        two listings) and be back, and newer, when the copy runs. A sync
+        closes without a copy on the strength of "kept", and a viewer of that
+        file is not asked about, so it has to be rsync's word.
+
         Only asked when the first dry run listed an edited file. Returns
-        (kept, written over, sure). When rsync cannot say, every one of them
-        is reported as written over and `sure` is False: a warning that turns
-        out to be unneeded, never a promise that is not kept.
+        (kept, written over, sure). Every file rsync did not place is reported
+        as written over and `sure` is False: a warning that turns out to be
+        unneeded, never a promise that is not kept. That is all of them when
+        the listing did not finish cleanly, exit 24 included.
         """
         def with_update(chosen: 'TransferRoute') -> List[str]:
             command = build(chosen)
@@ -970,18 +982,28 @@ class TransferService:
         except Exception as error:  # noqa: BLE001 - the first dry run stands
             print(f"⚠️  Could not ask which edited files the copy keeps: {error}")
             return [], list(edited), False
-        if result is None or result.returncode not in (0, 24):
-            print("⚠️  Could not ask which edited files the copy keeps: rsync did not finish")
+        # 24 is accepted by the first dry run, which only has to plan. Here a
+        # file missing from the listing would read as "kept".
+        if result is None or result.returncode != 0:
+            print("⚠️  Could not ask which edited files the copy keeps: rsync did not "
+                  "finish cleanly")
             return [], list(edited), False
 
-        arriving = set()
+        arriving, newer_here = set(), set()
         for line in (result.stdout or '').split('\n'):
             line = line.strip()
             if len(line) > 11 and line[0] == '>' and line[1] == 'f':
                 arriving.add(line[11:].strip())
-        overwritten = [name for name in edited if name in arriving]
-        kept = [name for name in edited if name not in arriving]
-        return kept, overwritten, True
+            elif line.endswith(_IS_NEWER):
+                newer_here.add(line[:-len(_IS_NEWER)])
+        kept = [name for name in edited if name in newer_here and name not in arriving]
+        # Arriving, or not placed at all: neither is promised as kept.
+        overwritten = [name for name in edited if name not in kept]
+        sure = all(name in arriving for name in overwritten)
+        if not sure:
+            print("⚠️  rsync did not say what the copy does with "
+                  f"{sum(1 for name in overwritten if name not in arriving)} edited file(s)")
+        return kept, overwritten, sure
 
     def _release_short_lived_route(self) -> None:
         """Let the transfer server go after a job that owns no watcher."""

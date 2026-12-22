@@ -321,6 +321,64 @@ class ResumedTests(LaunchCase):
         wait_for(lambda: len(self.launched) > before, message='rsync to start again')
         self.assertEqual(self.run_of(run_id)['state'], S.TRANSFERRING)
 
+    def test_a_resume_that_waits_for_a_viewer_drops_the_route_of_the_run_before(self):
+        # It ran over SSH before the pause. Parked, it is not running at all,
+        # and when it is let go the queue must not count it as an SSH copy.
+        _run_id, transfer_id = self.paused_sync()
+        self.transfers.update(transfer_id, {'transport': 'ssh_fallback'})
+        self.watch(user='alex')
+        ok, message = self.coordinator.resume_transfer(transfer_id)
+        self.assertTrue(ok, message)
+        self.assertTrue(self.parked(transfer_id))
+        self.assertIsNone(self.row(transfer_id)['transport'])
+
+    def test_let_go_next_to_one_ssh_copy_it_is_not_counted_as_a_second(self):
+        """Fast transfers on, one copy running over SSH, a third waiting. The
+        resumed copy takes the second slot with no route yet, which counts as
+        a fast one: the third stays queued until the route is really known."""
+        _run_id, transfer_id = self.paused_sync()
+        self.transfers.update(transfer_id, {'transport': 'ssh_fallback'})
+        self.watch(user='alex')
+        self.coordinator.resume_transfer(transfer_id)
+        self.assertTrue(self.parked(transfer_id))
+
+        self.queue.MAX_CONCURRENT_TRANSFERS = 3
+        self.queue.fast_route_on = lambda: True
+        counted = []
+        real_limit = self.queue.slot_limit
+
+        def slot_limit():
+            limit = real_limit()
+            counted.append((sorted(self.queue.running_transfers), limit))
+            return limit
+
+        self.queue.slot_limit = slot_limit
+        # rsync is not started here: the moment under test is before it.
+        self.coordinator.start_queued_transfer = lambda tid: None
+        self.transfers.create({
+            'transfer_id': 'ssh1', 'media_type': 'tvshows', 'folder_name': 'Another Show (2021)',
+            'season_name': 'Season 01', 'source_path': f'{REMOTE_TV}/Another Show (2021)/Season 01',
+            'dest_path': self.elsewhere, 'operation_type': 'folder', 'status': 'running'})
+        self.transfers.update('ssh1', {'transport': 'ssh'})
+        self.assertEqual(self.queue.register_transfer('ssh1', self.elsewhere), (True, 'running'))
+        third_dest = self.tv_dest('Third Show (2022)', 'Season 01')
+        self.transfers.create({
+            'transfer_id': 'third', 'media_type': 'tvshows', 'folder_name': 'Third Show (2022)',
+            'season_name': 'Season 01', 'source_path': f'{REMOTE_TV}/Third Show (2022)/Season 01',
+            'dest_path': third_dest, 'operation_type': 'folder', 'status': 'queued'})
+        self.transfers.update('third', {'queue_reason': 'slot'})
+
+        self.stop_watching()
+        self.coordinator.release_playback_hold(transfer_id)
+        wait_for(lambda: transfer_id in self.queue.running_transfers,
+                 message='the resumed copy to be given its slot')
+        self.finish_promotions()
+        self.assertEqual(sorted(self.queue.running_transfers), sorted(['ssh1', transfer_id]))
+        self.assertNotIn('third', self.queue.running_transfers,
+                         'a third slot was granted on a route nobody had taken yet')
+        self.assertEqual(self.row('third')['status'], 'queued')
+        self.assertEqual(self.queue.slot_limit(), 2)
+
     def test_a_resume_with_nobody_watching_starts_at_once(self):
         _run_id, transfer_id = self.paused_sync()
         before = len(self.launched)
