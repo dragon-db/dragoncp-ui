@@ -330,6 +330,13 @@ A real upgrade replaces an edited file like any other, and the edited copy
 goes to Backups. The edit is not carried over to the new file. Until 2.4.5
 only the file's history showed that. Now the sync says so:
 
+Two kinds of replacement count, and both are named before the copy at the
+sync's safety check ([sync engine](../sync-engine/README.md#5-safety-check--dry-run-first)):
+an upgrade under a **new name** ("1 of them edited here" among the old
+versions), and a newer remote file of the **same name** written over the
+edited one ("1 of them over a file edited here"). An edited file that is newer
+than the remote file of its name is kept and reported as kept.
+
 1. **Its own Discord message.** "Sync finished" gains **Edited copy replaced
    (N)**: each file, when its tracks were edited, by whom and what the edit
    was, that the edited copy is in Backups, and how to re-apply. One message,

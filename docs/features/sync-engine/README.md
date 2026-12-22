@@ -371,6 +371,28 @@ kept, …"), not among the files to copy. Only what a person reads changes. The
 sync still runs its copy even when an edited file is all the dry run listed,
 so a remote copy of that name that really is newer is still fetched.
 
+**Edited here, written over (2.4.5).** `--update` keeps a file only when the
+copy here is the newer one. When the remote server has a file of the same name
+that is newer than the edit (the same name downloaded again), the copy writes
+over the edited file. The size-only dry run cannot tell the two cases apart,
+and only rsync knows the remote file's date. So when the first dry run lists
+an edited file, the same dry run is run once more with `--update`
+(`TransferService._sort_edited`): an edited file it still lists is one the copy
+writes over. One more rsync connection, and only for a sync that lists an
+edited file.
+
+| Which is newer | The report says | The copy does |
+| --- | --- | --- |
+| The file edited here | "1 edited here and kept", listed under "Tracks edited here, kept" | Leaves it alone |
+| The remote file, or both the same second | "2 file(s) to copy, 1 of them over a file edited here (the remote file is newer; the edited one is kept in Backups)", listed as a warning | Writes over it; the edited file goes to Backups |
+| rsync could not say (the second dry run failed) | "1 of them possibly over a file edited here (rsync could not say which side is newer; …)" | Whichever applies. No file is promised as kept |
+
+A file written over is counted as a file to copy and is one of the files
+Jellyfin is asked about below. The sync is not held. After the copy, the same
+alert as for a replaced old version offers to re-apply the edit (see
+[media tools](../media-tools/README.md#when-a-sync-replaces-an-edited-file-245)).
+Until this fix every edited file the dry run listed was reported as kept.
+
 **An old version that was edited is named before the copy (2.4.5).** When a
 file the plan replaces is exactly what a track edit left, the report says so
 ("2 old version(s) to replace (kept in Backups; 1 of them edited here)") and
@@ -391,9 +413,12 @@ Each answer is a line on this stage:
 | Not asked: Jellyfin is off, not set up, or the switch is off | Goes to the queue, and says which ("Not asked who is watching: …") |
 | No answer | Asks again every 30 seconds; after 3 tries it goes ahead and says so, with a warning |
 
-A sync that only adds files asks nothing and has no line. A sync that does not
-know its files (an Explore list, a restore, a single file) counts anything
-playing from its destination.
+A sync that only adds files asks nothing and has no line. An Explore plan
+brings its own list: the files it moves to Backups and each arriving file
+whose name is already here (see [Explore](../explore/README.md)). A single-file
+sync asks about that one file. A restore asks before it starts and is refused
+while one of its files is being watched (see [backups](../backups/README.md)).
+A sync that knows none of this counts anything playing from its destination.
 
 While it waits (`ready_mode` `playback`, state Waiting, stage Safety check):
 
@@ -423,6 +448,33 @@ The run becomes one transfer and is handed to the queue, which starts it when:
   transfer server (2.4.5, see [queue](../queue/README.md)).
 
 While it waits, the stage says which of the two it is waiting for.
+
+**Asked once more when the copy is about to start (2.4.5).** A sync can sit in
+the queue, or be paused, for hours after Jellyfin said nobody was watching. So
+the files written down at the safety check (`options.playback_files`) are asked
+about again at the two moments a copy that has waited starts: when the queue
+gives it its turn, and when a paused copy is resumed
+(`SyncEngine.hold_at_launch`, called from `TransferCoordinator.start_queued_transfer`
+and `_resume_transfer`). A copy that starts the moment it is queued is not
+asked twice.
+
+- **Being watched:** the copy does not start. The sync stays In the queue with
+  the sentence "Waiting for playback to end before the copy starts. Being
+  watched: …", holding **no slot and no folder**: its transfer is queued with
+  the reason `playback`, and the queue passes over it. Other syncs carry on.
+- Jellyfin is asked again once a minute (`_launch_step`). When nobody is
+  watching, the transfer goes back in line with the reason `slot` and the queue
+  starts it at its turn, where it is asked one last time.
+- **Go now** on the sync skips the wait (its transfer's row on the Transfers
+  page and the sync's pop-up both offer it), and the log says who pressed it.
+  **Cancel** ends it.
+- Jellyfin not answering at that moment does not hold a copy that has already
+  waited its turn; the log says so. During a wait, three unanswered tries in a
+  row let it go.
+- A sync that only adds files, a simulation, a restore, and a sync Go now was
+  already pressed for are not asked.
+- After a restart it is still queued with no folder held, and is asked again
+  within a minute.
 
 ### 7. Transfer — copy the files
 
@@ -477,6 +529,12 @@ is still being watched, and then moves it. Any other sync of the folder that
 comes first does the same, and the note is dropped once the file has gone. No
 answer from Jellyfin at this moment counts as nobody watching: the copy is
 done and is not held up.
+
+**An Explore plan moves its files here, not when it is approved (2.4.5).** The
+files an Explore plan supersedes are moved to Backups by the engine just
+before its transfer is handed to the queue (`SyncEngine.explore_moves`, set by
+the Explore executor), after the playback question. A plan that waits for a
+viewer has moved nothing; a plan the queue refuses puts its files back.
 
 The stage records how the copy reaches
 the media server — over SSH or over the fast transfer server — and the rsync

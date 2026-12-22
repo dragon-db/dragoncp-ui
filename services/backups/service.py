@@ -564,7 +564,8 @@ class BackupsService:
     def plan_restore(self, capture_id: str, files: Optional[List[str]] = None) -> Dict:
         return self.planner.plan(capture_id, files).as_dict()
 
-    def restore(self, capture_id: str, files: Optional[List[str]] = None) -> Tuple[bool, str, Dict]:
+    def restore(self, capture_id: str, files: Optional[List[str]] = None,
+                ignore_playback: bool = False) -> Tuple[bool, str, Dict]:
         """
         Start a restore.
 
@@ -572,6 +573,11 @@ class BackupsService:
         socket and the run appears in Transfers like anything else. Refuses
         rather than queueing when the destination is busy — a restore is
         watched, and silently parking it behind a sync is worse than saying so.
+
+        For the same reason it refuses, and does not wait, when a file it
+        would replace is being watched in Jellyfin (`_who_is_watching`). The
+        answer names the file and the viewer; `ignore_playback` is the person
+        saying "restore anyway".
         """
         capture = self.captures.get(capture_id)
         if not capture:
@@ -582,6 +588,13 @@ class BackupsService:
             return False, plan.blocked, plan.as_dict()
         if not plan.operations:
             return False, 'Nothing to restore for the selected files', plan.as_dict()
+
+        # Before the folder is reserved and before anything is written or
+        # kept: a refused restore holds no slot and has touched nothing.
+        watched, playback_note = self._who_is_watching(plan, ignore_playback)
+        if watched is not None:
+            return False, playback_note, {
+                **plan.as_dict(), 'playback': 'watched', 'watching': watched}
 
         with self._lock:
             if capture_id in self._restores_running:
@@ -606,7 +619,8 @@ class BackupsService:
             try:
                 preview = (f"The restore preview named what this does: "
                            f"{len(plan.operations)} file(s) put back, "
-                           f"{plan.replaces_count} replacing a file in the library.")
+                           f"{plan.replaces_count} replacing a file in the library."
+                           f"{' ' + playback_note if playback_note else ''}")
                 engine.begin_restore(
                     transfer_id, plan.slot_display, plan.target_dir,
                     plan.operations[0].source if plan.operations else '',
@@ -615,9 +629,15 @@ class BackupsService:
             except Exception as error:  # noqa: BLE001
                 print(f"⚠️  Could not record the restore in the sync pipeline: {error}")
 
+        if playback_note:
+            try:
+                self.transfer_model.add_log(transfer_id, playback_note)
+            except Exception:  # noqa: BLE001 - a note, not the restore
+                pass
+
         threading.Thread(
             target=self._run_restore,
-            args=(transfer_id, capture_id, capture, plan, initiator),
+            args=(transfer_id, capture_id, capture, plan, initiator, ignore_playback),
             daemon=True,
         ).start()
 
@@ -634,6 +654,60 @@ class BackupsService:
         return True, opening, {
             **plan.as_dict(), 'transfer_id': transfer_id, 'dry_run': rehearsing,
         }
+
+    @staticmethod
+    def files_replaced(plan) -> List[str]:
+        """
+        The library files a restore takes away or writes over.
+
+        The current occupant of each slot, which the restore removes once the
+        old version is back, and a file already at the name it writes.
+        """
+        files: List[str] = []
+        for operation in plan.operations:
+            for path in (operation.replaces, operation.target):
+                if path and path not in files and os.path.isfile(path):
+                    files.append(path)
+        return files
+
+    def _who_is_watching(self, plan, ignore: bool) -> Tuple[Optional[List[Dict]], str]:
+        """
+        Ask Jellyfin whether a file this restore replaces is being watched.
+
+        Returns (streams, message). `streams` is None when the restore may go
+        ahead, and `message` is then the line it carries about the answer.
+        Otherwise it is who is watching what, and `message` is the refusal.
+
+        The same guard a sync asks (`services/jellyfin/playback.py`), about
+        exactly these files. Jellyfin off, the switch off, or no answer does
+        not stop a restore; it says so. A sync in that spot asks three times
+        before it goes ahead, but a restore has a person in front of it.
+        """
+        engine = getattr(self.coordinator, 'sync_engine', None)
+        guard = getattr(engine, 'playback_guard', None)
+        files = self.files_replaced(plan)
+        if guard is None or not files:
+            return None, ''
+        try:
+            verdict = guard.watching(files=files)
+        except Exception as error:  # noqa: BLE001 - never the reason a restore stops
+            return None, (f"Could not ask Jellyfin who is watching ({error}); "
+                          f"restored without that check.")
+        if verdict.state == 'watched':
+            if ignore:
+                return None, (f"Restored anyway, by choice, while this was being watched: "
+                              f"{verdict.who()}.")
+            return list(verdict.streams), (
+                f"Not restored: {verdict.who()} is being watched. A file is not replaced "
+                f"while someone is watching it, paused included. Restore it when playback "
+                f"has ended, or choose Restore anyway.")
+        if verdict.state == 'unknown':
+            return None, (f"Could not ask Jellyfin who is watching ({verdict.reason}); "
+                          f"restored without that check.")
+        if verdict.state == 'off':
+            return None, f"Not asked who is watching: {verdict.reason}."
+        return None, (f"Jellyfin: nobody is watching the {len(files)} file(s) "
+                      f"this restore replaces.")
 
     def _reserve(self, plan) -> Tuple[bool, str, str]:
         """Take the destination from the queue, or explain why we cannot."""
@@ -672,8 +746,25 @@ class BackupsService:
         })
         return True, 'reserved', transfer_id
 
+    def _watched_now(self, files: List[str]) -> Optional[str]:
+        """
+        Who is watching one of these files right now, or None.
+
+        The restore runner asks this for each file, after the old version is
+        written beside it and before the library file is replaced. Only a
+        clear "being watched" stops that file; any other answer lets it go,
+        as it did when the restore was started.
+        """
+        engine = getattr(self.coordinator, 'sync_engine', None)
+        guard = getattr(engine, 'playback_guard', None)
+        if guard is None:
+            return None
+        verdict = guard.watching(files=files)
+        return verdict.who() if verdict.state == 'watched' else None
+
     def _run_restore(self, transfer_id: str, capture_id: str,
-                     capture: Dict, plan, initiator=None) -> None:
+                     capture: Dict, plan, initiator=None,
+                     ignore_playback: bool = False) -> None:
         def log(message: str) -> None:
             try:
                 self.transfer_model.add_log(transfer_id, message)
@@ -693,7 +784,8 @@ class BackupsService:
                 'folder_name': plan.slot_display,
             })
 
-        runner = RestoreRunner(self.config, self.layout, self.captures, self.indexer, log)
+        runner = RestoreRunner(self.config, self.layout, self.captures, self.indexer, log,
+                               watched=None if ignore_playback else self._watched_now)
         log(f"Restore plan: {len(plan.operations)} file(s), "
             f"{plan.replaces_count} replacing a file already in the library")
 

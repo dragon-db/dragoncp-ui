@@ -313,6 +313,17 @@ function SafetyFacts({ detail }: { detail: Record<string, unknown> }) {
         {Number(detail.edited_count ?? 0) > 0 && (
           <Fact label="Edited here, kept" value={numberText(detail.edited_count)} mono />
         )}
+        {Number(detail.overwritten_edited_count ?? 0) > 0 && (
+          <Fact
+            label={
+              detail.overwritten_edited_sure === false
+                ? "Edited here, may be written over"
+                : "Edited here, written over"
+            }
+            value={numberText(detail.overwritten_edited_count)}
+            mono
+          />
+        )}
         <Fact
           label="On the remote server"
           value={numberText(detail.server_file_count) ?? "0"}
@@ -333,6 +344,15 @@ function SafetyFacts({ detail }: { detail: Record<string, unknown> }) {
       <FileList
         label="Old versions with tracks edited here — the edit is not carried to the new file"
         items={asList(detail.replaced_edited_files)}
+        tone="warn"
+      />
+      <FileList
+        label={
+          detail.overwritten_edited_sure === false
+            ? "Tracks edited here — possibly written over (could not compare dates); a file written over goes to Backups"
+            : "Tracks edited here — the remote file is newer and is copied over it; the edited file goes to Backups"
+        }
+        items={asList(detail.overwritten_edited_files)}
         tone="warn"
       />
       <FileList

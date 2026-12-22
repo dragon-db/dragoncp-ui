@@ -280,9 +280,8 @@ bare filenames that cannot recreate a folder. See the naming note below.
 
 **Each season's transfer is a sync like any other.** Since 2.3.0 an approved
 plan hands every season to the sync engine as an *Explore* sync
-([sync engine](../sync-engine/README.md)), and waits for the queue's answer
-(`submit(..., wait=True)`) because the moves made beforehand have to be rolled
-back if the transfer is refused. The run records what the review already
+([sync engine](../sync-engine/README.md)), and waits for the engine's answer
+(`submit(..., wait=True)`). The run records what the review already
 checked instead of running a second dry run — "Explore’s review checked this
 before it started: 4 files to download, 1 local file moved to backups first.",
 or "Explore’s review flagged a problem, and an admin went ahead by typing its
@@ -609,6 +608,29 @@ episodes, so counting them would make the numbers meaningless):
 
 Three more checks weighed removals against arrivals until 2.4.0. A plan removes
 nothing now, so they have nothing to check.
+
+**Nothing moves until the copy is about to start (2.4.5).** Approving a plan
+checks it and hands the season to the engine with the plan's own lists
+(`explore_moves`, `explore_fetch`); no file is touched yet. The engine asks
+Jellyfin about exactly the files the plan takes away or writes over: the ones
+it moves to Backups, and each arriving file whose name is already here. A
+Download asks nothing, because it never overwrites.
+
+- **Nobody is watching:** the engine has the executor move the superseded
+  files (`ExploreExecutor.carry_out_moves`) and hands the transfer to the queue
+  in the same step. A move that fails, or a queue that refuses, puts every
+  file back and fails the sync with the reason.
+- **One of them is being watched:** nothing has moved. The season is reported
+  as **waiting**, not failed ("1 waiting for playback to end: someone is
+  watching a file it replaces. Nothing has moved yet. Go now on the Transfers
+  page skips the wait"), and its sync waits on the Transfers page like any
+  sync held for a viewer. When playback ends, or on Go now, the same approved
+  lists are carried out; they are kept on the sync, so a restart in between
+  loses nothing. Cancel closes it with every file where it was.
+
+Until this fix the files were moved first and the engine was asked second: a
+watched file made the page say the sync could not start and put the files
+back, while the sync stayed alive and ran later without its moves.
 
 Every file a plan replaces is **moved** into the transfer's backup directory,
 which the existing backup finaliser registers — so it is restorable from the

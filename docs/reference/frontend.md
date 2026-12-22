@@ -535,6 +535,12 @@ expand in place. There are no detail dialogs; opening a row is the only way in.
 | History | Finished runs (each collapsed row showing duration and any failure or upgrade summary) — status filters (All, Completed, Failed, Stopped), search, paging and bulk delete — then **Closed without copying**: syncs that finished with nothing to copy or stopped before transferring (filterable by All, Stopped, Nothing to copy), 10 to a page |
 | Simulate | Scenario launcher for the simulation tool |
 
+A queued copy whose turn came while a file it replaces was being watched
+(`queue_reason` `playback`, 2.4.5) shows the sentence that names the viewer on
+its row and a **Go now** button beside it (`TransferActions.onGoNow`, which
+sends the sync's go-now). The sync panel offers the same from the run's
+`actions`.
+
 The page also owns the **sync panel**: `?sync=<run id>` (the route's
 `validateSearch`) opens `SyncSheet` over it, and closing it clears the
 parameter. Rows on both sync lists, a transfer's **Webhooks, alerts and related

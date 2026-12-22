@@ -68,6 +68,8 @@ export interface RunSummary {
   requested_by: { kind: string | null; name: string | null; label: string };
   stages: { id: string; status: StageStatus }[];
   webhook_count: number | null;
+  /** Queued, but held back from its copy while a file it replaces is watched. */
+  playback_wait?: boolean;
   next_check_at: string | null;
   created_at: string;
   updated_at: string;

@@ -183,6 +183,10 @@ function TransferRow({
   const running = status === "running";
   const paused = status === "paused";
   const queued = status === "queued" || status === "pending";
+  // Its turn came, but someone is watching a file it replaces. It holds no
+  // slot; the sentence says who, and Go now skips the wait.
+  const waitsForViewer =
+    status === "queued" && transfer.queue_reason === "playback" && Boolean(transfer.sync_run_id);
   const percent = transferPercent(transfer);
   const size = formatSizePair(transfer.bytes_transferred, transfer.total_bytes);
   const eta = running ? formatEta(transfer.eta_seconds) : null;
@@ -277,6 +281,12 @@ function TransferRow({
                   ))}
                 </span>
 
+                {waitsForViewer && transfer.progress && (
+                  <span className="line-clamp-2 text-[11.5px] text-pretty text-amber-300/90">
+                    {transfer.progress}
+                  </span>
+                )}
+
                 {outcome && (
                   <span
                     className={cn(
@@ -296,8 +306,19 @@ function TransferRow({
         </div>
 
         {/* The one action worth reaching without opening the row */}
-        {(running || paused || status === "failed") && (
+        {(running || paused || status === "failed" || (waitsForViewer && actions.onGoNow)) && (
           <div className="flex items-center px-4 pb-3 sm:p-0 sm:pr-4">
+            {waitsForViewer && actions.onGoNow && (
+              <Button
+                size="sm"
+                className="w-full border-0 bg-brand-gradient-x text-white sm:w-auto"
+                disabled={busy}
+                onClick={() => actions.onGoNow?.(transfer)}
+              >
+                <IconPlayerPlay className="mr-1.5 size-3.5" />
+                Go now
+              </Button>
+            )}
             {running && (
               <Button
                 size="sm"
@@ -805,6 +826,19 @@ export function TransfersPage() {
       }
     },
     onDelete: (transfer) => setDeleteTarget(transfer),
+    onGoNow: async (transfer) => {
+      if (!transfer.sync_run_id) return;
+      try {
+        const result = await runAction.mutateAsync({
+          runId: transfer.sync_run_id,
+          action: "go-now",
+        });
+        toast.success(result.message || "Starting now.");
+        refreshAll();
+      } catch (error) {
+        toast.error(errorText(error, "Could not start it."));
+      }
+    },
   };
 
   const runStop = async (transfer: Transfer) => {

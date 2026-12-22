@@ -178,6 +178,20 @@ transfer can incorrectly see the folder as free.
 - skips a transfer already re-registered as running by a promotion still in flight, so the same queued transfer is never started twice
 - re-checks the folder before promotion
 
+**A transfer waiting for playback is passed over (2.4.5).** Just before a
+promoted transfer starts rsync, the sync engine is asked whether a file it
+replaces is being watched (`TransferCoordinator._hold_for_playback`,
+`SyncEngine.hold_at_launch`). If one is, the transfer gives its slot and its
+folder back, stays `queued` with `queue_reason='playback'` and the sentence
+"Waiting for playback to end before the copy starts. …" as its `progress`, and
+the next waiting transfer is promoted in its place. Both promotion scans and
+the reservations restored at start-up skip such a row
+(`QueueManager.waits_for_playback`), so it never blocks a slot or a folder.
+The engine asks Jellyfin again once a minute and, when nobody is watching or
+Go now is pressed, calls `release_playback_hold`: the reason goes back to
+`slot` and the queue promotes it at its turn. See the
+[sync engine](../sync-engine/README.md#6-queue--wait-for-a-turn).
+
 If a slot wait now collides with a running transfer:
 - it is re-filed from `queue_reason='slot'` to `queue_reason='path'`
 - its `progress` text is updated
@@ -326,7 +340,7 @@ The full table is in [../webhooks/README.md](../webhooks/README.md).
 | Column | Meaning |
 |---|---|
 | `status` | `pending` (admitted, about to start), `queued` (not allowed to start yet), `running` (rsync active), `paused` (stopped on purpose, partial files kept, expected to resume), `completed`, `failed`, `cancelled` |
-| `queue_reason` | For `queued` rows: `path` (a colliding folder is being written) or `slot` (the concurrency cap). Stored at admission and rewritten when a slot wait is re-filed as a folder wait; added automatically to older databases at start-up |
+| `queue_reason` | For `queued` rows: `path` (a colliding folder is being written), `slot` (the concurrency cap) or `playback` (2.4.5: a file it replaces is being watched). Stored at admission and rewritten when a slot wait is re-filed as a folder wait; added automatically to older databases at start-up |
 | `progress` | The wait in words, e.g. `Waiting in queue...` or the `Queued: Waiting for …` line above |
 | `sync_run_id` | The sync whose Queue stage handed the transfer over |
 

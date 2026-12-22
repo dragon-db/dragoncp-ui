@@ -230,6 +230,35 @@ safely written:
 
 The restore runs as a normal queued transfer with live progress and logs.
 
+**Not while a file it replaces is being watched (2.4.5).** A restore takes a
+library file away, so it asks Jellyfin first, with the same guard a sync uses
+([Jellyfin](../jellyfin/README.md#6-not-replacing-a-file-someone-is-watching-245)),
+about exactly the files it removes or writes over: each slot's current
+occupant, and a file already at the name it writes
+(`BackupsService.files_replaced`). It asks at two moments:
+
+1. **When it is asked for**, before the folder is reserved and before anything
+   is kept or written. If one of the files is being watched, paused included,
+   the restore is **refused**, not parked: "Not restored: … is being watched.
+   … Restore it when playback has ended, or choose Restore anyway." No slot is
+   held and no transfer or sync is recorded. The page shows the refusal with a
+   **Restore anyway** button, which sends the same request with
+   `ignore_playback: true`.
+2. **Just before each file is replaced** (`RestoreRunner._watched_now`), after
+   the old version has been written beside it. Writing a large file back takes
+   minutes, long enough for someone to press play. That file is left exactly
+   as it is ("Left as it is, someone started watching it: …"), its temporary
+   copy is removed, the second name kept for it in Backups is dropped, and the
+   other files of the restore carry on. A restore that replaced nothing for
+   this reason ends failed with "Not restored: … started being watched during
+   the restore. Nothing was replaced."
+
+Any other answer lets the restore through, and the transfer's log and the
+sync's Safety stage say which: nobody is watching; not asked (Jellyfin off,
+not set up, or the switch off); Jellyfin did not answer; or "Restored anyway,
+by choice, while this was being watched: …". Restore anyway is not asked the
+second time. A restore that replaces nothing asks nobody.
+
 Since 2.3.0 it is also recorded in the sync pipeline as a *Restore* sync, so it
 is listed with every other sync ([sync engine](../sync-engine/README.md)). The
 run is opened once the destination is reserved and closed when the restore
@@ -499,7 +528,7 @@ All endpoints require authentication. Full contracts:
 | `GET /api/backups/captures/<id>` | One version with its files |
 | `GET /api/backups/unsorted` | Files that could not be identified |
 | `POST /api/backups/captures/<id>/plan` | Preview. Omit `files` for all; `[]` is rejected |
-| `POST /api/backups/captures/<id>/restore` | Run it. Returns once accepted |
+| `POST /api/backups/captures/<id>/restore` | Run it. Returns once accepted. `ignore_playback: true` restores while a file it replaces is being watched |
 | `POST /api/backups/captures/<id>/pin` | `{"pinned": true\|false}` |
 | `POST /api/backups/captures/<id>/delete` | Remove one version — files and index entry together |
 | `POST /api/backups/delete/preview` | What a deletion would remove, and the space it frees. Reads only |

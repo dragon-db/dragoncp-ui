@@ -174,6 +174,16 @@ class QueueManager:
 
         return can_start
 
+    #: `queue_reason` of a transfer that was about to start when someone was
+    #: found watching a file it replaces. It holds no slot and no folder, and
+    #: the queue passes over it until the sync engine releases it
+    #: (`TransferCoordinator.release_playback_hold`).
+    PLAYBACK = 'playback'
+
+    @classmethod
+    def waits_for_playback(cls, transfer: Dict) -> bool:
+        return (transfer.get('queue_reason') or '').lower() == cls.PLAYBACK
+
     def _is_path_queue_transfer(self, transfer: Dict) -> bool:
         """Determine whether a queued transfer is waiting on a destination-path conflict."""
         queue_reason = (transfer.get('queue_reason') or '').lower()
@@ -249,7 +259,8 @@ class QueueManager:
         for transfer in queued_records:
             transfer_id = transfer['transfer_id']
             dest_path = transfer.get('dest_path')
-            if not dest_path:
+            if not dest_path or self.waits_for_playback(transfer):
+                # Waiting for a viewer: it holds no folder until it is released.
                 continue
 
             normalized_dest = self._normalize_path(dest_path)
@@ -392,6 +403,7 @@ class QueueManager:
         queued_path_transfers = [
             t for t in all_transfers
             if t['status'] == 'queued' and t.get('transfer_id') not in self.running_transfers
+            and not self.waits_for_playback(t)
             and self._overlaps(self._normalize_path(t.get('dest_path', '')), freed)
         ]
 
@@ -469,8 +481,8 @@ class QueueManager:
         # Get all queued transfers from database
         all_transfers = self.transfer_model.get_all(statuses=['queued'], include_logs=False)
         queued_transfers = [
-            t for t in all_transfers 
-            if t['status'] == 'queued'
+            t for t in all_transfers
+            if t['status'] == 'queued' and not self.waits_for_playback(t)
         ]
         
         # Sort by creation time (oldest first)

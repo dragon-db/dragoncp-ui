@@ -39,7 +39,16 @@ in step. A sync still only adds files and replaces old versions.
   starts during the copy stays, and a follow-up sync moves it later.
 - **A sync that replaces a file you edited says so.** The safety check names
   it before the copy, "Sync finished" arrives as a warning, and an alert
-  offers Re-apply last edit for every file that lost its edit.
+  offers Re-apply last edit for every file that lost its edit. An edited file
+  is reported as kept only when it really is: a newer remote file of the same
+  name is listed as written over it.
+- **Playback is asked about at every step that replaces a file.** Again when
+  a copy that waited in the queue or was paused is about to start (it waits
+  without holding a slot), before an Explore plan moves anything, and before a
+  restore, which is refused with a Restore anyway button.
+- **A resumed copy can no longer leave a half-copied file as the finished
+  one.** If the remote file changed in between, the piece is removed, the copy
+  ends failed, and Retry copies the file whole.
 - **Edited files no longer look out of sync.** The Library tab and the safety
   check read a file whose tracks you edited as the file it was made from.
 - **An upgrade ends with a clear result**: "Transfer completed. 2 old

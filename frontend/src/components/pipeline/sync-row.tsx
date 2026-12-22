@@ -49,10 +49,13 @@ export function SyncRow({
     ? run.current_summary || run.outcome_message
     : run.outcome_message || run.current_summary;
   const sentence = rawSentence ? cleanDashes(rawSentence) : null;
-  const canGo = Boolean(onGoNow) && (run.state === "held" || run.state === "waiting");
-  const waitingOnViewer = run.state === "waiting" && run.current_stage === "safety";
+  const heldAtLaunch = run.state === "queued" && run.playback_wait === true;
+  const canGo =
+    Boolean(onGoNow) && (run.state === "held" || run.state === "waiting" || heldAtLaunch);
+  const waitingOnViewer =
+    (run.state === "waiting" && run.current_stage === "safety") || heldAtLaunch;
 
-  const nextCheckMs = run.state === "waiting" ? toMs(run.next_check_at) : null;
+  const nextCheckMs = run.state === "waiting" || heldAtLaunch ? toMs(run.next_check_at) : null;
   const countdown =
     nextCheckMs != null && now != null
       ? (() => {

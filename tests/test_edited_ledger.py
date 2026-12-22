@@ -13,10 +13,12 @@ the safety check's report.
 """
 
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -27,8 +29,9 @@ from services.edited_ledger import EditedLedger
 from services.local_library import LocalLibrary
 from services.sync_engine import stages as S
 from services.sync_engine.engine import SETTLE_SECONDS
-from services.transfer_service import TransferService
+from services.transfer_service import SSH, TransferRoute, TransferService
 from tests.test_sync_engine import EngineTestCase
+from tests.test_transfer_routing import FakeConfig as TransferConfig
 
 SHOW = 'Example Show (2020)'
 EP1 = 'Example Show - S01E01 - Alpha [WEBDL-1080p].mkv'
@@ -318,6 +321,170 @@ class DryRunTests(_Base):
         self.assertEqual((result['edited_files'], result['edited_count']), ([], 0))
 
 
+@unittest.skipUnless(shutil.which('rsync'), 'rsync is not installed')
+class KeptOrWrittenOverTests(_Base):
+    """
+    An edited file is kept only when it is the newer one (2.4.5).
+
+    The safety check and the copy are the service's own rsync commands, run
+    between two local folders. The check has to say what the copy then does,
+    whichever side is newer.
+    """
+
+    REMOTE_BYTES = b'r' * 1000
+    EDITED_BYTES = b'y' * 940
+    EDIT_TIME = 1_700_000_000
+
+    def setUp(self):
+        super().setUp()
+        root = self.tmp.name
+        self.remote = os.path.join(root, 'remote', SHOW, 'Season 01')
+        self.dest = os.path.join(self.roots['tvshows'], SHOW, 'Season 01')
+        self.staging = os.path.join(root, 'backups', '.staging', 't1')
+        os.makedirs(self.remote)
+        model = MagicMock()
+        model.get.return_value = {'transfer_id': 't1', 'operation_type': 'folder',
+                                  'is_simulation': 0}
+        self.service = TransferService(
+            TransferConfig({'TVSHOW_DEST_PATH': self.roots['tvshows'],
+                            'MOVIE_DEST_PATH': self.roots['movies']}),
+            MagicMock(), model, None, None)
+        # The "remote server" is a local folder, so no SSH is involved.
+        self.service.resolve_route = lambda source, trailing_slash=True: TransferRoute(
+            SSH, source.rstrip('/') + ('/' if trailing_slash else ''), [])
+
+    def episode(self, name, remote_is):
+        """`name` was edited here at EDIT_TIME; the remote file is older or newer."""
+        rel = f"{SHOW}/Season 01/{name}"
+        self.put('tvshows', rel, 1000)
+        path = os.path.join(self.dest, name)
+        with open(path, 'wb') as handle:
+            handle.write(self.EDITED_BYTES)
+        os.utime(path, (self.EDIT_TIME, self.EDIT_TIME))
+        self.edit('tvshows', rel, 1000)
+        with open(os.path.join(self.remote, name), 'wb') as handle:
+            handle.write(self.REMOTE_BYTES)
+        when = self.EDIT_TIME + (3600 if remote_is == 'newer' else -3600)
+        os.utime(os.path.join(self.remote, name), (when, when))
+
+    def check(self):
+        result = self.service.perform_dry_run_rsync(self.remote, self.dest)
+        self.assertTrue(result['safe_to_sync'], result['reason'])
+        return result
+
+    def copy(self):
+        """Run the command the real copy runs, to its end."""
+        process = MagicMock()
+        process.poll.return_value = None
+        process.pid = 4242
+        with patch('services.transfer_service.subprocess.Popen', return_value=process) as popen, \
+                patch('services.transfer_service.threading.Thread'), \
+                patch('services.transfer_service.test_mode_enabled', return_value=False):
+            self.assertTrue(self.service.start_rsync_process(
+                't1', self.remote, self.dest, 'folder', self.staging))
+        command = popen.call_args[0][0]
+        self.assertIn('--update', command, 'the copy this check has to agree with')
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def here(self, name):
+        with open(os.path.join(self.dest, name), 'rb') as handle:
+            return handle.read()
+
+    def test_an_edit_newer_than_the_remote_file_is_kept(self):
+        self.episode(EP1, remote_is='older')
+        result = self.check()
+        self.assertEqual(result['edited_files'], [EP1])
+        self.assertEqual(result['edited_count'], 1)
+        self.assertEqual(result['edited_replaced_files'], [])
+        self.assertEqual(result['edited_replaced_count'], 0)
+        self.assertTrue(result['edited_replaced_sure'])
+        self.copy()
+        self.assertEqual(self.here(EP1), self.EDITED_BYTES, 'and the copy did keep it')
+
+    def test_a_remote_file_newer_than_the_edit_is_said_to_write_over_it(self):
+        self.episode(EP1, remote_is='newer')
+        result = self.check()
+        self.assertEqual(result['edited_files'], [], 'not promised as kept')
+        self.assertEqual(result['edited_count'], 0)
+        self.assertEqual(result['edited_replaced_files'], [EP1])
+        self.assertEqual(result['edited_replaced_count'], 1)
+        self.assertTrue(result['edited_replaced_sure'])
+        self.assertIn(EP1, result['incoming_files'], 'it is a file the copy brings')
+        self.copy()
+        self.assertEqual(self.here(EP1), self.REMOTE_BYTES, 'and the copy did write over it')
+        with open(os.path.join(self.staging, EP1), 'rb') as handle:
+            self.assertEqual(handle.read(), self.EDITED_BYTES,
+                             'the edited file is the one set aside for Backups')
+
+    def test_each_edited_file_is_sorted_on_its_own(self):
+        self.episode(EP1, remote_is='older')
+        self.episode(EP2, remote_is='newer')
+        result = self.check()
+        self.assertEqual(result['edited_files'], [EP1])
+        self.assertEqual(result['edited_replaced_files'], [EP2])
+        self.copy()
+        self.assertEqual(self.here(EP1), self.EDITED_BYTES)
+        self.assertEqual(self.here(EP2), self.REMOTE_BYTES)
+
+    def test_the_same_time_on_both_sides_is_written_over(self):
+        """rsync skips a file only when the one here is strictly newer."""
+        self.episode(EP1, remote_is='older')
+        os.utime(os.path.join(self.remote, EP1), (self.EDIT_TIME, self.EDIT_TIME))
+        result = self.check()
+        self.assertEqual(result['edited_replaced_files'], [EP1])
+        self.copy()
+        self.assertEqual(self.here(EP1), self.REMOTE_BYTES)
+
+    def test_when_rsync_cannot_say_no_file_is_promised_as_kept(self):
+        self.episode(EP1, remote_is='older')
+        real = subprocess.run
+
+        def run(command, **kwargs):
+            if '--update' in command:
+                return subprocess.CompletedProcess(command, 12, stdout='', stderr='broken')
+            return real(command, **kwargs)
+
+        with patch('services.transfer_service.subprocess.run', side_effect=run):
+            result = self.check()
+        self.assertEqual(result['edited_files'], [])
+        self.assertEqual(result['edited_replaced_files'], [EP1])
+        self.assertFalse(result['edited_replaced_sure'])
+        self.assertTrue(result['safe_to_sync'], 'the sync is still allowed')
+
+    def test_when_the_second_question_times_out_no_file_is_promised_as_kept(self):
+        self.episode(EP1, remote_is='older')
+        real = subprocess.run
+
+        def run(command, **kwargs):
+            if '--update' in command:
+                raise subprocess.TimeoutExpired(command, 300)
+            return real(command, **kwargs)
+
+        with patch('services.transfer_service.subprocess.run', side_effect=run):
+            result = self.check()
+        self.assertEqual(result['edited_replaced_files'], [EP1])
+        self.assertFalse(result['edited_replaced_sure'])
+        self.assertTrue(result['safe_to_sync'])
+
+    def test_with_nothing_edited_rsync_is_asked_once(self):
+        with open(os.path.join(self.remote, EP2), 'wb') as handle:
+            handle.write(self.REMOTE_BYTES)
+        os.makedirs(self.dest)
+        real = subprocess.run
+        asked = []
+
+        def run(command, **kwargs):
+            asked.append(command)
+            return real(command, **kwargs)
+
+        with patch('services.transfer_service.subprocess.run', side_effect=run):
+            result = self.check()
+        self.assertEqual(len(asked), 1, 'no second login to the remote server')
+        self.assertEqual(result['edited_replaced_files'], [])
+        self.assertEqual(result['incoming_files'], [EP2])
+
+
 class SafetyStageTests(EngineTestCase):
     """What the Safety stage tells a person."""
 
@@ -351,6 +518,46 @@ class SafetyStageTests(EngineTestCase):
                       stage['summary'])
         self.assertEqual(stage['detail']['replaced_edited_files'], [EP1])
         self.assertEqual(stage['detail']['replaced_edited_count'], 1)
+
+    def test_an_edited_file_a_newer_remote_file_writes_over_is_said_so(self):
+        run_id = self.checked(incoming_count=2, incoming_files=[EP1, EP2],
+                              edited_count=0, edited_files=[],
+                              edited_replaced_count=1, edited_replaced_files=[EP1],
+                              edited_replaced_sure=True)
+        stage = self.stage(run_id, S.SAFETY)
+        self.assertIn('2 file(s) to copy, 1 of them over a file edited here (the remote '
+                      'file is newer; the edited one is kept in Backups),', stage['summary'])
+        self.assertNotIn('edited here and kept', stage['summary'])
+        self.assertEqual(stage['detail']['incoming_files'], [EP1, EP2],
+                         'it is copied, so it is counted as copied')
+        self.assertEqual(stage['detail']['overwritten_edited_files'], [EP1])
+        self.assertEqual(stage['detail']['overwritten_edited_count'], 1)
+        self.assertTrue(stage['detail']['overwritten_edited_sure'])
+        self.assertEqual(stage['detail']['edited_count'], 0)
+
+    def test_kept_and_written_over_are_told_apart_in_one_sync(self):
+        run_id = self.checked(incoming_count=2, incoming_files=[EP1, EP2],
+                              edited_count=1, edited_files=[EP1],
+                              edited_replaced_count=1, edited_replaced_files=[EP2],
+                              edited_replaced_sure=True)
+        stage = self.stage(run_id, S.SAFETY)
+        self.assertIn('1 file(s) to copy, 1 of them over a file edited here (the remote '
+                      'file is newer; the edited one is kept in Backups), '
+                      '1 edited here and kept,', stage['summary'])
+        self.assertEqual(stage['detail']['incoming_files'], [EP2])
+        self.assertEqual(stage['detail']['edited_files'], [EP1])
+        self.assertEqual(stage['detail']['overwritten_edited_files'], [EP2])
+
+    def test_when_rsync_could_not_say_the_report_does_not_promise(self):
+        run_id = self.checked(incoming_count=1, incoming_files=[EP1],
+                              edited_count=0, edited_files=[],
+                              edited_replaced_count=1, edited_replaced_files=[EP1],
+                              edited_replaced_sure=False)
+        stage = self.stage(run_id, S.SAFETY)
+        self.assertIn('1 of them possibly over a file edited here (rsync could not say '
+                      'which side is newer', stage['summary'])
+        self.assertFalse(stage['detail']['overwritten_edited_sure'])
+        self.assertNotIn('edited here and kept', stage['summary'])
 
     def test_with_nothing_edited_the_sentence_is_as_before(self):
         run_id = self.checked(incoming_count=2, incoming_files=[EP1, EP2])

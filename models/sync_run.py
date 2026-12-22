@@ -204,10 +204,11 @@ class SyncRunStore:
                 (transfer_id,)).fetchone())
 
     def due(self, now: float, limit: int = 50) -> List[str]:
-        """Runs in the ready check whose next step is due."""
+        """Runs whose next step is due: in the ready check, or queued and
+        waiting for someone to stop watching before the copy starts."""
         with self.db.get_connection() as conn:
             rows = conn.execute(
-                "SELECT run_id FROM sync_run WHERE state = 'waiting' "
+                "SELECT run_id FROM sync_run WHERE state IN ('waiting', 'queued') "
                 "AND next_check_at IS NOT NULL AND next_check_at <= ? "
                 "ORDER BY next_check_at ASC LIMIT ?", (now, limit)).fetchall()
         return [r['run_id'] for r in rows]

@@ -60,7 +60,7 @@ import { useTitleRenames } from "@/components/explore/use-title-renames";
 import { hasTitles, useSeasonTitles } from "@/hooks/useRenames";
 import { namedFor, titleCounts, type NamedTba, type TitleStatus } from "@/lib/rename-types";
 import { RestoreDialog } from "@/components/backups/restore-dialog";
-import { usePlanRestore, useRestoreCapture } from "@/hooks/useBackups";
+import { refusedForPlayback, usePlanRestore, useRestoreCapture } from "@/hooks/useBackups";
 import type { RestorePlan } from "@/lib/backup-types";
 import {
   CountChips,
@@ -654,23 +654,34 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
 
   const confirmRestore = useCallback(() => {
     if (!restoreTarget) return;
-    restore.mutate(
-      { captureId: restoreTarget.backup_id },
-      {
-        onSuccess: (result) => {
-          // A rehearsal does not get a tick here either — this page can start
-          // exactly the same restore as the Backups page.
-          if (result.dry_run) toast.warning(result.message);
-          else toast.success(result.message);
-          restoreRequest.current = null;
-          setRestoreTarget(null);
-          setRestorePlan(null);
-        },
-        onError: (error: unknown) => {
-          toast.error(messageFrom(error, "Restore could not be started."));
-        },
-      }
-    );
+    const captureId = restoreTarget.backup_id;
+    const start = (ignorePlayback: boolean) =>
+      restore.mutate(
+        { captureId, ignorePlayback },
+        {
+          onSuccess: (result) => {
+            // A rehearsal does not get a tick here either — this page can start
+            // exactly the same restore as the Backups page.
+            if (result.dry_run) toast.warning(result.message);
+            else toast.success(result.message);
+            restoreRequest.current = null;
+            setRestoreTarget(null);
+            setRestorePlan(null);
+          },
+          onError: (error: unknown) => {
+            const message = messageFrom(error, "Restore could not be started.");
+            // Someone is watching a file this replaces: the admin may still
+            // decide to go ahead.
+            if (!ignorePlayback && refusedForPlayback(error)) {
+              toast.error(message, {
+                duration: 20000,
+                action: { label: "Restore anyway", onClick: () => start(true) },
+              });
+            } else toast.error(message);
+          },
+        }
+      );
+    start(false);
   }, [restore, restoreTarget]);
 
   const primaryAction = useCallback(() => {

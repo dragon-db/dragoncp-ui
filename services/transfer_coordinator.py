@@ -125,6 +125,7 @@ class TransferCoordinator:
         # Two copies at once on the fast route, three over SSH.
         self.queue_manager.fast_route_on = self.remote_daemon.switched_on
         self.transfer_service.on_route_fallback = self._on_route_fallback
+        self.transfer_service.staging_dir_of = self._staging_dir
 
         # One pause, resume, cancel or retry of a transfer at a time. Two of
         # them interleaved is how a slot was released for a copy that had just
@@ -790,6 +791,12 @@ class TransferCoordinator:
             return False, ('The copy is still stopping. Resume again in a moment; '
                            'nothing is lost.')
 
+        # It was let through before it was paused; someone may have started
+        # one of its files since. Asked before a slot or the folder is taken.
+        watching = self._hold_for_playback(transfer_id, transfer, registered=False)
+        if watching:
+            return True, f"Resumed. {watching}"
+
         can_start, queue_status = self.queue_manager.register_transfer(
             transfer_id, transfer['dest_path']
         )
@@ -1031,6 +1038,11 @@ class TransferCoordinator:
             print(f"⚠️  Cannot start queued transfer {transfer_id}: queue state not ready ({register_status})")
             return False
 
+        # It was let through when it was queued, and may have waited a long
+        # time since: someone may be watching one of its files now.
+        if self._hold_for_playback(transfer_id, transfer, registered=True):
+            return False
+
         # Update status from 'queued' to 'pending' before starting
         # (start_rsync_process will update it to 'running')
         self.transfer_model.update(transfer_id, {
@@ -1091,6 +1103,57 @@ class TransferCoordinator:
             self._release_fast_route()
 
         return success
+
+    def _hold_for_playback(self, transfer_id: str, transfer: Dict,
+                           registered: bool) -> Optional[str]:
+        """
+        Ask, just before a copy that has waited starts, whether anyone is
+        watching a file it replaces. Returns what to say when it now waits.
+
+        The sync engine asks Jellyfin and keeps the wait (`hold_at_launch`):
+        it asks again every minute and hands the transfer back to the queue
+        when playback has ended or Go now is pressed. Here the transfer goes
+        back to queued, marked as waiting for playback, and gives up the slot
+        and the folder it was handed, so other transfers carry on.
+
+        Any failure to ask lets the copy start: this never stops a transfer.
+        """
+        engine = getattr(self, 'sync_engine', None)
+        if engine is None:
+            return None
+        try:
+            waiting = engine.hold_at_launch(transfer_id)
+        except Exception as error:  # noqa: BLE001
+            print(f"⚠️  Could not ask who is watching before starting {transfer_id}: {error}")
+            return None
+        if not waiting:
+            return None
+        self.transfer_model.update(transfer_id, {
+            'status': 'queued',
+            'queue_reason': QueueManager.PLAYBACK,
+            'progress': waiting,
+            'paused_at': None,
+        })
+        print(f"⏳ Transfer {transfer_id} waits for playback to end before starting")
+        if self.socketio:
+            self.socketio.emit('transfer_queued', {
+                'transfer_id': transfer_id, 'message': waiting})
+        if registered:
+            # After the row says why: the queue passes over it from here on.
+            self.queue_manager.unregister_transfer(transfer_id, transfer.get('dest_path'))
+        return waiting
+
+    def release_playback_hold(self, transfer_id: str) -> None:
+        """Nobody is watching any more, or Go now was pressed: back in line.
+
+        The queue decides when it starts, as for any queued transfer: oldest
+        first, when a slot and the folder are free.
+        """
+        row = self.transfer_model.get(transfer_id) or {}
+        if row.get('status') == 'queued' and QueueManager.waits_for_playback(row):
+            self.transfer_model.update(transfer_id, {
+                'queue_reason': 'slot', 'progress': 'Waiting in queue...'})
+        self.queue_manager.promote_waiting()
 
     def _start_failed(self, transfer_id: str) -> None:
         """A transfer the queue let through could not start: tell its sync.

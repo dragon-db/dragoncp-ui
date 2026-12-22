@@ -183,8 +183,16 @@ plays nor a page open.
 - **Four answers.** Being watched; nobody is; not asked (Jellyfin off, not set
   up, or this switch off); Jellyfin did not answer.
 
-What the sync does with each answer, the two moments it asks, and what Go now
-does are in [the sync engine's safety check](../sync-engine/README.md#5-safety-check--dry-run-first).
+**When it is asked.** A sync asks before it is queued, once more when its
+copy is about to start after waiting in the queue or being paused, and again
+before old versions are moved after the copy. An Explore plan asks before any
+of its files move. A restore asks when it is started and again before each
+file is replaced, and is refused, not held.
+
+What the sync does with each answer, the moments it asks, and what Go now
+does are in [the sync engine's safety check](../sync-engine/README.md#5-safety-check--dry-run-first)
+and [its queue](../sync-engine/README.md#6-queue--wait-for-a-turn); restores are
+in [backups](../backups/README.md#5-restore).
 All of it is between DragonCP and Jellyfin on the media server; the remote
 server is not asked anything while a sync waits.
 
@@ -192,9 +200,14 @@ server is not asked anything while a sync waits.
 
 - **A same-name upgrade can still be overwritten mid-play.** rsync writes the
   new file over the old one when the names match. The sync asks before it is
-  queued; someone who presses play after that, during the copy, is not seen.
+  queued and again when its copy is about to start; someone who presses play
+  after that, while rsync is copying, is not seen. rsync cannot be told to skip
+  one file part-way, and stopping the copy would lose the other files' turn.
   An upgrade with a new file name (the usual case: the quality is in the name)
-  is covered both before the queue and again before the old file is moved.
+  is covered at both of those moments and again before the old file is moved.
+- **One missed answer at the start of a copy lets it start.** A copy that has
+  already waited its turn is not held because Jellyfin did not answer once; the
+  log says so. Before the queue, and during a wait, it takes three.
 - Not verified live: a sync held by a real viewer. No one was watching while
   the beta was tested, and the beta's copies are dry runs. The session list
   read and the path matching were checked against this Jellyfin's own paths.

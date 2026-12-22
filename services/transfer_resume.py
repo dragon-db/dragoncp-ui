@@ -24,6 +24,24 @@ partial folder is moved into `<staging>/.resume/`, under the path it has in the
 destination, and the attempt is given that folder.
 
 A copy with nothing to continue gets no extra flags and runs exactly as before.
+
+One thing rsync does with a basis folder has to be caught here. A file in it
+that rsync's quick check takes for the source's (the same length under
+`--size-only`; the same length and time without it) is not used as a starting
+point: rsync copies it into the library as the finished file, checks nothing,
+names it nowhere in its output and exits 0. No flag turns that off. A remote
+file replaced between two attempts can land on that length, so:
+
+  * every starting point is one byte shorter than what rsync wrote, which
+    keeps a fully-written partial from being that file, and
+  * its last `MARK_BYTES` bytes are overwritten with random ones. A file in the
+    library that is exactly a starting point, mark included, can only have
+    been put there unchecked (`unverified_installs`). The copy looks for one
+    while it runs and when it ends, removes it with its starting point, and
+    does not report a success (`TransferService._drop_unverified`).
+
+The mark costs a resume one block: rsync fetches the last block of the
+starting point again, as it does the part that never arrived.
 """
 
 import os
@@ -42,6 +60,14 @@ FRAGMENT_DIRS = (PARTIAL_DIR, RESUME_DIR)
 
 #: How long the pieces of a failed or cancelled copy are kept for a retry.
 KEEP_DAYS = 7
+
+#: How many random bytes end every starting point. Enough that no real file
+#: ends in them by chance.
+MARK_BYTES = 32
+
+
+class UnverifiedLeft(OSError):
+    """A half-copied file is in the destination, unchecked, and cannot be removed."""
 
 
 @dataclass
@@ -97,15 +123,33 @@ def adopt_partials(staging: str, log_lines: Optional[Iterable[str]] = None,
 
     Returns every file the next attempt can start from, including ones an
     earlier call already moved. Each is one byte shorter than what rsync
-    wrote. The copy runs with `--size-only`, so a basis file exactly as long as
-    the source would be taken for a finished copy and put in place unchecked;
-    a shorter one can only ever be a starting point, and rsync verifies the
-    file it builds from it.
+    wrote and ends in a fresh random mark (see the module's notes): a
+    starting point rsync puts in place unchecked is then recognisable.
 
-    With `dest_path`, starting points of files that have since arrived are
-    dropped first (`drop_finished`).
+    Raises OSError when a starting point can be neither marked nor removed.
+    The caller then runs without the resume flags: an unmarked file must not
+    be in a folder rsync is given.
+
+    With `dest_path`, two things happen first, in this order:
+
+      * a file an earlier attempt put in place unchecked and never got to
+        remove is removed now (`remove_unverified`). The watcher normally
+        does that within seconds, but DragonCP can stop in between, and the
+        old mark is the only thing that still tells that file apart. Marked
+        again, or taken for a file that has arrived, it would stay in the
+        library for good: rsync skips a file of the right length. Raises
+        `UnverifiedLeft` when it cannot be removed; the copy must not start.
+      * starting points of files that have since arrived are dropped
+        (`drop_finished`).
     """
     if dest_path:
+        try:
+            removed = remove_unverified(staging, dest_path)
+        except OSError as error:
+            raise UnverifiedLeft(str(error)) from error
+        for name in removed:
+            print(f"⚠️  Removed {name}: an earlier attempt put the half-copied file "
+                  f"in place unchecked. It is copied whole now.")
         drop_finished(staging, dest_path)
     source = partial_dir(staging)
     target_root = resume_dir(staging)
@@ -118,7 +162,8 @@ def adopt_partials(staging: str, log_lines: Optional[Iterable[str]] = None,
                 continue
             try:
                 size = os.path.getsize(full)
-                if size < 2:
+                if size - 1 <= MARK_BYTES:
+                    # Too little to be worth continuing, or to carry a mark.
                     os.unlink(full)
                     continue
                 relative = _place_from_logs(name, lines)
@@ -134,7 +179,97 @@ def adopt_partials(staging: str, log_lines: Optional[Iterable[str]] = None,
             except OSError as error:
                 print(f"⚠️  Could not keep the half-copied {name} for a resume: {error}")
 
+    _mark_all(staging)
     return resume_files(staging)
+
+
+def _mark_all(staging: str) -> None:
+    """
+    End every starting point in a fresh random mark.
+
+    All of them, every time: whatever sits in the folder rsync is about to be
+    given was marked by this call, whoever put it there. One that cannot be
+    marked is removed. One that can be neither raises.
+    """
+    root = resume_dir(staging)
+    if not os.path.isdir(root):
+        return
+    for folder, _dirs, names in os.walk(root):
+        for name in names:
+            full = os.path.join(folder, name)
+            try:
+                if os.path.islink(full) or not os.path.isfile(full):
+                    os.unlink(full)
+                    continue
+                size = os.path.getsize(full)
+                if size <= MARK_BYTES:
+                    os.unlink(full)
+                    continue
+                with open(full, 'r+b') as handle:
+                    handle.seek(size - MARK_BYTES)
+                    handle.write(os.urandom(MARK_BYTES))
+            except OSError as error:
+                print(f"⚠️  Could not mark the half-copied {name}; sending it whole: {error}")
+                if os.path.lexists(full):
+                    os.unlink(full)
+
+
+def _tail(path: str, size: int) -> bytes:
+    with open(path, 'rb') as handle:
+        handle.seek(size - MARK_BYTES)
+        return handle.read(MARK_BYTES)
+
+
+def unverified_installs(staging: str, dest_path: str) -> List[str]:
+    """
+    Files in the destination that are a starting point, put there unchecked.
+
+    rsync installs a basis file as it is when its quick check takes it for the
+    source's file (see the module's notes). Such a file is as long as its
+    starting point and ends in that starting point's random mark, which
+    nothing that was received and verified, and nothing that was in the
+    library before, can end in.
+    """
+    root = resume_dir(staging)
+    found: List[str] = []
+    if not dest_path or not os.path.isdir(root):
+        return found
+    for item in resume_files(staging):
+        if item.size <= MARK_BYTES:
+            continue
+        basis = os.path.join(root, item.relative_path)
+        arrived = os.path.join(dest_path, item.relative_path)
+        try:
+            if os.path.islink(arrived) or not os.path.isfile(arrived):
+                continue
+            if os.path.getsize(arrived) != item.size:
+                continue
+            if _tail(arrived, item.size) == _tail(basis, item.size):
+                found.append(item.relative_path)
+        except OSError:
+            continue
+    return found
+
+
+def remove_unverified(staging: str, dest_path: str) -> List[str]:
+    """
+    Take every unchecked starting point back out of the destination.
+
+    Its starting point goes too, so the next attempt sends that file whole.
+    rsync only uses a basis folder for a file the destination does not have,
+    so nothing that was in the library is lost by this. Returns the files
+    removed; raises OSError when one could not be.
+    """
+    removed: List[str] = []
+    root = resume_dir(staging)
+    for relative in unverified_installs(staging, dest_path):
+        os.unlink(os.path.join(dest_path, relative))
+        try:
+            os.unlink(os.path.join(root, relative))
+        except OSError as error:
+            print(f"⚠️  Could not remove the starting point of {relative}: {error}")
+        removed.append(relative)
+    return removed
 
 
 def drop_finished(staging: str, dest_path: str) -> int:

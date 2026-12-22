@@ -624,8 +624,12 @@ names used before 2.4.2. `replace_plan` pairs each replaced file with the
 files that replace it and the subtitles and `.nfo` that go with it.
 
 `edited_files` / `edited_count` (2.4.5) are those of `incoming_files` whose
-tracks were edited on the media server: rsync lists them because their size
-differs, and the real copy keeps them. `change_count` is everything rsync
+tracks were edited on the media server and which the real copy keeps: rsync
+lists them because their size differs, but the copy here is the newer one.
+`edited_replaced_files` / `edited_replaced_count` are the edited files a
+newer remote file of the same name is written over; `edited_replaced_sure` is
+`false` when rsync could not say which side is newer, and then every edited
+file is in that list and none is promised as kept. `change_count` is everything rsync
 would bring or create, of any kind; `0` with exit code `0` is how a sync
 knows it has nothing to copy.
 
@@ -3146,11 +3150,19 @@ queued transfer with progress and logs, and is also recorded as a `restore`
 run in the sync engine (section 13). That record is bookkeeping: a restore
 does not fail because it could not be written.
 
-Auth: required. Input: same `files` rule as `/plan`.
+Auth: required. Input: same `files` rule as `/plan`, and optional
+`ignore_playback` (only the JSON value `true` counts).
 
 Refuses with `400` when the destination is busy, when every transfer slot is
 taken, or when the same version is already being restored. It does not queue
 silently.
+
+Refuses with `400` as well when a library file it would replace is being
+watched in Jellyfin (2.4.5). The answer then carries the plan with
+`"playback": "watched"` and `watching`, the streams that hold it (`path`,
+`title`, `user`, `device`, `paused`), and `message` names the file and the
+viewer. Nothing was reserved, kept or written. Sending the same request with
+`"ignore_playback": true` restores anyway.
 
 The file each restored file replaces is stored as a new version of the same slot
 first, so the restore can itself be undone.
@@ -5363,6 +5375,7 @@ Output JSON:
         {"id": "tell", "status": "pending"}
       ],
       "webhook_count": 1,
+      "playback_wait": false,
       "next_check_at": "2026-10-05T09:12:14.113402+00:00",
       "created_at": "2026-10-05T09:12:04.113402+00:00",
       "updated_at": "2026-10-05T09:12:04.198733+00:00",
@@ -5498,7 +5511,7 @@ Output JSON (abridged — list-row fields left out, one of the nine stages shown
 
 | Action | Offered when | How |
 |---|---|---|
-| `go_now` | `held` or `waiting` | `POST /sync/runs/{run_id}/go-now` |
+| `go_now` | `held` or `waiting`, or `queued` with `playback_wait` (2.4.5: its copy is held back while a file it replaces is being watched) | `POST /sync/runs/{run_id}/go-now` |
 | `cancel` | any open or active state | `POST /sync/runs/{run_id}/cancel` |
 | `sync_anyway` | `refused` | `POST /sync/runs/{run_id}/sync-anyway` |
 | `restart` | `failed` or `cancelled`, with a transfer | `POST /transfer/{transfer_id}/restart` — there is no run endpoint for it |

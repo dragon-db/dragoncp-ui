@@ -41,6 +41,7 @@ import {
   usePlanRestore,
   useRebuildIndex,
   useRestoreCapture,
+  refusedForPlayback,
   useUnseenRetention,
   useUnsortedBackups,
   markRetentionSeen,
@@ -200,11 +201,11 @@ export function BackupsPage() {
     );
   }
 
-  function confirmRestore() {
+  function confirmRestore(ignorePlayback = false) {
     if (!restoreTarget) return;
     setBusyId(restoreTarget.capture_id);
     restore.mutate(
-      { captureId: restoreTarget.capture_id },
+      { captureId: restoreTarget.capture_id, ignorePlayback },
       {
         onSuccess: (result) => {
           // A rehearsal does not get a tick. The message says test mode, but a
@@ -219,7 +220,14 @@ export function BackupsPage() {
           const message =
             (error as { response?: { data?: { message?: string } } })?.response?.data?.message ??
             "Restore could not be started";
-          toast.error(message);
+          // Someone is watching a file this replaces: the admin may still
+          // decide to go ahead.
+          if (refusedForPlayback(error)) {
+            toast.error(message, {
+              duration: 20000,
+              action: { label: "Restore anyway", onClick: () => confirmRestore(true) },
+            });
+          } else toast.error(message);
         },
         onSettled: () => setBusyId(null),
       }
@@ -763,7 +771,7 @@ export function BackupsPage() {
         plan={restorePlan}
         loading={planRestore.isPending}
         submitting={restore.isPending}
-        onConfirm={confirmRestore}
+        onConfirm={() => confirmRestore()}
       />
 
       <DeleteDialog

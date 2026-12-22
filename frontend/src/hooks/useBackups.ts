@@ -139,13 +139,31 @@ export function usePlanRestore() {
   });
 }
 
+/**
+ * True when a restore was refused because a file it replaces is being watched
+ * in Jellyfin. The same request with `ignorePlayback` restores anyway.
+ */
+export function refusedForPlayback(error: unknown): boolean {
+  const plan = (error as { response?: { data?: { plan?: { playback?: string } } } })?.response?.data
+    ?.plan;
+  return plan?.playback === "watched";
+}
+
 export function useRestoreCapture() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ captureId, files }: { captureId: string; files?: string[] }) => {
+    mutationFn: async ({
+      captureId,
+      files,
+      ignorePlayback,
+    }: {
+      captureId: string;
+      files?: string[];
+      ignorePlayback?: boolean;
+    }) => {
       const response = await api.post<{ status: string; message: string } & RestorePlan>(
         `/backups/captures/${captureId}/restore`,
-        files ? { files } : {}
+        { ...(files ? { files } : {}), ...(ignorePlayback ? { ignore_playback: true } : {}) }
       );
       return response.data;
     },
