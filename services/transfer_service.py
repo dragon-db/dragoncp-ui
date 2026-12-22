@@ -258,6 +258,11 @@ class CopyAttempt:
         # route, then SSH; the half-copied files, then the rest), and it does
         # not end while that one is alive.
         self.process = None
+        # A run whose start failed after rsync was running: it was stopped and
+        # nothing watches it, so no watcher will ever mark it `settled`. The
+        # coordinator does, once it has freed what the start had taken
+        # (`settle_failed_start`).
+        self.start_failed = False
         self.done = threading.Event()
         self.settled = threading.Event()
 
@@ -374,6 +379,23 @@ class TransferService:
         with self._stops_lock:
             if self._attempts.get(attempt.transfer_id) is attempt and not attempt.alive:
                 del self._attempts[attempt.transfer_id]
+
+    def settle_failed_start(self, transfer_id: str) -> bool:
+        """
+        Let the next run of a transfer in after a start that failed with rsync
+        already running. True when there was such a run to settle.
+
+        Called by whoever asked for the start, after it has freed the slot and
+        the folder: that is the tidying-up a watcher does for a run that did
+        start, and no watcher exists for this one. Only a run marked
+        `start_failed` and already over is settled here. Any other run keeps
+        waiting for its own watcher.
+        """
+        attempt = self.current_attempt(transfer_id)
+        if attempt is None or not attempt.start_failed or attempt.alive:
+            return False
+        self.settle(attempt)
+        return True
 
     def wait_until_stopped(self, transfer_id: str, timeout: float) -> bool:
         """Wait for this transfer's rsync to be gone. True when it is."""
@@ -1330,9 +1352,12 @@ class TransferService:
         Under the stop lock, so a pause or cancel either lands before this and
         finds no run to stop, or waits and finds this one with its row written.
 
-        Raises `CopyNotRecorded` when the row cannot be written. rsync has
-        been stopped and has gone by then, and the run is over.
+        Raises when the row cannot be written (`CopyNotRecorded`) or the
+        watching thread cannot be started. rsync has been stopped and has gone
+        by then, and the run is over and marked `start_failed`: the caller
+        settles it once it has freed the slot (`settle_failed_start`).
         """
+        attempt = None
         try:
             with self._process_lock:
                 attempt = self._begin_attempt(transfer_id, is_simulation)
@@ -1351,19 +1376,24 @@ class TransferService:
                     'eta_seconds': None,
                     'paused_at': None
                 })
-        except CopyNotRecorded as error:
-            # Nothing watches this rsync, and the caller frees the slot as soon
-            # as the start is reported failed: it has to be gone first.
+            threading.Thread(target=self._monitor_transfer,
+                             args=(transfer_id, process, attempt), daemon=True).start()
+        except Exception as error:
+            # Not recorded, or no thread to watch it. Either way nothing
+            # watches this rsync, and the caller frees the slot as soon as the
+            # start is reported failed: it has to be gone first.
             self._stop_and_reap(process)
-            attempt.outcome = 'failed'
-            attempt.message = f'Transfer failed: {error}'
             with self._process_lock:
                 if self.transfers.get(transfer_id) is process:
                     self.transfers.pop(transfer_id, None)
-            attempt.done.set()
+            if attempt is not None:
+                attempt.outcome = 'failed'
+                attempt.message = (f'Transfer failed: {error}'
+                                   if isinstance(error, CopyNotRecorded)
+                                   else f'Transfer start failed: {error}')
+                attempt.start_failed = True
+                attempt.done.set()
             raise
-        threading.Thread(target=self._monitor_transfer,
-                         args=(transfer_id, process, attempt), daemon=True).start()
         return attempt
 
     def _say_start_failed(self, transfer_id: str, error: Exception) -> None:

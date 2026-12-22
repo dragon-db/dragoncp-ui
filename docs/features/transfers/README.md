@@ -238,6 +238,7 @@ Each run of rsync now has its own `CopyAttempt` (`services/transfer_service.py`)
 | `outcome` | How this run ended: `completed`, `failed`, `paused`, `cancelled` |
 | `done` | Set when rsync has exited and its monitor has finished |
 | `process` | The rsync this run started last (the fast route, then SSH; the half-copied files, then the rest) |
+| `start_failed` | The start failed after rsync was running; it was stopped and no watcher exists, so the coordinator settles it |
 | `settled` | Set when the completion watcher has freed what the run held |
 | `ssh_fallback` | The SSH command this run falls back to, if it started on the fast route |
 
@@ -273,6 +274,13 @@ it:
     fails with "the copy was started but could not be recorded (…), so it was
     stopped. Retry carries on."; a start answers `False` only after rsync has
     gone, because its caller frees the slot on that answer.
+    A start whose watching thread cannot be started ends the same way. Such a
+    run never gets a completion watcher, and a watcher is what marks a run
+    `settled`, so the coordinator does it: every failed-start branch ends with
+    `_after_failed_start()`, after the slot and the folder are free, which
+    settles a run marked `start_failed` (`settle_failed_start`) and no other.
+    Without it no later Retry or Resume of that transfer got past
+    `_previous_copy_gone()`.
   - **The watch itself breaks mid-copy** (a log line that cannot be written,
     say). Nothing would read rsync's output or see it end, so it is stopped
     before the transfer is marked failed.

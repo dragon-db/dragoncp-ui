@@ -365,6 +365,7 @@ class TransferCoordinator:
                 # No rsync means no completion watcher, so nothing else would
                 # ever let the transfer server go.
                 self._release_fast_route()
+                self._after_failed_start(transfer_id)
                 return (False, 'failed')  # Failed to start
         
         return (False, 'failed')  # Shouldn't reach here, but return failure
@@ -571,6 +572,24 @@ class TransferCoordinator:
             args=(transfer_id, attempt, sync_run_id),
             daemon=True
         ).start()
+
+    def _after_failed_start(self, transfer_id: str) -> None:
+        """
+        The last step after a start that failed, once the slot and the folder
+        are free again.
+
+        A start can fail with rsync already running (its row could not be
+        written). That rsync has been stopped by then, but it left a run
+        behind, and only a completion watcher marks a run tidied up after:
+        there is none for a run that never started. Without this every later
+        Retry or Resume of the transfer waited on it and gave up. A start that
+        failed before rsync ran leaves nothing to settle, and a run that did
+        start is never settled here.
+        """
+        try:
+            self.transfer_service.settle_failed_start(transfer_id)
+        except Exception as error:  # noqa: BLE001 - never the reason a start report fails
+            print(f"⚠️  Could not settle the failed start of {transfer_id}: {error}")
 
     def _previous_copy_gone(self, transfer_id: str,
                             wait: float = SETTLE_WAIT_SECONDS) -> bool:
@@ -868,6 +887,7 @@ class TransferCoordinator:
                 'paused_at': datetime.now().isoformat()
             })
             self.queue_manager.unregister_transfer(transfer_id, transfer['dest_path'])
+            self._after_failed_start(transfer_id)
             # Its sync was told the copy was starting; it is paused again.
             self._hook('on_transfer_paused', transfer_id,
                        'Resuming could not start rsync. The partial files are kept; '
@@ -965,6 +985,7 @@ class TransferCoordinator:
         if not success:
             self.queue_manager.unregister_transfer(transfer_id, dest_path)
             self._release_fast_route()
+            self._after_failed_start(transfer_id)
             return False, 'failed'
         self._hook('on_transfer_started', transfer_id)
         self._watch(transfer_id)
@@ -1101,6 +1122,7 @@ class TransferCoordinator:
             self.queue_manager.unregister_transfer(transfer_id)
             # Same as the first start path: no rsync, no watcher, so release here.
             self._release_fast_route()
+            self._after_failed_start(transfer_id)
 
         return success
 

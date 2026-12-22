@@ -1685,6 +1685,173 @@ class RetryStraightAfterCancelTests(RealCoordinatorTestCase):
         self.assertEqual(self.run_state(retry.run_id), S.COMPLETED)
 
 
+class AFailedStartDoesNotBlockTheNextOneTests(RealCoordinatorTestCase):
+    """
+    A start that failed after rsync was running has no watcher, and the
+    watcher is what says "tidied up after". Such a run is settled by the
+    coordinator once it has freed the slot, or no Retry or Resume of that
+    transfer would ever get past it.
+    """
+
+    LOCKED = 'database is locked'
+
+    def setUp(self):
+        super().setUp()
+        self.service = self.coordinator.transfer_service
+        self.queue = self.coordinator.queue_manager
+        self.model = self.coordinator.transfer_model
+        self.spawned = []
+        real_update = self.model.update
+        self.break_next_start = False
+
+        def update(transfer_id, fields):
+            if self.break_next_start and fields.get('progress') == 'Transfer started...':
+                self.break_next_start = False
+                answer = self.answer
+                if isinstance(answer, BaseException):
+                    raise answer
+                return answer
+            return real_update(transfer_id, fields)
+
+        patcher = patch.object(self.model, 'update', side_effect=update)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        # A copy that keeps running until it is stopped, so "gone" means something.
+        def popen(args, **kwargs):
+            self.launched.append(list(args))
+            process = REAL_POPEN(SLEEPER, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 universal_newlines=True, bufsize=1)
+            self.spawned.append(process)
+            return process
+
+        patcher = patch('services.transfer_service.subprocess.Popen', side_effect=popen)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.kill_all)
+
+    def kill_all(self):
+        for process in self.spawned:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            process.stdout.close()
+
+    def submit(self):
+        dest = self.tv_dest(SHOW, 'Season 01')
+        run = self.engine.submit(SyncRequest(
+            kind=S.MANUAL, source='manual', media_type='tvshows',
+            source_path=f"{REMOTE_TV}/{SHOW}/Season 01", dest_path=dest,
+            folder_name=SHOW, season_name='Season 01', title='Example Show'))
+        return run.run_id, self.engine.store.get(run.run_id)['transfer_id']
+
+    def assert_nothing_left(self, transfer_id):
+        self.assertTrue(all(process.poll() is not None for process in self.spawned),
+                        'a copy outlived its failed start')
+        self.assertNotIn(transfer_id, self.queue.running_transfers)
+        self.assertFalse(self.service.copy_alive(transfer_id))
+        self.assertTrue(self.coordinator._previous_copy_gone(transfer_id, 0),
+                        'the failed start still blocks the next one')
+
+    def a_start_that_failed(self, answer):
+        self.answer = answer
+        self.break_next_start = True
+        run_id, transfer_id = self.submit()
+        self.assertEqual(self.model.get(transfer_id)['status'], 'failed')
+        self.assertEqual(self.run_state(run_id), S.FAILED)
+        self.assertEqual(len(self.spawned), 1)
+        self.assert_nothing_left(transfer_id)
+        return run_id, transfer_id
+
+    def test_a_retry_gets_through_after_a_start_whose_write_raised(self):
+        _run, transfer_id = self.a_start_that_failed(sqlite3.OperationalError(self.LOCKED))
+        started = time.monotonic()
+        retry = self.engine.restart_transfer(transfer_id)
+        self.assertLess(time.monotonic() - started, 3.0, 'the retry waited for nothing')
+        self.assertTrue(retry.ok, retry.message)
+        self.assertEqual(self.run_state(retry.run_id), S.TRANSFERRING)
+        self.assertEqual(self.model.get(transfer_id)['status'], 'running')
+        self.assertIn(transfer_id, self.queue.running_transfers)
+        self.assertEqual(len(self.spawned), 2)
+        self.assertIsNotNone(self.spawned[0].poll())
+
+    def test_a_retry_gets_through_after_a_start_whose_write_changed_nothing(self):
+        _run, transfer_id = self.a_start_that_failed(False)
+        retry = self.engine.restart_transfer(transfer_id)
+        self.assertTrue(retry.ok, retry.message)
+        self.assertEqual(self.model.get(transfer_id)['status'], 'running')
+
+    def test_a_resume_that_failed_to_start_can_be_resumed_again(self):
+        _run, transfer_id = self.submit()
+        self.assertEqual(self.model.get(transfer_id)['status'], 'running')
+        ok, message = self.coordinator.pause_transfer(transfer_id)
+        self.assertTrue(ok, message)
+
+        self.answer = sqlite3.OperationalError(self.LOCKED)
+        self.break_next_start = True
+        ok, message = self.coordinator.resume_transfer(transfer_id)
+        self.assertFalse(ok, message)
+        self.assertEqual(self.model.get(transfer_id)['status'], 'paused')
+        self.assertEqual(len(self.spawned), 2)
+        self.assert_nothing_left(transfer_id)
+
+        ok, message = self.coordinator.resume_transfer(transfer_id)
+        self.assertTrue(ok, message)
+        self.assertEqual(self.model.get(transfer_id)['status'], 'running')
+        self.assertIn(transfer_id, self.queue.running_transfers)
+        self.assertEqual(len(self.spawned), 3)
+
+    def test_a_start_from_the_queue_that_failed_can_be_retried(self):
+        dest = self.tv_dest(SHOW, 'Season 01')
+        self.model.create({
+            'transfer_id': 'q1', 'media_type': 'tvshows', 'folder_name': SHOW,
+            'season_name': 'Season 01', 'source_path': f'{REMOTE_TV}/{SHOW}/Season 01',
+            'dest_path': dest, 'operation_type': 'folder', 'status': 'queued'})
+        self.answer = sqlite3.OperationalError(self.LOCKED)
+        self.break_next_start = True
+        self.assertFalse(self.coordinator.start_queued_transfer('q1'))
+        self.assertEqual(self.model.get('q1')['status'], 'failed')
+        self.assert_nothing_left('q1')
+        ok, message = self.coordinator.requeue_transfer('q1')
+        self.assertTrue(ok, message)
+
+    def test_a_run_that_is_watched_is_still_settled_only_by_its_watcher(self):
+        # The gate is not loosened for a run that did start.
+        _run, transfer_id = self.submit()
+        attempt = self.service.current_attempt(transfer_id)
+        self.assertIsNotNone(attempt)
+        attempt.settled.clear()
+        attempt.done.clear()
+        self.assertFalse(self.service.settle_failed_start(transfer_id))
+        self.assertFalse(self.coordinator._previous_copy_gone(transfer_id, 0))
+        attempt.done.set()
+        self.assertFalse(self.service.settle_failed_start(transfer_id))
+        self.assertFalse(self.coordinator._previous_copy_gone(transfer_id, 0))
+
+
+class TheWatcherThatCannotStartTests(ServiceCase):
+    """rsync is running and its row is written, and then no thread can watch it."""
+
+    def test_the_copy_is_stopped_and_the_start_fails(self):
+        process = REAL_POPEN(SLEEPER, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             universal_newlines=True, bufsize=1)
+        self.processes.append(process)
+        thread = MagicMock()
+        thread.start.side_effect = RuntimeError("can't start new thread")
+        with patch('services.transfer_service.threading.Thread', return_value=thread):
+            with self.assertRaises(RuntimeError):
+                self.service._publish_run('t1', process, False)
+        self.assertIsNotNone(process.poll(), 'the start failed with its copy running')
+        attempt = self.service.current_attempt('t1')
+        self.assertTrue(attempt.done.is_set())
+        self.assertEqual(attempt.outcome, 'failed')
+        self.assertNotIn('t1', self.service.transfers)
+        self.assertFalse(self.service.copy_alive('t1'))
+        # And the caller's clean-up lets the next start in.
+        self.assertTrue(self.service.settle_failed_start('t1'))
+        self.assertIsNone(self.service.current_attempt('t1'))
+
+
 class ExploreCommandTests(unittest.TestCase):
 
     def test_an_explore_copy_reserves_the_file_like_a_folder_sync(self):
