@@ -487,6 +487,86 @@ class TrackEditFileTests(unittest.TestCase):
         with self.assertRaises(TrackEditError):
             self.service.undo(job['id'])
 
+    # -- Jellyfin is told (2.4.5) ---------------------------------------------
+
+    def jellyfin(self, wanted=True, error=None,
+                 message='Jellyfin will be asked to scan "Shows" in a moment.'):
+        from services.jellyfin import refresh
+
+        class Refresher:
+            paths = []
+
+            def request(self, local_path, on_result=None):
+                if error:
+                    raise error
+                self.paths.append(local_path)
+                return refresh.Answer(wanted, message, 'Shows', wanted)
+
+        refresher = Refresher()
+        refresh.configure(refresher)
+        self.addCleanup(refresh.configure, None)
+        return refresher
+
+    def edit_all(self, **recipe):
+        for rel in self.files:
+            self.age(rel)
+        preview = self.service.preview('tvshows', self.files, self.recipe(**recipe), {})
+        return self.wait(self.service.apply('tvshows', self.files, self.recipe(**recipe), {},
+                                            self.stamps(preview)))
+
+    def test_an_edit_has_jellyfin_scan_the_library_once_for_the_whole_job(self):
+        refresher = self.jellyfin()
+        job = self.edit_all()
+        self.assertEqual((job['status'], job['done']), ('done', 2), job)
+        self.assertEqual(refresher.paths, [os.path.join(os.path.realpath(self.library), SHOW)],
+                         'one request for the title, not one per file')
+        self.assertEqual(job['jellyfin'], 'Jellyfin will be asked to scan "Shows" in a moment.')
+        self.assertTrue(job['summary'].endswith(job['jellyfin']), job['summary'])
+
+    def test_putting_the_files_back_asks_again(self):
+        refresher = self.jellyfin()
+        job = self.edit_all()
+        undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual(undo['status'], 'done', undo)
+        self.assertEqual(len(refresher.paths), 2)
+        self.assertIn('Jellyfin will be asked', undo['summary'])
+
+    def test_a_rehearsed_edit_keeps_its_summary_and_carries_what_would_be_asked(self):
+        self.test_mode = True
+        self.jellyfin(wanted=True, message='Test mode: Jellyfin would be asked to scan "Shows".')
+        job = self.edit_all(remove=['French|full'])
+        self.assertTrue(job['dry_run'])
+        self.assertTrue(job['summary'].endswith('Test mode: nothing was written.'))
+        self.assertEqual(job['jellyfin'], 'Test mode: Jellyfin would be asked to scan "Shows".')
+
+    def test_with_jellyfin_switched_off_the_summary_says_nothing_about_it(self):
+        self.jellyfin(wanted=False, message='Jellyfin was not told: it is switched off.')
+        job = self.edit_all()
+        self.assertEqual(job['jellyfin'], '')
+        self.assertNotIn('Jellyfin', job['summary'])
+
+    def test_trouble_asking_jellyfin_never_fails_an_edit(self):
+        self.jellyfin(error=RuntimeError('boom'))
+        job = self.edit_all()
+        self.assertEqual((job['status'], job['done']), ('done', 2), job)
+        self.assertEqual(job['jellyfin'], '')
+        self.assertEqual(self.coordinator.queue_manager.held, {}, 'the folder is given back')
+
+    def test_an_edit_that_changed_no_file_asks_jellyfin_nothing(self):
+        refresher = self.jellyfin()
+        for rel in self.files:
+            self.age(rel)
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+        stale = {path: {'size': stamp['size'] + 1, 'mtime': stamp['mtime']}
+                 for path, stamp in self.stamps(preview).items()}
+        try:
+            job = self.wait(self.service.apply('tvshows', self.files, self.recipe(), {}, stale))
+        except TrackEditError:
+            job = None
+        if job is not None:
+            self.assertEqual(job['done'], 0, job)
+        self.assertEqual(refresher.paths, [])
+
     def test_remove_subtitles_keeps_the_original_and_undo_puts_it_back(self):
         rel = self.files[0]
         full = os.path.join(self.library, rel)
@@ -517,6 +597,104 @@ class TrackEditFileTests(unittest.TestCase):
         st = os.stat(full)
         self.assertEqual(self.service.edited_sizes('tvshows', [(rel, st.st_size, int(st.st_mtime))]),
                          {})
+
+    # -- a file renamed after its edit (2.4.5) ---------------------------------
+    # An edit is recorded against the path the file had then. The file history
+    # links it to the file's row, and that row moves with a rename.
+
+    def with_file_history(self):
+        from services import media_files
+        from services.media_files.service import MediaFilesService
+        history = MediaFilesService(self.db, self.config, test_mode=lambda: False)
+        media_files.configure(history)
+        self.addCleanup(media_files.configure, None)
+        return history
+
+    def edit_then_rename(self, history, recipe):
+        from actor import admin_actor
+        rel = self.files[0]
+        full = os.path.join(self.library, rel)
+        self.age(rel)
+        size = os.path.getsize(full)
+        history.arrived(full, actor=admin_actor('admin', 1))
+        preview = self.service.preview('tvshows', [rel], recipe, {})
+        job = self.wait(self.service.apply('tvshows', [rel], recipe, {}, self.stamps(preview)))
+        self.assertEqual(job['status'], 'done', job)
+        renamed = rel.replace('Pilot', 'The First One')
+        os.rename(full, os.path.join(self.library, renamed))
+        self.assertTrue(history.renamed(full, os.path.join(self.library, renamed),
+                                        actor=admin_actor('admin', 1)))
+        return job, rel, renamed, size
+
+    def test_a_renamed_file_keeps_its_edit(self):
+        history = self.with_file_history()
+        job, rel, renamed, size = self.edit_then_rename(
+            history, self.recipe(remove=['French|full']))
+        st = os.stat(os.path.join(self.library, renamed))
+        self.assertNotEqual(st.st_size, size, 'the rewrite made it smaller')
+        self.assertEqual(
+            self.service.edited_sizes('tvshows', [(renamed, st.st_size, int(st.st_mtime))]),
+            {renamed: size}, 'Explore still reads it at its size before the edit')
+        self.assertEqual(
+            self.service.edited_sizes('tvshows', [(rel, st.st_size, int(st.st_mtime))]), {},
+            'and nothing is claimed for the old name')
+        rows = self.service.ledger_rows('tvshows')
+        self.assertEqual([row['path'] for row in rows], [renamed])
+
+    def test_undo_follows_the_renamed_file(self):
+        history = self.with_file_history()
+        job, rel, renamed, size = self.edit_then_rename(
+            history, self.recipe(remove=['French|full']))
+        undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+        self.assertEqual([f['name'] for f in undo['files']], [os.path.basename(renamed)])
+        full = os.path.join(self.library, renamed)
+        self.assertEqual(os.path.getsize(full), size, 'the original is back, under the new name')
+        self.assertEqual(self.tracks(renamed)[1][1], ('fre', 'French'))
+        self.assertFalse(os.path.exists(os.path.join(self.library, rel)),
+                         'nothing was put back under the old name')
+
+    def test_undo_of_names_follows_the_renamed_file(self):
+        history = self.with_file_history()
+        job, rel, renamed, size = self.edit_then_rename(history, self.recipe())
+        self.assertEqual(self.tracks(renamed)[1][0], ('eng', 'English'))
+        undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+        self.assertEqual(self.tracks(renamed)[1][0], ('eng', '[GROUP] English'))
+
+    def test_a_second_edit_after_a_rename_keeps_the_first_original_size(self):
+        history = self.with_file_history()
+        job, rel, renamed, size = self.edit_then_rename(
+            history, self.recipe(remove=['French|full']))
+        self.age(renamed, seconds=5)
+        # The first edit's record moves to the file's new time, as it would
+        # after any touch the edit service itself makes.
+        st = os.stat(os.path.join(self.library, renamed))
+        with self.db.get_connection() as conn:
+            conn.execute('UPDATE media_edit SET mtime_after = ? WHERE job_id = ?',
+                         (int(st.st_mtime), job['id']))
+            conn.commit()
+        recipe = self.recipe(remove=['German|forced'])
+        preview = self.service.preview('tvshows', [renamed], recipe, {})
+        second = self.wait(self.service.apply('tvshows', [renamed], recipe, {},
+                                              self.stamps(preview)))
+        self.assertEqual(second['status'], 'done', second)
+        st = os.stat(os.path.join(self.library, renamed))
+        self.assertEqual(
+            self.service.edited_sizes('tvshows', [(renamed, st.st_size, int(st.st_mtime))]),
+            {renamed: size}, 'compared at the size the remote copy still has')
+
+    def test_a_job_says_what_was_chosen_so_it_can_be_made_again(self):
+        rel = self.files[0]
+        self.age(rel)
+        recipe = self.recipe(remove=['French|full'])
+        preview = self.service.preview('tvshows', [rel], recipe, {})
+        job = self.wait(self.service.apply('tvshows', [rel], recipe, {}, self.stamps(preview)))
+        self.assertEqual(self.service.job(job['id'])['recipe'], recipe)
+        listed = self.service.history('tvshows', SHOW)
+        self.assertEqual(listed[0]['recipe'], recipe)
+        undo = self.wait(self.service.undo(job['id']))
+        self.assertIsNone(self.service.job(undo['id'])['recipe'], 'an undo chose nothing')
 
     def test_test_mode_rehearses(self):
         self.test_mode = True

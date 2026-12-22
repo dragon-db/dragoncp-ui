@@ -4,6 +4,8 @@ import { useAuthStore } from "@/stores/auth";
 import { useLogout } from "@/hooks/useAuth";
 import { useConnectors } from "@/hooks/useConnectors";
 import { useAlertSummary } from "@/hooks/useSync";
+import { useLiveTransferActivity } from "@/hooks/useLiveTransferActivity";
+import { SidebarTransferDock } from "@/components/layout/live-transfer-indicator";
 import { ConnectorIcon } from "@/components/integrations/connector-icon";
 import { useSeerrLive, useSeerrSummary } from "@/hooks/useSeerr";
 import { cn } from "@/lib/utils";
@@ -101,7 +103,7 @@ export function AppSidebar() {
   const location = useLocation();
   const { user } = useAuthStore();
   const logoutMutation = useLogout();
-  const { setOpenMobile } = useSidebar();
+  const { setOpenMobile, isMobile } = useSidebar();
 
   const mediaSectionActive = location.pathname.startsWith("/media/");
   const [mediaOpen, setMediaOpen] = useState(true);
@@ -115,9 +117,26 @@ export function AppSidebar() {
   const connectors = connectorsQuery.data ?? [];
 
   // Open alerts, on the item that lists them: the one count in this menu that
-  // means someone has to do something.
+  // means someone has to do something. On desktop, Transfers also shows its
+  // live count across all stages; on mobile the top/bottom nav carry it.
   const openAlerts = useAlertSummary().data?.open ?? 0;
-  const counts: Record<string, number> = { "/notifications": openAlerts };
+  const transferActivity = useLiveTransferActivity();
+  const counts: Record<string, { count: number; tone: "brand" | "warn"; title: string }> = {
+    ...(isMobile
+      ? {}
+      : {
+          "/transfers": {
+            count: transferActivity.total,
+            tone: transferActivity.primaryTone === "brand" ? "brand" : "warn",
+            title: `${transferActivity.total} active or waiting`,
+          },
+        }),
+    "/notifications": {
+      count: openAlerts,
+      tone: "warn",
+      title: `${openAlerts} open`,
+    },
+  };
 
   // Seerr's own count, on its entry: requests waiting for a yes or no, plus
   // issues nobody has answered. Kept current by Seerr's webhook over the socket.
@@ -174,12 +193,17 @@ export function AppSidebar() {
                   >
                     <item.icon />
                     <span>{item.label}</span>
-                    {(counts[item.to] ?? 0) > 0 && (
+                    {(counts[item.to]?.count ?? 0) > 0 && (
                       <span
-                        className="ml-auto min-w-5 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 text-center font-mono text-[10px] leading-4 text-amber-300"
-                        title={`${counts[item.to]} open`}
+                        className={cn(
+                          "ml-auto min-w-5 rounded-full border px-1.5 text-center font-mono text-[10px] leading-4 tabular-nums",
+                          counts[item.to].tone === "brand"
+                            ? "border-brand/40 bg-brand/15 text-brand-foreground"
+                            : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                        )}
+                        title={counts[item.to].title}
                       >
-                        {counts[item.to] > 99 ? "99+" : counts[item.to]}
+                        {counts[item.to].count > 99 ? "99+" : counts[item.to].count}
                       </span>
                     )}
                   </SidebarMenuButton>
@@ -331,6 +355,7 @@ export function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter>
+        <SidebarTransferDock onNavigate={closeMobile} />
         <div className="flex items-center gap-2.5 px-1 py-1">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-[11px] bg-brand-gradient font-display text-sm font-semibold text-white shadow-[0_4px_14px_-6px_rgba(166,14,239,0.6)]">
             {user?.charAt(0).toUpperCase() || "U"}

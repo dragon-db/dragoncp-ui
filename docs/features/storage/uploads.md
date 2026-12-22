@@ -152,11 +152,19 @@ A file already named after a video in the folder keeps its name.
 
 In test mode every check runs and each file is sent and read to its end, but
 nothing is saved. The result says so. Activity records it as
-`files.rehearsal`.
+`files.rehearsal`. Jellyfin is asked nothing; the result carries what it would
+be asked.
 
 ## Known limits
 
-- **Jellyfin is not told.** It shows the file after its next library scan.
+- **Jellyfin is told (2.4.5)**, when its connection is on and "Scan the
+  library when files arrive" is switched on: each saved file asks for a scan of
+  the library it went into, and files uploaded one after another get one scan
+  between them, about ten seconds after the last. The result line says so
+  ("Jellyfin will be asked to scan "Shows" in a moment."), or why not. With
+  Jellyfin off the line reads as before: it shows the file after its next
+  scan. A scan that cannot be asked for never fails the upload. See
+  [Jellyfin](../jellyfin/README.md).
 - An upload runs in the browser tab. It stops if the tab is closed or the
   phone puts the browser to sleep. A connection that sends nothing for two
   minutes is taken as cut off. Send the file again; nothing was kept.

@@ -101,10 +101,13 @@ watcher thread.
 
 ### 3. The rsync command
 
-`start_rsync_process()` first clears any recorded stop intent and any cached
-total-size estimate for this id, because a resumed or restarted run must derive
-its own figures and must not inherit the previous run's intent. It creates the
-destination directory, the backup directory and `<backup dir>/.rsync-partial`.
+`start_rsync_process()` first makes sure the transfer's previous rsync has gone
+(section 6): it waits up to `START_WAIT_SECONDS` (10 s) and, if the old copy is
+still alive, fails the start with "The earlier copy of this transfer has not
+stopped yet. Retry in a moment." rather than run two rsyncs on one folder. It
+clears the cached total-size estimate for this id, creates the destination
+directory, the backup directory and `<backup dir>/.rsync-partial`, and lines up
+whatever an earlier attempt left half-copied (section 7).
 
 The command it builds:
 
@@ -120,8 +123,9 @@ The command it builds:
 | `--stats` | Produces the summary block, including `total size is ...`, which is parsed for the exact transfer size |
 | `--human-readable` | A single `-h`, so sizes are powers of 1000 — the parser's unit table assumes exactly this |
 | `--bwlimit=0` | No speed ceiling (a simulation replaces this, see below) |
-| `--block-size=65536`, `--no-compress`, `--no-checksum`, `--whole-file`, `--preallocate` | Throughput choices for large media files; `--whole-file` turns off the delta algorithm, `--no-compress` is paired with `Compression=no` on the ssh side |
-| `--partial`, `--partial-dir` | Partially written files survive into `<backup dir>/.rsync-partial`. This is what makes pause and resume possible at all |
+| `--block-size=65536`, `--no-compress`, `--no-checksum`, `--whole-file`, `--preallocate` | Throughput choices for large media files; `--whole-file` turns off the delta algorithm, `--no-compress` is paired with `Compression=no` on the ssh side. An Explore copy has had `--preallocate` too since 2.4.5 |
+| `--partial`, `--partial-dir` | A file rsync is stopped in the middle of is kept in `<backup dir>/.rsync-partial`, outside the library |
+| `--no-whole-file`, `--copy-dest <backup dir>/.resume`, `--ignore-times`, `--files-from`, `--ignore-missing-args` | Only on the first command of a run that has a half-copied file to continue, which copies those files and nothing else; `--whole-file` and `--size-only` are taken out of it (section 7) |
 | `--timeout=300` | Five-minute I/O timeout. This is also the reason pause stops rsync rather than suspending it |
 | `--size-only` | Compare by size, not checksum or timestamp |
 | `--no-perms`, `--no-owner`, `--no-group` | Do not carry remote ownership or permissions onto local storage |
@@ -215,26 +219,98 @@ not jitter. When rsync's `--stats` summary prints `total size is ...`,
 API responses and socket payloads; `routes/transfers.py` spreads it into every
 transfer object it returns.
 
-### 6. Finishing, and intentional stops
+### 6. Finishing, and who owns a run
 
-Pause and cancel both terminate rsync, which then exits non-zero. Without help,
-the monitor thread would see that exit code and overwrite the correct row with
-`failed`. `TransferService` therefore keeps `_intentional_stops`, a
-lock-protected map of `transfer_id -> 'paused' | 'cancelled'`. `pause_transfer()`
-and `cancel_transfer()` record the intent *before* signalling the process; the
-monitor calls `_take_intentional_stop()` after `process.wait()` and, if it finds
-one, reports that outcome and skips the final row update entirely — the row was
-already written correctly by the caller. If signalling fails, the caller clears
-the intent again so a still-running transfer is not left mislabelled.
+A transfer is copied more than once whenever it is paused and resumed, or fails
+and is retried, and stopping rsync is a request, not an event: the old run can
+still be going when the next one starts. Until 2.4.5 everything about a run was
+kept per transfer id, so the two shared it. In November 2026 that cost a film:
+the paused run exited after the resumed one had started, found no record of
+being stopped (the new start had cleared it), wrote `failed` over the transfer
+the new run was copying, and the completion watcher then gave its queue slot
+away and stopped the transfer server under it (GitHub #70).
 
-With no recorded intent, exit code 0 is `completed` and anything else is
-`failed`. Either way a `transfer_complete` socket event goes out with the last
-100 log lines and the final stats, the process is dropped from `self.transfers`,
-and the cached total estimate is discarded.
+Each run of rsync now has its own `CopyAttempt` (`services/transfer_service.py`):
 
-`_post_transfer_completion()` in the coordinator polls the row every five seconds
-and, once it is no longer `running`/`pending`, releases the queue slot and hands
-the outcome to the sync engine (`on_transfer_finished`). The run's Finish stage
+| Field | Meaning |
+|---|---|
+| `stop` | `'paused'` or `'cancelled'` once someone asked this run to stop. Never cleared, never inherited |
+| `outcome` | How this run ended: `completed`, `failed`, `paused`, `cancelled` |
+| `done` | Set when rsync has exited and its monitor has finished |
+| `process` | The rsync this run started last (the fast route, then SSH; the half-copied files, then the rest) |
+| `start_failed` | The start failed after rsync was running; it was stopped and no watcher exists, so the coordinator settles it |
+| `settled` | Set when the completion watcher has freed what the run held |
+| `ssh_fallback` | The SSH command this run falls back to, if it started on the fast route |
+
+`_attempts` maps a transfer id to its newest attempt. The rules that follow from
+it:
+
+- **A monitor writes only for its own run.** `_may_write(attempt)` is true while
+  the attempt is the transfer's newest and has not been asked to stop. Every row
+  update, log line and socket event of the monitor loop is behind it, so a
+  stopped or replaced run can change nothing.
+- **The ending is decided under the lock.** After `process.wait()` the monitor
+  takes `_process_lock` and reads its own attempt: a stop request means that
+  outcome and no row write (the caller already wrote it); a run that is no
+  longer the newest records nothing at all; otherwise exit code 0 is `completed`
+  and anything else `failed`.
+- **A failure says why.** The text is `Transfer failed with exit code: N
+  (<reason>)`, where the reason is the last `rsync:` / `rsync error:` line this
+  run printed (`_rsync_reason`). Before, the row kept whatever line was last
+  written, which was usually a speed line.
+- **A new run waits for the old one.** `start_rsync_process()` refuses while the
+  previous attempt is alive, and resume and retry wait for `settled` first
+  (sections 7 and 8).
+- **A run does not end over a live rsync.** `done` is what frees the slot and
+  the folder and lets a Retry in, so it is set only once the run's rsync has
+  exited. Three things can end a run while rsync is still going, and each stops
+  it first (`_stop_and_reap`: asked to stop, killed after 10 seconds, then
+  waited for however long it takes, never under `_process_lock`):
+  - **rsync started but could not be written onto the row** (`_record_copy`,
+    used by the start, the move to SSH and the second command of a resume). The
+    PID on the row is how a pause, a cancel and a restart find the copy, so one
+    that is not recorded cannot be kept. The write raising and the write
+    changing no row are the same failure (`CopyNotRecorded`). The transfer
+    fails with "the copy was started but could not be recorded (…), so it was
+    stopped. Retry carries on."; a start answers `False` only after rsync has
+    gone, because its caller frees the slot on that answer.
+    A start whose watching thread cannot be started ends the same way. Such a
+    run never gets a completion watcher, and a watcher is what marks a run
+    `settled`, so the coordinator does it: every failed-start branch ends with
+    `_after_failed_start()`, after the slot and the folder are free, which
+    settles a run marked `start_failed` (`settle_failed_start`) and no other.
+    Without it no later Retry or Resume of that transfer got past
+    `_previous_copy_gone()`.
+  - **The watch itself breaks mid-copy** (a log line that cannot be written,
+    say). Nothing would read rsync's output or see it end, so it is stopped
+    before the transfer is marked failed.
+  - **Anything else that escapes the watch.** `_monitor_transfer` makes the
+    same check last, before `done`.
+
+  The half-copied file is kept in all three, so the Retry continues it. Writing
+  the failure is best-effort: a database that could not take the PID may not
+  take the status either, and the outcome is on the attempt for the watcher.
+
+With a normal ending a `transfer_complete` socket event goes out with the last
+100 log lines and the final stats, the process is dropped from `self.transfers`
+(only by the run that owns the entry), and the cached total estimate is
+discarded.
+
+`_post_transfer_completion()` in the coordinator is started by `_watch()` for one
+attempt and sleeps on that attempt's `done`, so it wakes the moment rsync has
+gone. Until 2.4.5 it read the transfer's status every five seconds: every sync
+waited up to five seconds to hand its slot on, and a pause or cancel (which
+writes the status as rsync is *asked* to stop) freed the slot and the folder
+under a copy that was still writing. It works in two steps. First it files what
+the copy displaced and releases the queue slot and the folder, and marks the
+attempt `settled`, which is what lets the next run of the transfer start. Then
+it hands the outcome to the sync engine (`on_transfer_finished`, naming the sync
+run this copy was started for), lets the transfer server go and sweeps old
+half-copied files. The order is deliberate: a Retry waits for `settled` while
+holding the engine's lock on the folder, and telling the engine needs that lock.
+A watcher whose attempt is no longer the transfer's newest releases nothing. A
+transfer with no attempt (one whose rsync was already gone at start-up) is still
+watched by reading its status. The run's Finish stage
 marks every webhook on it synced, failed or cancelled; its Tell stage announces
 `completed` and `failed` on Discord, headed by how the sync started and where
 from ("AUTO SYNC - SONARR", "MANUAL SYNC - EXPLORE"…; a webhook or auto-scanner
@@ -245,37 +321,158 @@ restore, whose alert offers only **Dismiss** and points at the Backups page.
 Cancelled syncs, restores and simulations — restarted simulations included —
 are not announced, and a failed simulation opens no alert. A transfer with no
 run — one created before the engine existed — is finished the old way: webhook
-rows by transfer id, then the Discord notification. Either way the watcher then files what the transfer
-displaced into the backup tree (`sort_after_transfer`). A `paused` row is the
+rows by transfer id, then the Discord notification. A `paused` run is the
 exception: the slot is released but webhook state and backup sorting are
 deliberately left alone, because the transfer is expected to resume. Calling
 `on_transfer_finished` more than once for the same run is harmless; only the
-first call closes it.
+first call closes it, and a call that names a run can only close that run. A
+copy cancelled a moment before a Retry reports in after the retry's sync
+exists; unnamed, its "cancelled" would close the retry.
 
 ### 7. Pause and resume
 
 rsync cannot be suspended in place. The command sets `--timeout=300`, so a
 process frozen with SIGSTOP would lose its connection after five minutes and the
-resume would fail anyway. `pause_transfer()` instead stops rsync outright and
-relies on `--partial`/`--partial-dir`, which are already part of every transfer
-command: the partially written files stay in `<backup dir>/.rsync-partial` and
-the next run continues from them.
+resume would fail anyway. `pause_transfer()` instead stops rsync outright; the
+file it was in the middle of stays in `<backup dir>/.rsync-partial`.
 
-The order matters. The intent is recorded, then the row is written to `paused`
-with `paused_at` set and speed/ETA zeroed, then the process is terminated. If
-termination throws, the intent is cleared and the row is put back to `running`,
-because the process is in fact still running. `TransferCoordinator.pause_transfer()`
-then releases the queue slot immediately rather than waiting for the watcher's
-five-second poll, so a resume issued straight away is not told the queue is full.
+**Pausing.** Under `_process_lock` the attempt is marked `stop='paused'`, the
+row is written to `paused` with `paused_at` set and speed/ETA zeroed, and rsync
+is signalled. If the signal fails the mark is taken back and the row returns to
+`running`. The call then waits up to `STOP_WAIT_SECONDS` (15 s) for the attempt's
+`done` and answers `Transfer paused`, or `Transfer paused. The copy is still
+stopping; resume once it has.` The coordinator no longer frees the queue slot
+itself: the watcher does, when rsync has really gone. A transfer can therefore
+read `paused` while its slot and folder are still held for a moment, and the
+transfer server is not released while any copy is still alive
+(`TransferService.live_copies()` counts in `_transfers_still_active`).
 
-`TransferCoordinator.resume_transfer()` only accepts a `paused` row and goes back
+**Continuing the file.** This is `services/transfer_resume.py`, and it exists
+because rsync does not do it on its own here. Both facts were found by running
+rsync 3.2.7 on this machine:
+
+- With `--whole-file`, which every normal copy uses, rsync deletes a partial
+  file it finds instead of using it. Until 2.4.5 a resumed transfer therefore
+  sent the file again from byte zero; "the next run continues from them" was
+  never true.
+- With `--no-whole-file` and an absolute `--partial-dir`, the rebuilt file fails
+  verification, is "put into partial-dir", and the run ends with exit 23 and no
+  file in the library.
+
+What works is giving rsync the half-copied file as a basis folder
+(`--no-whole-file --copy-dest`): rsync reuses every block that matches, fetches
+the rest, and checks the finished file against the source's checksum before
+putting it in place. Before a run starts, `adopt_partials()` moves each file in
+`.rsync-partial` to `<backup dir>/.resume/<its path inside the destination>`
+(the path is read from the run's own log lines, since the partial folder is
+flat), exactly as rsync wrote it.
+
+**A basis folder is never given to a command that compares by size.** A file
+in a `--copy-dest` folder that rsync's quick check takes for the source's (the
+same length under `--size-only`) is not used as a starting point. rsync copies
+it into the library as the finished file: nothing is compared, the file is
+named nowhere in its output, and the run exits 0. No rsync flag turns that
+off. A remote file replaced between two attempts that happens to be as long
+as the piece kept here would be "finished" with the old bytes (reproduced with
+rsync 3.2.7: a 4,096-byte piece, a new 4,096-byte source).
+
+So the half-copied files are not continued by the transfer's own command. A
+resumed or retried run is **two rsync commands, one after the other**:
+
+1. **The half-copied files, verified** (`transfer_resume.resume_command`). The
+   transfer's command with:
+   - `--files-from` a list of only the half-copied files
+     (`<backup dir>/.resume-lists/`), so no other file in the folder is
+     compared any differently than it always was. An Explore plan keeps only
+     its own list's entries for them; a file the remote server no longer has
+     is passed over (`--ignore-missing-args`);
+   - `--size-only` taken out and `--ignore-times` put in. rsync's quick check
+     then never passes, whatever a basis' length or date, so every basis is
+     used as a starting point only: rebuilt and verified before it is put in
+     place. A stale or wrong basis costs time and cannot become a library
+     file;
+   - `--whole-file` replaced by `--no-whole-file --copy-dest <backup dir>/.resume`.
+
+   The log says `Continuing N half-copied file(s) from the earlier attempt (X
+   already here), before the rest. …`.
+2. **Everything else** (`TransferService._start_the_rest`): the transfer's
+   ordinary command, unchanged and with no basis folder. The files just
+   finished are the right length, so it passes over them. The log says
+   `Half-copied files finished and checked. Copying the rest.`
+
+The second starts only when the first exits 0 and the transfer is still
+running. A pause or cancel during the first stops there; a failure of the first
+is the transfer's failure; and exit 0 from the first alone never completes a
+transfer (if the second cannot be started the transfer fails: "…it stopped
+after finishing its half-copied files, before copying the rest. Retry carries
+on."). Both are one run: one slot, one watcher, one outcome. Progress starts
+again from 0 for the second.
+
+Three guards keep it that way:
+
+- `transfer_resume.check_verified()` refuses any command that has a basis
+  folder together with `--size-only`, `--checksum` or `--whole-file`, or
+  without `--ignore-times`. It is checked on the command that finishes the
+  half-copied files and on the ordinary command before it starts. When the
+  first cannot be built, the files are copied whole.
+- On the fast route the list is read from the library root with each entry
+  marked `folder/./name`, as an Explore plan's is: the transfer server fails
+  every file of a list read from a folder inside the library (see
+  [fast transfers](../fast-transfers/README.md)). The SSH fallback of that
+  command reads its list from the folder. If the first command had to fall
+  back, the second runs over SSH too.
+- A copy picked up again after a restart of DragonCP cannot tell which of the
+  two commands it is watching, so one whose staging folder still holds
+  starting points never ends as completed: "Result unknown", and Retry carries
+  on.
+
+Nothing here removes or rewrites a library file, and nothing has to be noticed
+and undone afterwards: there is no moment at which a wrong file is in place. If
+DragonCP stops while rsync is running, whatever rsync finishes is already
+verified.
+
+A copy of one named file is its own first command and has no second. A run with
+nothing to continue runs its ordinary command alone, exactly as before.
+`drop_finished()` removes the basis of a file that has arrived since (a
+multi-file transfer paused more than once), so it is not kept until the end or
+counted as half-copied.
+
+Until this was fixed, the transfer's own command (`--size-only`) was given the
+basis folder, with each piece made one byte shorter so that a fully written
+partial could not pass for the file. That did not cover a changed remote file.
+
+The same applies to an Explore copy and to the SSH fallback of a fast-route
+copy. A test-mode rehearsal writes nothing, so it prepares nothing; a simulation
+copies real bytes and stages inside its own sandbox
+(`.simulations/.staging/<transfer id>`).
+
+**How long the pieces are kept.** `.rsync-partial`, `.resume` and
+`.resume-lists` are never indexed as backups (`BackupSorter` skips them). They are removed when the
+transfer completes, kept when it fails or is cancelled so a retry can continue
+(`sort_transfer(keep_fragments=True)`), and swept after `KEEP_DAYS` (7) once
+nobody has come back for them (`sweep_stale`, run at start-up and after every
+transfer; never in test mode, because the beta shares the Backups folder with
+production). A transfer that is waiting, copying or paused keeps its pieces
+however old they are, and a staging folder holding a displaced library file is
+never swept.
+
+**Resuming.** `TransferCoordinator.resume_transfer()` only accepts a `paused` row and goes back
 through `QueueManager.register_transfer()` rather than starting rsync directly,
 so a resume respects the concurrency cap and cannot collide with a transfer that
 claimed the same folder — or one inside or around it — while this one was
-paused. Depending on the answer it either becomes `queued` again (with
+paused. Before it takes a slot it asks whether a file it replaces is being
+watched (2.4.5, [sync engine](../sync-engine/README.md#6-queue--wait-for-a-turn));
+if one is, it becomes `queued` with `queue_reason='playback'` and holds no slot
+and no folder until playback ends. Otherwise, depending on the queue's answer,
+it either becomes `queued` again (with
 `queue_reason='slot'`), moves to `pending` and starts a fresh rsync run plus a
 fresh watcher thread, or — when another transfer holds the folder — is refused
 with "Another transfer is already syncing to this destination" and stays paused.
+Before any of that it waits up to `SETTLE_WAIT_SECONDS` (10 s) for the previous
+attempt to be `settled`, and otherwise answers "The copy is still stopping.
+Resume again in a moment; nothing is lost." and leaves the row paused. Pause,
+resume, cancel and retry of one transfer are serialized by a per-transfer lock
+(`_operating_on`), so two presses cannot interleave.
 
 Both are recorded on the transfer's sync run (`on_transfer_paused`,
 `on_transfer_resumed`): the Transfer stage says who paused it, and a resume that
@@ -285,10 +482,12 @@ has to wait puts the run back at its Queue stage.
 
 `cancel_transfer()` handles three cases. A `queued` row and a `paused` row have
 no live process, so cancelling them is a row update. A `running` row is checked
-for a live PID first: if one exists, the intent is recorded and the process
-terminated; if not — a row whose process already exited — the row is still moved
-to `cancelled`, because otherwise it would be stuck as `running` forever. The
-coordinator then unregisters it from the queue. A queued or paused transfer has
+for a live PID first: if one exists, the attempt is marked `stop='cancelled'`
+and the process terminated; if not — a row whose process already exited — the
+row is still moved to `cancelled`, because otherwise it would be stuck as
+`running` forever. The coordinator unregisters it from the queue itself only
+when nothing is copying; a live copy's slot and folder are released by its
+watcher once rsync has gone. A queued or paused transfer has
 no watcher thread, so the coordinator closes its sync run itself
 (`on_transfer_finished(..., 'cancelled')`); a running one is closed by its
 watcher.
@@ -309,8 +508,11 @@ transfer row: it clears the PID, end time, pause time and progress figures, sets
 a new `start_time`, points the row at the new run, and puts it through the same
 two checks as a new transfer — `queued` with `queue_reason` `path` or `slot`, or
 started straight away with a fresh watcher thread. Because the id is unchanged,
-so is the staging directory and its `.rsync-partial` folder, and rsync carries on
-from the previous attempt's partial files.
+so is the staging directory, and the retry continues the half-copied file of the
+attempt before (section 7). Like a resume it first waits for the previous
+attempt to be `settled`; if rsync is still stopping after ten seconds the run
+fails at its Queue stage with "The earlier copy has not stopped yet. Retry in a
+moment." Retry pressed straight after Cancel normally starts within a second.
 
 If the folder already has a batch that has not started copying, the restart
 does not run at all: any webhooks on the old run move onto that batch, which is
@@ -518,7 +720,7 @@ See [Sync engine](../sync-engine/README.md), "After a restart".
 - **A restart is a new sync, not a re-run of the old one.** It runs the safety
   check first — bar the skips in the next bullet — so a restart can be refused
   by the dry run, and it waits its turn in the queue like anything else — it
-  counts against `MAX_CONCURRENT_TRANSFERS`, takes the destination lock, and on
+  counts against the queue's limit, takes the destination lock, and on
   finishing updates webhooks, announces the result and sorts its backups. Until 2.3.0 it started rsync directly and did
   none of that. The Transfers page shows the same row going back through
   `queued`/`pending`/`running`, because the row is reused; the sync behind it is

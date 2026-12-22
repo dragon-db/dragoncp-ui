@@ -183,6 +183,17 @@ class SyncRunStore:
         """Any run for this folder that has not finished — open or active."""
         return self.find_open(unit_key) or self.find_active(unit_key)
 
+    def recent_for_unit(self, unit_key: str, exclude: Optional[str] = None,
+                        limit: int = 5) -> List[Dict[str, Any]]:
+        """The latest syncs of one folder, newest first."""
+        if not unit_key:
+            return []
+        with self.db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sync_run WHERE unit_key = ? AND run_id != ? "
+                "ORDER BY id DESC LIMIT ?", (unit_key, exclude or '', limit)).fetchall()
+        return [self._row(row) for row in rows]
+
     def by_transfer(self, transfer_id: str) -> Optional[Dict[str, Any]]:
         """The newest run that owns this transfer."""
         if not transfer_id:
@@ -193,10 +204,11 @@ class SyncRunStore:
                 (transfer_id,)).fetchone())
 
     def due(self, now: float, limit: int = 50) -> List[str]:
-        """Runs in the ready check whose next step is due."""
+        """Runs whose next step is due: in the ready check, or queued and
+        waiting for someone to stop watching before the copy starts."""
         with self.db.get_connection() as conn:
             rows = conn.execute(
-                "SELECT run_id FROM sync_run WHERE state = 'waiting' "
+                "SELECT run_id FROM sync_run WHERE state IN ('waiting', 'queued') "
                 "AND next_check_at IS NOT NULL AND next_check_at <= ? "
                 "ORDER BY next_check_at ASC LIMIT ?", (now, limit)).fetchall()
         return [r['run_id'] for r in rows]

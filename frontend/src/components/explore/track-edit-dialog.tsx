@@ -15,6 +15,7 @@ import {
   IconPencil,
   IconPlus,
   IconRefresh,
+  IconRepeat,
   IconTrash,
   IconVolume,
   IconX,
@@ -118,6 +119,7 @@ export function TrackEditDialog({
   scope,
   jobId,
   onJobStarted,
+  reapplyJob = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -126,6 +128,11 @@ export function TrackEditDialog({
   /** The job this page is following, if any. */
   jobId: string | null;
   onJobStarted: (jobId: string) => void;
+  /**
+   * Open with an earlier edit's choices filled in: "last" for the title's last
+   * edit, or that edit's id. The "edited file replaced" alert links here.
+   */
+  reapplyJob?: string | null;
 }) {
   const [pane, setPane] = useState<"options" | "preview">("options");
   const [names, setNames] = useState<EditRecipe["names"]>(DEFAULT_NAMES);
@@ -172,6 +179,31 @@ export function TrackEditDialog({
 
   const history = useEditHistory(mediaType, scope?.title ?? null, open && phase !== "job");
   const lastEdit = history.data?.find((job) => job.kind === "apply" && !job.dry_run);
+
+  // Fill the options in with what an earlier edit chose. Nothing is written:
+  // the preview shows what those choices do to these files, and Apply is
+  // still a press away. Choices made per track are not carried over; they
+  // belonged to the old file's tracks.
+  const [refilled, setRefilled] = useState(0);
+  const reapply = (recipe: EditRecipe) => {
+    setNames(recipe.names);
+    setTitle(recipe.title);
+    setChannels(recipe.channels);
+    setWords(recipe.words);
+    setRules(recipe.replace);
+    setRemove(recipe.remove);
+    setOverrides({});
+    setRefilled((count) => count + 1);
+    setPane("preview");
+  };
+  const [asked, setAsked] = useState(false);
+  if (reapplyJob && !asked && history.data && phase === "edit") {
+    setAsked(true);
+    const wanted =
+      history.data.find((job) => job.id === reapplyJob && job.recipe) ??
+      (lastEdit?.recipe ? lastEdit : undefined);
+    if (wanted?.recipe) reapply(wanted.recipe);
+  }
   const job = useEditJob(phase === "job" ? watching : null);
   const apply = useApplyEdit();
   const undo = useUndoEdit();
@@ -314,14 +346,16 @@ export function TrackEditDialog({
                   onRemove={setRemove}
                   loading={!data}
                 />
-                <ReplaceSection rules={rules} onRules={setRules} />
+                <ReplaceSection key={refilled} rules={rules} onRules={setRules} />
               </aside>
               <section className="track-preview" aria-label="Edit preview">
-                {lastEdit?.can_undo && (
+                {lastEdit && (lastEdit.can_undo || lastEdit.recipe) && (
                   <LastEditStrip
                     job={lastEdit}
-                    onUndo={() => startUndo(lastEdit.id)}
+                    onUndo={lastEdit.can_undo ? () => startUndo(lastEdit.id) : undefined}
                     undoing={undo.isPending}
+                    onReapply={lastEdit.recipe ? () => reapply(lastEdit.recipe!) : undefined}
+                    refilled={refilled > 0}
                   />
                 )}
                 <PreviewPane
@@ -785,10 +819,17 @@ function LastEditStrip({
   job,
   onUndo,
   undoing,
+  onReapply,
+  refilled,
 }: {
   job: EditJob;
-  onUndo: () => void;
+  /** Absent when that edit can no longer be undone. */
+  onUndo?: () => void;
   undoing: boolean;
+  /** Absent when that edit's choices were not kept. */
+  onReapply?: () => void;
+  /** The options now hold that edit's choices. */
+  refilled: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-well px-5 py-2.5 text-[0.8125rem]">
@@ -800,16 +841,30 @@ function LastEditStrip({
           {job.actor ? ` · ${job.actor}` : ""}
         </span>
       </span>
-      <Button
-        size="sm"
-        variant="outline"
-        className="h-7 text-[0.8125rem]"
-        onClick={onUndo}
-        disabled={undoing}
-      >
-        <IconArrowBackUp className="size-3.5" />
-        Undo it
-      </Button>
+      {onReapply && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-[0.8125rem]"
+          onClick={onReapply}
+          title="Fill the options in with what that edit chose. Nothing is written until you press Apply."
+        >
+          <IconRepeat className="size-3.5" />
+          {refilled ? "Choices filled in" : "Re-apply last edit"}
+        </Button>
+      )}
+      {onUndo && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-[0.8125rem]"
+          onClick={onUndo}
+          disabled={undoing}
+        >
+          <IconArrowBackUp className="size-3.5" />
+          Undo it
+        </Button>
+      )}
     </div>
   );
 }

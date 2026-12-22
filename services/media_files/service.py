@@ -48,6 +48,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from actor import SYSTEM_ACTOR, Actor
 from env_flags import test_mode_enabled
+from services import edited_ledger
 from models.media_file import (
     KIND_ARRIVED, KIND_EDITED, KIND_FIXED, KIND_REMOVED, KIND_RENAMED, KIND_REPLACED,
     KIND_RESTORED, KIND_UNDONE, KIND_UPGRADED, STATE_ARRIVED, STATE_EDITED, STATE_REMOVED,
@@ -345,9 +346,14 @@ class MediaFilesService:
                     facts['quick_hash'] = row['quick_hash']
                 else:
                     facts = self.facts(media_type, rel) or facts
-            return self.store.record(KIND_RENAMED, media_type, rel, facts, actor=actor,
-                                     summary=summary, path_before=before, links=links,
-                                     detail=detail, type_before=type_before)
+            file_id = self.store.record(KIND_RENAMED, media_type, rel, facts, actor=actor,
+                                        summary=summary, path_before=before, links=links,
+                                        detail=detail, type_before=type_before)
+            # An edit of this file is found where the file is now.
+            current = edited_ledger.ledger()
+            if current is not None:
+                current.forget()
+            return file_id
         return self._safe('a rename', run)
 
     def edited(self, path: str, *, actor: Actor, edit_job_id: Optional[str] = None,
@@ -458,6 +464,40 @@ class MediaFilesService:
         except Exception:  # noqa: BLE001 - the transfer has already finished
             log.exception('Recording transfer %s in the master media table failed', transfer_id)
             return {}
+
+    def edits_replaced_by(self, transfer_id: Optional[str]) -> List[Dict[str, Any]]:
+        """The edited files one transfer replaced: what a person is told about (2.4.5).
+
+        Edit tracks changes a file here, and the remote server still has the
+        file as it was. When a newer file for that episode or film arrives,
+        the sync replaces the edited copy like any other and keeps it in
+        Backups; the edit is not carried over. Each dict names the file as it
+        is now (`name`, `rel_path`, `folder`: the title's folder and the file's
+        folder inside the library), the edited one (`old_name`), whether
+        Backups holds it, and the edit that was lost (`edited_at`,
+        `edited_by`, `edit_summary`, `edit_job_id`). Reads the history only.
+        Never raises.
+        """
+        try:
+            rows = self.store.edits_replaced(transfer_id or '')
+        except Exception:  # noqa: BLE001 - a warning must never fail a sync
+            log.exception('Could not read which edited files transfer %s replaced', transfer_id)
+            return []
+        out = []
+        for row in rows:
+            rel = row['rel_path'] or ''
+            edit = row.get('edit') or {}
+            out.append({
+                'media_type': row['media_type'], 'rel_path': rel,
+                'name': os.path.basename(rel),
+                'old_name': os.path.basename(row.get('path_before') or rel),
+                'title_folder': rel.split('/', 1)[0] if '/' in rel else '',
+                'folder': os.path.dirname(rel),
+                'in_backups': bool(row.get('backup_capture_id')),
+                'edited_at': edit.get('at'), 'edited_by': edit.get('actor_name'),
+                'edit_summary': edit.get('summary'), 'edit_job_id': edit.get('edit_job_id'),
+            })
+        return out
 
     def _captures_of(self, transfer_id: str) -> Dict[str, str]:
         """Where each file a transfer displaced was, -> the Backups copy holding it."""

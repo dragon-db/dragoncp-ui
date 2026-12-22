@@ -214,6 +214,24 @@ class ConnectorService:
         except Exception:
             logger.exception("Failed to queue notification %s", getattr(event, 'key', '?'))
 
+    def announcement(self, event_key: str) -> List[Dict[str, Any]]:
+        """Where `event_key` would go right now: one entry per connection that
+        can announce, with `name`, `deliver` and, when it would not, `reason`
+        (a `routing.SKIP_*`). Reads only, sends nothing: for whoever has to
+        say truthfully whether something was announced.
+        """
+        out = []
+        for connector_id in self._notifying_connector_ids():
+            adapter = self.adapter(connector_id)
+            if adapter is None or not isinstance(adapter, NotifyingConnector):
+                continue
+            resolution = routing.resolve(self.store, connector_id, event_key,
+                                         configured=adapter.is_configured())
+            out.append({'connector_id': connector_id,
+                        'name': adapter.display_name or connector_id,
+                        'deliver': resolution.deliver, 'reason': resolution.reason})
+        return out
+
     def send_test(self, connector_id: str, target_id: str, event: Event,
                   mentions: Optional[List[Mention]] = None) -> DeliveryResult:
         """Deliver one event to one destination now, ignoring routing.
@@ -356,6 +374,22 @@ def notify(event: Event) -> None:
         logger.debug("notify(%s) before the connector layer was configured", event.key)
         return
     service.notify(event)
+
+
+def announcement(event_key: str) -> Optional[List[Dict[str, Any]]]:
+    """Where `event_key` would go right now (`ConnectorService.announcement`).
+
+    None when that cannot be told: the connector layer is not configured, or
+    the read failed. Never raises.
+    """
+    service = _service
+    if service is None:
+        return None
+    try:
+        return service.announcement(event_key)
+    except Exception:  # noqa: BLE001 - a sentence must never fail a sync
+        logger.exception("Could not tell where %s would be announced", event_key)
+        return None
 
 
 def shutdown() -> None:

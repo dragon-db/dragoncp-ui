@@ -280,6 +280,28 @@ class BackupRouteTests(unittest.TestCase):
             os.path.isfile(os.path.join(self.season_dir, f"{SHOW} - S01E01 - Old.mkv"))
         )
 
+    def test_a_restore_refused_for_a_viewer_says_so_and_can_be_sent_again(self):
+        capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
+        url = f"/api/backups/captures/{capture['capture_id']}/restore"
+        calls = []
+
+        def restore(capture_id, files, ignore_playback=False):
+            calls.append(ignore_playback)
+            if ignore_playback:
+                return True, 'Restoring', {'transfer_id': 'restore_1'}
+            return False, 'Not restored: it is being watched.', {
+                'playback': 'watched', 'watching': [{'user': 'alex'}]}
+
+        with patch.object(self.service, 'restore', side_effect=restore):
+            refused = self.client.post(url, json={})
+            self.assertEqual(refused.status_code, 400)
+            self.assertEqual(refused.get_json()['plan']['playback'], 'watched')
+            # Only a plain `true` means "anyway": nothing else switches the check off.
+            self.client.post(url, json={'ignore_playback': 'yes'})
+            self.client.post(url, json={'ignore_playback': 1})
+            self.assertEqual(self.client.post(url, json={'ignore_playback': True}).status_code, 200)
+        self.assertEqual(calls, [False, False, False, True])
+
     def test_restoring_twice_at_once_is_refused(self):
         capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
         with self.service._lock:

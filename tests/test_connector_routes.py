@@ -376,7 +376,7 @@ class ConnectorRouteTests(unittest.TestCase):
 
         catalogue = self.client.get('/api/connectors/events').get_json()
         done = next(e for e in catalogue['events'] if e['key'] == 'transfer.completed')
-        self.assertEqual(done['default_ping'], 'never')
+        self.assertEqual(done['default_ping'], 'attention')
         self.assertEqual(done['routes']['discord']['ping_when'], 'always')
         self.assertEqual(done['routes']['discord']['mention_ids'], [admins])
         held = next(e for e in catalogue['events'] if e['key'] == 'sync.held')

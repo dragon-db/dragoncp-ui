@@ -26,7 +26,7 @@ export function MediaIcon({ mediaType, className }: { mediaType: string; classNa
 
 const POSTER_FALLBACK = {
   background:
-    "repeating-linear-gradient(135deg, var(--surface-3) 0 5px, var(--surface-2) 5px 10px)",
+    "repeating-linear-gradient(135deg, var(--well) 0 5px, color-mix(in oklab, var(--card) 85%, var(--well)) 5px 10px)",
 } as const;
 
 /** Poster art with a media-icon fallback when missing or broken. */

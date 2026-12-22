@@ -623,6 +623,16 @@ alone. `deleted_count` / `deleted_files` repeat the replaced list under the
 names used before 2.4.2. `replace_plan` pairs each replaced file with the
 files that replace it and the subtitles and `.nfo` that go with it.
 
+`edited_files` / `edited_count` (2.4.5) are those of `incoming_files` whose
+tracks were edited on the media server and which the real copy keeps: rsync
+lists them because their size differs, but the copy here is the newer one.
+`edited_replaced_files` / `edited_replaced_count` are the edited files a
+newer remote file of the same name is written over; `edited_replaced_sure` is
+`false` when rsync could not say which side is newer, and then every edited
+file is in that list and none is promised as kept. `change_count` is everything rsync
+would bring or create, of any kind; `0` with exit code `0` is how a sync
+knows it has nothing to copy.
+
 `safe_to_sync` is `false` only when rsync did not finish — an exit code other than
 `0` or `24` (files that vanished mid-scan) — with `reason` reading
 `The dry run did not finish (rsync exit N): <cause>`. `<cause>` is the first
@@ -776,8 +786,9 @@ What it does: pauses a running transfer, keeping its partially copied files.
 
 rsync is stopped rather than suspended: the transfer command sets
 `--timeout=300`, so a frozen process would lose its connection after five
-minutes. The partial files remain on disk (`--partial`/`--partial-dir`), and the
-queue slot is released so queued transfers can start.
+minutes. The half-copied file is kept and the next run continues it. The call
+waits, up to 15 seconds, for rsync to have really gone, and the queue slot is
+released at that point so queued transfers can start.
 
 Auth: required.
 
@@ -787,6 +798,9 @@ Path param:
 Output JSON:
 ```json
 {"status":"success","message":"Transfer paused"}
+```
+```json
+{"status":"success","message":"Transfer paused. The copy is still stopping; resume once it has."}
 ```
 
 Errors (HTTP 400):
@@ -816,6 +830,7 @@ Output JSON:
 Errors (HTTP 400):
 - `{"status":"error","message":"Only paused transfers can be resumed (currently running)"}`
 - `{"status":"error","message":"Another transfer is already syncing to this destination"}`
+- `{"status":"error","message":"The copy is still stopping. Resume again in a moment; nothing is lost."}`
 
 ### POST `/transfer/{transfer_id}/restart`
 What it does: retries a `failed`, `cancelled` or `completed` transfer as a new
@@ -2089,6 +2104,36 @@ Notes:
   (100.64.0.0/10) addresses, `remote` otherwise, empty when unknown.
 - `poster` is a signed address on this app (see the image endpoint below).
 
+### GET `/jellyfin/library-scan`
+Each of DragonCP's library folders and the Jellyfin library that is scanned
+when files arrive in it (2.4.5). Reads Jellyfin's library list; starts nothing.
+
+Auth: required.
+
+Response:
+```json
+{
+  "success": true,
+  "connected": true,
+  "on": true,
+  "test_mode": false,
+  "message": "",
+  "folders": [
+    {"folder": "movies", "library": "Movies", "why_not": ""},
+    {"folder": "tv_shows", "library": "Shows", "why_not": ""},
+    {"folder": "cartoons", "library": null,
+     "why_not": "no Jellyfin library has a folder named like \"cartoons\""}
+  ]
+}
+```
+
+- `connected` is false with Jellyfin switched off or not set up; `on` is the
+  "Scan the library when files arrive" switch.
+- `folder` is the last name of the library folder on this disk. `library` is
+  Jellyfin's name for the library, or null with the reason in `why_not`.
+- `message` says why there are no folders: Jellyfin off, or not answering.
+- 503 when the app has no refresher.
+
 ### GET `/jellyfin/plays`
 Recorded plays, newest first. Reads DragonCP's own table, so it answers with
 Jellyfin switched off or down.
@@ -2664,6 +2709,9 @@ background. Ticked words are saved; offered ones left unticked are forgotten.
     "total": 24, "done": 5, "failed": 0, "skipped": 0,
     "current": {"path": "…S01E06….mkv", "progress": 42},
     "summary": null, "undone_by": null, "can_undo": false,
+    "recipe": {"names": {"video": "clear", "audio": "clean", "subtitles": "clean"},
+               "title": "clean", "channels": false, "words": ["GROUP"],
+               "replace": [], "remove": ["French|full"]},
     "files": [{"path": "…", "name": "…", "action": "remux", "status": "done",
                "message": "Rename 3 tracks, remove 1 subtitle track (rewritten; the original is kept in Backups)."}]
   }
@@ -2672,7 +2720,10 @@ background. Ticked words are saved; offered ones left unticked are forgotten.
 
 `status`: `running`, `done`, `partial` (some failed or skipped) or `failed`.
 A file's `status`: `waiting`, `running`, `done`, `failed`, `skipped` (changed
-since the preview or the edit) or `rehearsed` (test mode).
+since the preview or the edit) or `rehearsed` (test mode). `recipe` (2.4.5) is
+what an apply chose, in the shape the preview takes, so the same edit can be
+made again; `null` for an undo. A file's `path` and `name` in an undo are
+where the file is now, which differs from the edit's when it was renamed since.
 
 #### POST `/media-tools/edits/<job_id>/undo`
 
@@ -2933,6 +2984,32 @@ history line other than the first fill's `indexed`), `edited`, `removed` or
 else, or none, is every file. `counts` follow `q`, `library` and
 `title` but not `state`. `limit` is 1 to 200.
 
+### GET `/media-files/by-path?library=&path=&limit=100`
+One file's history, found by where the file is (2.4.5; Explore's **History**
+tab). `library` is `movies`, `tvshows` or `anime`; `path` is the file's path
+inside that library. Answers `{"success": true, "file": {…}, "events": [...]}`
+in the shapes below, without `title`. A path with nothing recorded is still a
+success: `"file": null, "events": []`. `400` for an unknown library, an empty
+path, or a path with `..` in it.
+
+### GET `/media-files/replaced-edits?transfer=<transfer id>`
+The edited files one sync replaced, each with the edit it lost (2.4.5; the
+*Edited file replaced* alert's **Re-apply** link). Read from the file history.
+```json
+{"success": true,
+ "files": [{"media_type": "tvshows",
+            "rel_path": "Example Show (2020)/Season 01/Example Show - S01E03 [Bluray-1080p].mkv",
+            "name": "Example Show - S01E03 [Bluray-1080p].mkv",
+            "old_name": "Example Show - S01E03 [WEBDL-1080p].mkv",
+            "title_folder": "Example Show (2020)",
+            "folder": "Example Show (2020)/Season 01",
+            "in_backups": true,
+            "edited_at": "2026-11-15T10:00:00+00:00", "edited_by": "admin",
+            "edit_summary": "Names tidied, 2 subtitle tracks removed",
+            "edit_job_id": "3f9c2a71b0de"}]}
+```
+An empty list when that sync replaced no edited file. `400` without `transfer`.
+
 ### GET `/media-files/<id>?limit=100`
 One file's row, the title it belongs to (`null` when none), and its history,
 newest first.
@@ -3073,11 +3150,19 @@ queued transfer with progress and logs, and is also recorded as a `restore`
 run in the sync engine (section 13). That record is bookkeeping: a restore
 does not fail because it could not be written.
 
-Auth: required. Input: same `files` rule as `/plan`.
+Auth: required. Input: same `files` rule as `/plan`, and optional
+`ignore_playback` (only the JSON value `true` counts).
 
 Refuses with `400` when the destination is busy, when every transfer slot is
 taken, or when the same version is already being restored. It does not queue
 silently.
+
+Refuses with `400` as well when a library file it would replace is being
+watched in Jellyfin (2.4.5). The answer then carries the plan with
+`"playback": "watched"` and `watching`, the streams that hold it (`path`,
+`title`, `user`, `device`, `paused`), and `message` names the file and the
+viewer. Nothing was reserved, kept or written. Sending the same request with
+`"ignore_playback": true` restores anyway.
 
 The file each restored file replaces is stored as a new version of the same slot
 first, so the restore can itself be undone.
@@ -4192,10 +4277,15 @@ Response:
     "kind_label": "Subtitles",
     "where": "TV Shows / Example Show / Season 01",
     "rehearsal": false,
-    "message": "Saved in TV Shows / Example Show / Season 01."
+    "message": "Saved in TV Shows / Example Show / Season 01.",
+    "jellyfin": "Jellyfin will be asked to scan \"Shows\" in a moment."
   }
 }
 ```
+
+`jellyfin` (2.4.5) is what Jellyfin was told about the file, or why it could
+not be told; empty when Jellyfin or its "Scan the library when files arrive"
+switch is off. In test mode it says what would be asked.
 
 Errors, each with a sentence in `error` and nothing kept:
 
@@ -5285,6 +5375,7 @@ Output JSON:
         {"id": "tell", "status": "pending"}
       ],
       "webhook_count": 1,
+      "playback_wait": false,
       "next_check_at": "2026-10-05T09:12:14.113402+00:00",
       "created_at": "2026-10-05T09:12:04.113402+00:00",
       "updated_at": "2026-10-05T09:12:04.198733+00:00",
@@ -5402,7 +5493,10 @@ Output JSON (abridged — list-row fields left out, one of the nine stages shown
 - `alerts` — up to 20 alerts raised about this run, in any state, newest first,
   in the `/alerts` shape.
 - `ready_mode` — `ask` (asking Sonarr), `timer` (the fallback wait, used when
-  Sonarr is not connected, does not answer, or the series has no TVDB id), or
+  Sonarr is not connected, does not answer, or the series has no TVDB id),
+  `playback` (2.4.5: past the ready check, waiting at the Safety stage for
+  someone to stop watching a file this sync replaces; that stage's `detail`
+  then has `watching`, one `{path, title, user, device, paused}` per stream), or
   `null` before the ready check has decided. `checks_made` counts the
   questions put to Sonarr.
 - `timer_due_at` — when the fallback wait runs out: the configured wait
@@ -5417,7 +5511,7 @@ Output JSON (abridged — list-row fields left out, one of the nine stages shown
 
 | Action | Offered when | How |
 |---|---|---|
-| `go_now` | `held` or `waiting` | `POST /sync/runs/{run_id}/go-now` |
+| `go_now` | `held` or `waiting`, or `queued` with `playback_wait` (2.4.5: its copy is held back while a file it replaces is being watched) | `POST /sync/runs/{run_id}/go-now` |
 | `cancel` | any open or active state | `POST /sync/runs/{run_id}/cancel` |
 | `sync_anyway` | `refused` | `POST /sync/runs/{run_id}/sync-anyway` |
 | `restart` | `failed` or `cancelled`, with a transfer | `POST /transfer/{transfer_id}/restart` — there is no run endpoint for it |

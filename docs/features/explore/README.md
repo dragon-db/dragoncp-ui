@@ -261,7 +261,8 @@ file list, so it cannot remove anything, artwork and subtitles included.
 season folder: it is what the queue locks on, what a webhook produces, and what
 history and backups are keyed by. So a five-season series sync is not one large
 run — it is five ordinary ones. They land on distinct destinations, so the queue
-runs them in parallel up to `MAX_CONCURRENT_TRANSFERS` (3) instead of pushing
+runs them in parallel up to the queue's limit (3 over SSH, 2 on the fast
+transfer server) instead of pushing
 one run through every season in turn, and each shows its own progress.
 
 The *plan* stays whole: one verdict, one set of safety checks, one review
@@ -279,9 +280,8 @@ bare filenames that cannot recreate a folder. See the naming note below.
 
 **Each season's transfer is a sync like any other.** Since 2.3.0 an approved
 plan hands every season to the sync engine as an *Explore* sync
-([sync engine](../sync-engine/README.md)), and waits for the queue's answer
-(`submit(..., wait=True)`) because the moves made beforehand have to be rolled
-back if the transfer is refused. The run records what the review already
+([sync engine](../sync-engine/README.md)), and waits for the engine's answer
+(`submit(..., wait=True)`). The run records what the review already
 checked instead of running a second dry run — "Explore’s review checked this
 before it started: 4 files to download, 1 local file moved to backups first.",
 or "Explore’s review flagged a problem, and an admin went ahead by typing its
@@ -381,6 +381,26 @@ quality in all 4,316 files and identified the 48 files with no title. See
 [`../../getting-started/testing.md`](../../getting-started/testing.md).
 
 ## What's inside one file
+
+The window has two tabs since 2.4.5: **What's inside** (below) and
+**History**.
+
+**History** is what happened to the copy on the media server, newest first:
+found here, arrived, replaced, upgraded, tracks edited, edit undone, renamed,
+removed, restored. Each line says when, by whom, the old path after a rename
+or an upgrade, a size change, and the transfer, Backups copy or edit it came
+from. A replacement that took an edited copy says so. These are the lines the
+[Media index](../media-index/README.md) shows for a file; here they are read
+by the file's path (`GET /api/media-files/by-path`). A file with nothing
+recorded says so, and on a test instance that is every file a rehearsal
+touched.
+
+**Get a fresh copy**, on the History tab in the Remote view when both servers
+have the file, fetches the remote copy on purpose. It opens the usual
+**Replace** review for that one file: the copy here goes to Backups and the
+remote one is copied. It is the way to get the unedited file back when its
+tracks were edited here, and the way to fetch a repaired download of the same
+name and size, which a sync skips.
 
 Added 2026-11-14 (TASK-029). The file name says what the release claims; this
 says what the file holds. Every file row has an **ⓘ** at its end (quiet until
@@ -588,6 +608,29 @@ episodes, so counting them would make the numbers meaningless):
 
 Three more checks weighed removals against arrivals until 2.4.0. A plan removes
 nothing now, so they have nothing to check.
+
+**Nothing moves until the copy is about to start (2.4.5).** Approving a plan
+checks it and hands the season to the engine with the plan's own lists
+(`explore_moves`, `explore_fetch`); no file is touched yet. The engine asks
+Jellyfin about exactly the files the plan takes away or writes over: the ones
+it moves to Backups, and each arriving file whose name is already here. A
+Download asks nothing, because it never overwrites.
+
+- **Nobody is watching:** the engine has the executor move the superseded
+  files (`ExploreExecutor.carry_out_moves`) and hands the transfer to the queue
+  in the same step. A move that fails, or a queue that refuses, puts every
+  file back and fails the sync with the reason.
+- **One of them is being watched:** nothing has moved. The season is reported
+  as **waiting**, not failed ("1 waiting for playback to end: someone is
+  watching a file it replaces. Nothing has moved yet. Go now on the Transfers
+  page skips the wait"), and its sync waits on the Transfers page like any
+  sync held for a viewer. When playback ends, or on Go now, the same approved
+  lists are carried out; they are kept on the sync, so a restart in between
+  loses nothing. Cancel closes it with every file where it was.
+
+Until this fix the files were moved first and the engine was asked second: a
+watched file made the page say the sync could not start and put the files
+back, while the sync stayed alive and ran later without its moves.
 
 Every file a plan replaces is **moved** into the transfer's backup directory,
 which the existing backup finaliser registers — so it is restorable from the

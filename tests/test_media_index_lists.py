@@ -222,6 +222,70 @@ class RouteTests(_Base):
         self.addCleanup(patcher.stop)
         patcher.start()
 
+    # -- one file's history, found by its path (2.4.5: Explore's History tab) --
+
+    def test_a_files_history_by_where_the_file_is(self):
+        self.assertEqual(self.client.get(
+            '/api/media-files/by-path?library=tvshows&path=x.mkv').status_code, 401)
+        self.sign_in()
+        rel = 'Example Show (2020)/Season 01/a.mkv'
+        path = self.put('tvshows', rel)
+        file_id = self.files.arrived(path, actor=ADMIN)
+        self.files.edited(path, actor=ADMIN, edit_job_id='job1', summary='Names tidied')
+        found = self.client.get('/api/media-files/by-path',
+                                query_string={'library': 'tvshows', 'path': rel}).get_json()
+        self.assertTrue(found['success'])
+        self.assertEqual(found['file']['id'], file_id)
+        self.assertEqual([e['kind'] for e in found['events']], ['edited', 'arrived'],
+                         'newest first')
+        self.assertEqual(found['events'][0]['summary'], 'Names tidied')
+
+    def test_a_file_with_nothing_recorded_is_an_answer_not_an_error(self):
+        self.sign_in()
+        response = self.client.get('/api/media-files/by-path', query_string={
+            'library': 'tvshows', 'path': 'Example Show (2020)/Season 01/never seen.mkv'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.get_json()['file'], response.get_json()['events']),
+                         (None, []))
+
+    def test_history_by_path_refuses_what_is_not_a_file_in_a_library(self):
+        self.sign_in()
+        for query in ({'library': 'elsewhere', 'path': 'a.mkv'},
+                      {'library': 'tvshows', 'path': ''},
+                      {'library': 'tvshows', 'path': '../outside/a.mkv'},
+                      {'library': 'tvshows', 'path': 'Show/../../a.mkv'},
+                      {'path': 'a.mkv'}):
+            response = self.client.get('/api/media-files/by-path', query_string=query)
+            self.assertEqual(response.status_code, 400, query)
+
+    # -- the edited files one sync replaced (2.4.5: the alert's Re-apply link) --
+
+    def test_the_edited_files_a_sync_replaced(self):
+        url = '/api/media-files/replaced-edits'
+        self.assertEqual(self.client.get(url, query_string={'transfer': 't1'}).status_code, 401)
+        self.sign_in()
+        self.assertEqual(self.client.get(url).status_code, 400)
+        season = 'Example Show (2020)/Season 01'
+        edited, untouched = f'{season}/a.mkv', f'{season}/b.mkv'
+        for rel in (edited, untouched):
+            self.files.arrived(self.put('tvshows', rel), actor=ADMIN)
+        later = os.stat(self.put('tvshows', edited, b'edited')).st_mtime + 5
+        os.utime(os.path.join(self.roots['tvshows'], edited), (later, later))
+        self.files.edited(os.path.join(self.roots['tvshows'], edited), actor=ADMIN,
+                          edit_job_id='job1', summary='Names tidied')
+        for rel in (edited, untouched):
+            path = self.put('tvshows', rel, b'a newer copy, longer')
+            os.utime(path, (later + 50, later + 50))
+        self.files.folder_synced(os.path.join(self.roots['tvshows'], season), transfer_id='t1')
+        found = self.client.get(url, query_string={'transfer': 't1'}).get_json()
+        self.assertTrue(found['success'])
+        self.assertEqual([(one['name'], one['folder'], one['edit_job_id'], one['edit_summary'])
+                          for one in found['files']],
+                         [('a.mkv', season, 'job1', 'Names tidied')],
+                         'only the file that was edited, with its own edit')
+        other = self.client.get(url, query_string={'transfer': 'another'}).get_json()
+        self.assertEqual(other['files'], [])
+
     def test_both_lists_need_a_sign_in(self):
         for path in ('/api/media-titles/list', '/api/media-files/list'):
             self.assertEqual(self.client.get(path).status_code, 401, path)

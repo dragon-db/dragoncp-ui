@@ -826,6 +826,18 @@ class SonarrCommandTests(unittest.TestCase):
         self.assertEqual(result.message.split('\n'), ['Connected to Sonarr 4.0.0',
                                                       'TMDB rejected the key'])
 
+    def test_asking_whether_sonarr_is_up_does_not_ask_tmdb(self):
+        # A sync asks this before every batch. TMDB being slow or down is not
+        # Sonarr being down, and must not cost the sync seconds or its answer.
+        from services.connectors import transport
+        status = transport.TransportResult(True, 200, '{"version": "4.0.0", "appName": "Sonarr"}')
+        with patch.object(transport, 'send', return_value=status) as send:
+            result = self.adapter(tmdb='token-value-long-enough').check_service()
+        self.assertTrue(result.ok)
+        self.assertEqual(result.message, 'Connected to Sonarr 4.0.0')
+        self.assertEqual(send.call_count, 1)
+        self.assertIn('sonarr.local', send.call_args.args[1])
+
     def test_the_tmdb_key_travels_in_a_header(self):
         from services.connectors import transport
         from services.renames.tmdb import TmdbClient, clear_cache

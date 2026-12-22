@@ -1361,7 +1361,9 @@ CREATE TABLE sync_run (
   check and Tell for any run carrying it, whatever its kind. The simulation
   cleanup deletes these runs with their stages and log lines
 - `ready_mode` - how the ready check decides: NULL before its first look, `ask`
-  (asking Sonarr) or `timer` (the fallback timer)
+  (asking Sonarr) or `timer` (the fallback timer). `playback` (2.4.5) is a sync
+  past the ready check that waits for someone to stop watching a file it
+  replaces; `next_check_at` is then when Jellyfin is asked again
 - `next_check_at` - epoch seconds when the ready check's next step is due. The
   engine's loop picks up `waiting` runs whose time has come
   (`SyncRunStore.due`); cleared when the ready check passes

@@ -358,6 +358,14 @@ class ScannerTests(ScannerTestCase):
         self.assertFalse(result['ok'])
         self.assertIn('did not answer', result['summary'])
 
+    def test_tmdb_being_unreachable_does_not_stop_a_scan(self):
+        # Sonarr's full check (the Test button) also tests the TMDB key. The
+        # scan needs Sonarr only.
+        self.arr.ok = False                                   # the full check says no
+        self.arr.check_service = lambda: CheckResult(True, 'Connected to Sonarr 4')
+        result = self.scan()
+        self.assertTrue(result['ok'], result.get('summary'))
+
     def test_sync_one_fetches_every_short_season_on_request(self):
         self.library.items = [show(seasons=[
             {'season_number': 1, 'episode_file_count': 10, 'files_here': 10,

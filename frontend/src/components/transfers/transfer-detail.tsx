@@ -32,6 +32,8 @@ export interface TransferActions {
   onStop: (transfer: Transfer) => void;
   onRestart: (transfer: Transfer) => void;
   onDelete: (transfer: Transfer) => void;
+  /** Start a copy that is held back while a file it replaces is being watched. */
+  onGoNow?: (transfer: Transfer) => void;
 }
 
 /**

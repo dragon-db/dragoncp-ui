@@ -165,9 +165,13 @@ class EventType:
 CATALOGUE: Tuple[EventType, ...] = (
     EventType(
         'transfer.completed', 'Sync finished',
-        'A transfer finished successfully, with what moved and how fast.',
+        'A transfer finished successfully, with what moved and how fast. It '
+        'turns into a warning when the sync replaced a file whose tracks were '
+        'edited here.',
         SUCCESS,
-        default_ping=PING_NEVER,
+        # A plain "finished" is a success and never pings under this rule. The
+        # warning does (2.4.5). A route already set to never stays never.
+        default_ping=PING_ATTENTION,
     ),
     EventType(
         'transfer.failed', 'Sync failed',

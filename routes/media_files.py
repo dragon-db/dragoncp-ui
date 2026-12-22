@@ -111,6 +111,43 @@ def api_list():
     return _call(run)
 
 
+@media_files_bp.route('/media-files/by-path')
+@require_auth
+def api_file_by_path():
+    """One file's history, found by where the file is (2.4.5).
+
+    For Explore, which knows a file by its library and its path inside it and
+    not by its row. `file` is null when nothing is recorded for that path yet:
+    the answer is still a success, with no events.
+    """
+    library = request.args.get('library')
+    path = (request.args.get('path') or '').strip().strip('/')
+    if library not in _LIBRARIES or not path or '..' in path.split('/'):
+        return _refuse('Name a library and a file inside it', 400)
+    limit = request.args.get('limit', default=100, type=int)
+
+    def run():
+        row = _service.store.get_by_path(library, path)
+        if row is None:
+            return {'file': None, 'events': []}
+        return {'file': row, 'events': _service.store.events(row['id'], limit)}
+    return _call(run)
+
+
+@media_files_bp.route('/media-files/replaced-edits')
+@require_auth
+def api_replaced_edits():
+    """The edited files one sync replaced, each with the edit it lost (2.4.5).
+
+    For the "edited file replaced" alert's Re-apply link: Explore opens Edit
+    tracks on exactly these files. Read from the file history.
+    """
+    transfer_id = (request.args.get('transfer') or '').strip()
+    if not transfer_id:
+        return _refuse('Name the transfer', 400)
+    return _call(lambda: {'files': _service.edits_replaced_by(transfer_id)})
+
+
 @media_files_bp.route('/media-files/<int:file_id>')
 @require_auth
 def api_file(file_id: int):

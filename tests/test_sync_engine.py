@@ -459,6 +459,25 @@ class ReadyCheckTests(EngineTestCase):
         self.assertEqual(self.get_run(run_id)['ready_mode'], 'timer')
         self.assertEqual(self.get_run(run_id)['state'], S.TRANSFERRING)
 
+    def test_a_slow_or_broken_tmdb_does_not_read_as_sonarr_being_down(self):
+        # The Test button's check covers the TMDB key as well. The sync asks
+        # about Sonarr alone, so TMDB failing leaves the sync asking Sonarr.
+        class SonarrUpTmdbDown(FakeAdapter):
+            def __init__(self):
+                super().__init__(ok=False, message='Connected to Sonarr 4\nTMDB did not answer')
+                self.service_checks = 0
+
+            def check_service(self):
+                self.service_checks += 1
+                return CheckResult(True, 'Connected to Sonarr 4')
+
+        self.index.adapter = SonarrUpTmdbDown()
+        run_id = self.opened()
+        self.assertEqual(self.get_run(run_id)['ready_mode'], 'ask')
+        self.assertEqual(self.open_alerts('integration_down'), [])
+        self.assertEqual(self.index.adapter.service_checks, 1)
+        self.assertEqual(self.index.adapter.checks, 0)
+
     def test_no_sonarr_connector_means_the_timer_without_an_alert(self):
         self.index.adapter = None
         run_id = self.opened()
@@ -618,6 +637,25 @@ class SafetyTests(EngineTestCase):
         self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
         self.assertIn('go ahead', self.stage(run.run_id, S.SAFETY)['summary'])
 
+    def refused(self):
+        self.coordinator.transfer_service.result.update(
+            safe_to_sync=False, reason='The dry run did not finish (rsync exit 12)')
+        run = self.sonarr(self.series_webhook('e1', 1))
+        self.clock.advance(SETTLE_SECONDS)
+        self.tick()
+        return self.stage(run.run_id, S.TELL)['summary']
+
+    def test_a_refused_sync_says_it_told_discord(self):
+        self.assertEqual(self.refused(), 'Opened an alert in Notifications and told Discord.')
+
+    def test_a_refused_sync_does_not_claim_a_message_nobody_got(self):
+        with patch('services.connectors.service.announcement', return_value=[
+                {'connector_id': 'discord', 'name': 'Discord', 'deliver': False,
+                 'reason': 'The connector is turned off'}]):
+            told = self.refused()
+        self.assertEqual(told, 'Opened an alert in Notifications. Not announced: the '
+                               'Discord connection is switched off.')
+
     def test_a_restarted_simulation_skips_the_dry_run(self):
         run = self.engine.submit(SyncRequest(
             kind=S.RESTART, media_type='tvshows',
@@ -648,6 +686,217 @@ class SafetyTests(EngineTestCase):
         result = self.engine.sync_anyway(run.run_id)
         self.assertFalse(result.ok)
         self.assertEqual(self.get_run(run.run_id)['state'], S.FAILED_STATE)
+
+
+class NothingToCopyTests(EngineTestCase):
+    """A dry run that finds nothing to bring ends the sync there, with no copy."""
+
+    def in_sync(self, **changes):
+        result = self.coordinator.transfer_service.result
+        result.update(incoming_count=0, incoming_files=[], change_count=0,
+                      rsync_exit_code=0, server_file_count=6, local_file_count=6)
+        result.update(changes)
+
+    def manual(self, **fields):
+        request = dict(
+            kind=S.MANUAL, source='manual', media_type='tvshows',
+            source_path=f"{REMOTE_TV}/Example Show (2020)/Season 01",
+            dest_path=os.path.join(self.config.get('TVSHOW_DEST_PATH'),
+                                   'Example Show (2020)', 'Season 01'),
+            folder_name='Example Show (2020)', season_name='Season 01',
+            title='Example Show')
+        request.update(fields)
+        return SyncRequest(**request)
+
+    def go(self, *nids):
+        run = self.sonarr(*nids)
+        self.clock.advance(SETTLE_SECONDS)
+        self.tick()
+        return run
+
+    def test_the_sync_closes_as_done_without_starting_a_copy(self):
+        self.in_sync()
+        run = self.go(self.series_webhook('e1', 1), self.series_webhook('e2', 2))
+
+        row = self.get_run(run.run_id)
+        self.assertEqual(row['state'], S.COMPLETED)
+        self.assertEqual(row['outcome'], 'completed')
+        self.assertIn('nothing to copy', row['outcome_message'])
+        self.assertIsNone(row['transfer_id'])
+        self.assertEqual(self.coordinator.started, [], 'no slot taken, no second rsync')
+
+        self.assertEqual(self.stage(run.run_id, S.SAFETY)['status'], S.PASSED)
+        self.assertIn('Nothing to copy', self.stage(run.run_id, S.SAFETY)['summary'])
+        self.assertEqual(self.stage(run.run_id, S.QUEUE)['status'], S.SKIPPED)
+        self.assertEqual(self.stage(run.run_id, S.TRANSFER)['status'], S.SKIPPED)
+        self.assertEqual(self.stage(run.run_id, S.FINISH)['status'], S.PASSED)
+        self.assertIn('2 webhooks', self.stage(run.run_id, S.FINISH)['summary'])
+
+    def test_its_webhooks_are_marked_synced(self):
+        self.in_sync()
+        self.go(self.series_webhook('e1', 1), self.series_webhook('e2', 2))
+        for nid in ('e1', 'e2'):
+            self.assertEqual(self.webhook(nid)['status'], 'completed')
+            self.assertTrue(self.webhook(nid)['completed_at'])
+
+    def test_nothing_is_announced_and_no_alert_opens(self):
+        self.in_sync()
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.coordinator.notification_service.sent, [])
+        self.assertEqual(self.stage(run.run_id, S.TELL)['status'], S.SKIPPED)
+        self.assertEqual(self.open_alerts(), [])
+
+    def test_a_sync_an_admin_pressed_closes_the_same_way(self):
+        self.in_sync()
+        result = self.engine.submit(self.manual())
+        self.assertEqual(self.get_run(result.run_id)['state'], S.COMPLETED)
+        self.assertEqual(self.coordinator.started, [])
+
+    def test_the_folder_is_free_for_the_next_sync_straight_away(self):
+        self.in_sync()
+        first = self.engine.submit(self.manual())
+        self.in_sync(incoming_count=1, change_count=1, incoming_files=['e3.mkv'])
+        second = self.engine.submit(self.manual())
+        self.assertNotEqual(first.run_id, second.run_id)
+        self.assertEqual(self.get_run(second.run_id)['state'], S.TRANSFERRING)
+
+    def test_a_subtitle_alone_is_still_copied(self):
+        # No video arrives, but the listing has one file to bring.
+        self.in_sync(change_count=1)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+        self.assertEqual(len(self.coordinator.started), 1)
+
+    def test_a_listing_cut_short_by_vanishing_files_is_still_copied(self):
+        self.in_sync(rsync_exit_code=24)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+
+    def test_a_dry_run_that_does_not_say_how_much_it_listed_is_still_copied(self):
+        self.in_sync()
+        del self.coordinator.transfer_service.result['change_count']
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+
+    # -- a file edited here that the copy keeps is not something to copy --
+
+    EDITED = 'Example Show - S01E03 - Charlie.mkv'
+
+    def test_a_folder_that_differs_only_by_a_kept_edited_file_closes_without_a_copy(self):
+        # The dry run lists it (its size differs); the copy leaves it alone.
+        self.in_sync(incoming_count=1, change_count=1, incoming_files=[self.EDITED],
+                     edited_files=[self.EDITED], edited_count=1)
+        run = self.go(self.series_webhook('e1', 1))
+        row = self.get_run(run.run_id)
+        self.assertEqual(row['state'], S.COMPLETED)
+        self.assertIsNone(row['transfer_id'])
+        self.assertEqual(self.coordinator.started, [], 'no slot taken, no second rsync')
+        summary = self.stage(run.run_id, S.SAFETY)['summary']
+        self.assertIn('Nothing to copy: the only difference is 1 file(s) edited here', summary)
+        self.assertIn('the copy leaves those as they are', summary)
+        self.assertNotIn('everything on the remote server is already here', summary)
+        self.assertEqual(self.coordinator.notification_service.sent, [])
+
+    def test_several_kept_edited_files_and_nothing_else_close_it_too(self):
+        names = [self.EDITED, 'Example Show - S01E04 - Delta.mkv']
+        self.in_sync(incoming_count=2, change_count=2, incoming_files=names,
+                     edited_files=names, edited_count=2)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.COMPLETED)
+        self.assertIn('2 file(s) edited here', self.stage(run.run_id, S.SAFETY)['summary'])
+
+    def test_an_edited_file_a_newer_remote_file_writes_over_is_copied(self):
+        self.in_sync(incoming_count=1, change_count=1, incoming_files=[self.EDITED],
+                     edited_files=[], edited_count=0,
+                     edited_replaced_files=[self.EDITED], edited_replaced_count=1)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+        self.assertEqual(len(self.coordinator.started), 1)
+
+    def test_an_edited_file_rsync_could_not_place_is_copied(self):
+        # Unsure which side is newer: none is counted as kept.
+        self.in_sync(incoming_count=1, change_count=1, incoming_files=[self.EDITED],
+                     edited_files=[], edited_count=0,
+                     edited_replaced_files=[self.EDITED], edited_replaced_count=1,
+                     edited_replaced_sure=False)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+
+    def test_a_kept_edited_file_next_to_something_to_bring_is_still_a_copy(self):
+        # A subtitle arrives as well: two listed, one of them kept.
+        self.in_sync(incoming_count=1, change_count=2, incoming_files=[self.EDITED],
+                     edited_files=[self.EDITED], edited_count=1)
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertEqual(self.get_run(run.run_id)['state'], S.TRANSFERRING)
+        self.assertEqual(len(self.coordinator.started), 1)
+
+    def test_the_kept_count_never_talks_a_copy_away(self):
+        run = {'options': {}}
+        kept = ['a.mkv', 'b.mkv']
+        for changes, expected in ((2, True), (3, False), (1, False), (0, False)):
+            result = {'rsync_exit_code': 0, 'change_count': changes, 'edited_files': kept}
+            self.assertEqual(SyncEngine._nothing_to_copy(run, result, []), expected, changes)
+        # Vanishing files, an old version to move, a webhook that joined: as before.
+        result = {'rsync_exit_code': 24, 'change_count': 2, 'edited_files': kept}
+        self.assertFalse(SyncEngine._nothing_to_copy(run, result, []))
+        result = {'rsync_exit_code': 0, 'change_count': 2, 'edited_files': kept}
+        self.assertFalse(SyncEngine._nothing_to_copy(run, result, ['Old - S01E01.mkv']))
+        self.assertFalse(SyncEngine._nothing_to_copy(
+            {'options': {'joined_during_check': True}}, result, []))
+        self.assertFalse(SyncEngine._nothing_to_copy(
+            {'options': {}, 'transfer_id': 't1'}, result, []))
+
+    def test_an_old_version_waiting_to_be_replaced_is_still_carried_out(self):
+        # A retry: the new file came in on the first try, which then failed.
+        self.in_sync()
+        run = {'options': {}}
+        result = {'rsync_exit_code': 0, 'change_count': 0}
+        self.assertTrue(SyncEngine._nothing_to_copy(run, result, []))
+        self.assertFalse(SyncEngine._nothing_to_copy(run, result, ['Old - S01E01.mkv']))
+
+    def test_a_webhook_that_arrives_during_the_dry_run_gets_its_copy(self):
+        # rsync has listed the folder; the file this webhook names came after.
+        self.in_sync()
+        self.series_webhook('e2', 2)
+        service = self.coordinator.transfer_service
+
+        def a_webhook_arrives():
+            service.during = None
+            self.sonarr('e2')
+        service.during = a_webhook_arrives
+
+        run = self.go(self.series_webhook('e1', 1))
+        row = self.get_run(run.run_id)
+        self.assertEqual(row['state'], S.TRANSFERRING)
+        self.assertEqual(len(self.coordinator.started), 1)
+        self.assertEqual(self.webhook('e2')['sync_run_id'], run.run_id)
+        self.assertNotEqual(self.webhook('e2')['status'], 'completed')
+
+    def test_a_scanner_find_during_the_dry_run_gets_its_copy(self):
+        self.in_sync()
+        service = self.coordinator.transfer_service
+
+        def the_scanner_finds_it():
+            service.during = None
+            self.engine.submit(self.manual(kind=S.AUTO_SCANNER, source='auto_scanner'))
+        service.during = the_scanner_finds_it
+
+        result = self.engine.submit(self.manual())
+        self.assertEqual(self.get_run(result.run_id)['state'], S.TRANSFERRING)
+
+    def test_an_earlier_join_does_not_force_a_copy_on_a_later_check(self):
+        # The mark is for one dry run. A second check starts with it cleared.
+        self.in_sync()
+        run = self.go(self.series_webhook('e1', 1))
+        self.assertFalse((self.get_run(run.run_id)['options'] or {})
+                         .get('joined_during_check'))
+
+    def test_a_restart_of_a_transfer_goes_through_the_copy(self):
+        # Its transfer row has to be closed by a copy, whatever the copy brings.
+        self.in_sync()
+        self.assertFalse(SyncEngine._nothing_to_copy(
+            {'options': {}, 'transfer_id': 'sync_1_abc'},
+            {'rsync_exit_code': 0, 'change_count': 0}, []))
 
 
 class FinishTests(EngineTestCase):

@@ -11,6 +11,66 @@ Newest first.
 
 ---
 
+## 2.4.5
+
+The sync engine, round two: steadier copies, less waiting, and Jellyfin kept
+in step. A sync still only adds files and replaces old versions.
+
+- **Pause and Resume are dependable.** Pause answers once the copy has really
+  stopped, and Resume carries on with the half-copied file instead of
+  starting it again.
+- **Retry and Cancel no longer collide.** Retry waits for the old copy to
+  stop. A failed copy names its reason, not just a number. A copy that
+  could not be recorded or watched is stopped before its slot is handed on.
+- **A sync with nothing to copy ends at the safety check.** It closes in
+  seconds, takes no slot, and sends no message. A folder that differs only
+  by a file you edited here counts as nothing to copy, and someone watching
+  that file no longer holds up new episodes.
+- **The queue follows the route.** Three copies at once over SSH, two on the
+  fast transfer server, where one copy already fills the link. A slot is
+  handed on only when the copy before it has gone. With the fast server
+  down, a third copy starts over SSH straight away.
+- **The fast transfer server stays up for two minutes** after its last use,
+  so the safety check and the copy, and a season arriving as several syncs,
+  share one start.
+- **The ready check asks Sonarr alone.** A slow TMDB no longer reads as
+  "Sonarr did not answer".
+- **Jellyfin scans the library when files arrive**: after a sync, an upload
+  in Explore, or Edit tracks. Many arrivals become one scan. There is a
+  switch for it in the Jellyfin connection.
+- **A file being watched is not replaced.** The sync waits at the safety
+  check and asks Jellyfin every minute; Go now skips the wait. A file someone
+  starts during the copy stays, and a follow-up sync moves it later.
+- **A sync that replaces a file you edited says so.** The safety check names
+  it before the copy, "Sync finished" arrives as a warning, and an alert
+  offers Re-apply last edit for every file that lost its edit. An edited file
+  is reported as kept only when it really is: a newer remote file of the same
+  name is listed as written over it.
+- **Playback is asked about at every step that replaces a file.** Again when
+  a copy that waited in the queue or was paused is about to start (it waits
+  without holding a slot), before an Explore plan moves anything, and before a
+  restore, which is refused with a Restore anyway button.
+- **A resumed copy can no longer leave a half-copied file as the finished
+  one.** Half-copied files are finished first, in a step rsync verifies, and
+  the rest of the folder is copied after it.
+- **Edited files no longer look out of sync.** The Library tab and the safety
+  check read a file whose tracks you edited as the file it was made from.
+- **An upgrade ends with a clear result**: "Transfer completed. 2 old
+  versions moved to Backups."
+- **A sync no longer claims a message nobody got.** With Discord switched
+  off, the last step says "Not announced" and why.
+- **File history in Explore.** A file's details have a History tab and Get a
+  fresh copy.
+- **Live progress on every page.** A progress card in the sidebar and a pill
+  in the top bar show what is copying, waiting or being checked. The pill
+  opens a list with Pause and Resume on each copy.
+- **Transfers says more.** Pause all and Resume all, slot counts that follow
+  the route, a countdown to the next check on a waiting sync, and the
+  duration and outcome on each History row. Syncs that closed with nothing
+  to copy have their own filter.
+- **Webhooks shows where each one went.** A live sync status with View sync,
+  the reason on a Manual or Failed webhook, and a library filter.
+
 ## 2.4.4
 
 The download clients, round two: more to see before deciding what goes.

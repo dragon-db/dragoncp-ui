@@ -1,7 +1,9 @@
 import { Action, Facts, type ActionProps } from "./inspector-bits";
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { toast } from "sonner";
+import { useReplacedEdits } from "@/hooks/useMediaFiles";
 import {
   IconAdjustmentsHorizontal,
   IconArrowLeft,
@@ -684,6 +686,12 @@ interface ExploreLocalProps {
   path: string;
   /** `titles`: open on Needs titles — the titles-ready alert links here. */
   initialFilter?: string;
+  /**
+   * A sync that replaced edited files in the open folder, and the edit they
+   * lost: Edit tracks opens on those files with that edit's choices filled
+   * in. The "edited file replaced" alert links here.
+   */
+  reapply?: { transfer: string; job: string };
 }
 
 /** The Local view, inside the one right-click menu its rows share. */
@@ -695,7 +703,7 @@ export function ExploreLocal(props: ExploreLocalProps) {
   );
 }
 
-function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
+function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const flat = library === "movies";
@@ -1197,6 +1205,56 @@ function LocalView({ library, path, initialFilter }: ExploreLocalProps) {
   /* ---- the tools that read or change the files themselves ---- */
 
   const titleName = crumbs[0] ?? "";
+  // The alert's link: once the folder is listed, open Edit tracks on the files
+  // that sync replaced here and that lost this edit. Once per link, and never
+  // on a file that is busy or not there.
+  const reapplyDone = useRef<string | null>(null);
+  const openEditTracks = tools.openEditTracks;
+  const replacedEdits = useReplacedEdits(reapply?.transfer ?? null);
+  useEffect(() => {
+    if (!reapply || !settled || !titleName) return;
+    if (replacedEdits.isPending) return;
+    const token = `${path}|${reapply.transfer}|${reapply.job}`;
+    if (reapplyDone.current === token) return;
+    reapplyDone.current = token;
+    const wanted = (replacedEdits.data ?? [])
+      .filter((one) => one.folder === path && (one.edit_job_id ?? "") === reapply.job)
+      .map((one) => one.name);
+    if (wanted.length === 0) {
+      toast.info("Nothing to re-apply in this folder.", {
+        description: "The file history has no edited file that sync replaced here.",
+      });
+      return;
+    }
+    const found = entries.filter((one) => one.video && wanted.includes(one.name));
+    if (found.length === 0) {
+      toast.info(
+        wanted.length === 1
+          ? "That file is no longer in this folder."
+          : "Those files are no longer in this folder.",
+        { description: wanted[0] }
+      );
+      return;
+    }
+    if (found.length < wanted.length) {
+      toast.info(`${wanted.length - found.length} of ${wanted.length} files are no longer here.`);
+    }
+    const label =
+      flat && found.length === 1
+        ? "Movie file"
+        : `${found.length} file${found.length === 1 ? "" : "s"}`;
+    openEditTracks(trackScopeOf(titleName, label, found), reapply.job || "last");
+  }, [
+    reapply,
+    settled,
+    titleName,
+    path,
+    entries,
+    flat,
+    openEditTracks,
+    replacedEdits.isPending,
+    replacedEdits.data,
+  ]);
   const titleOnlyHere = facts?.titles[titleName]?.remote === false;
   const remoteFor = (entry: FileEntry) =>
     remoteCopies.get(entry.path) ?? (entry.video && titleOnlyHere ? false : null);

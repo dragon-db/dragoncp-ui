@@ -308,7 +308,10 @@ class Uploads:
             self.files._release(held)
 
         result = {'name': name, 'path': join(new_parts), 'size': size, 'kind': kind,
-                  'kind_label': rules.KINDS[kind][0], 'where': where, 'rehearsal': rehearsal}
+                  'kind_label': rules.KINDS[kind][0], 'where': where, 'rehearsal': rehearsal,
+                  # What Jellyfin was told, or '' when nobody wanted it told. In
+                  # test mode this says what would be asked, and asks nothing.
+                  'jellyfin': self._tell_jellyfin(full)}
         if rehearsal:
             result['message'] = 'Test mode: every check passed. Nothing was saved.'
             self._record('files.rehearsal',
@@ -417,6 +420,17 @@ class Uploads:
                            detail={'to': where, 'why': why})
         except Exception:  # noqa: BLE001
             log.exception('Could not write a refused upload to the activity log')
+
+    @staticmethod
+    def _tell_jellyfin(full: str) -> str:
+        """Have Jellyfin scan the library the file went into (2.4.5).
+
+        A subtitle or a picture shows in Jellyfin only after a scan, like a
+        video. Files uploaded one after another ask for one scan between them.
+        """
+        from services.jellyfin.refresh import files_arrived
+        answer = files_arrived(full)
+        return answer.message if answer is not None and answer.wanted else ''
 
     @staticmethod
     def _tell_history(full: str) -> None:

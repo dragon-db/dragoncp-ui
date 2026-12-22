@@ -328,13 +328,23 @@ class RestorePlanner:
 class RestoreRunner:
     """Carries out an approved plan."""
 
+    #: Asked about the library files one operation takes away, at the last
+    #: moment before it does. Answers who is watching one of them, or None.
+    #: A restore is asked once before it starts; writing a large file back
+    #: takes minutes, long enough for someone to press play meanwhile.
+    watched: Optional[Callable[[List[str]], Optional[str]]] = None
+    #: Files the last run left as they were because of that answer: (file, who).
+    left_watched: Tuple[Tuple[str, str], ...] = ()
+
     def __init__(self, config, layout: BackupLayout, capture_model, indexer,
-                 log: Optional[Callable[[str], None]] = None):
+                 log: Optional[Callable[[str], None]] = None,
+                 watched: Optional[Callable[[List[str]], Optional[str]]] = None):
         self.config = config
         self.layout = layout
         self.captures = capture_model
         self.indexer = indexer
         self.log = log or (lambda message: None)
+        self.watched = watched
 
     def run(self, plan: RestorePlan, capture: Dict,
             progress: Optional[Callable[[int, int, str], None]] = None
@@ -355,6 +365,7 @@ class RestoreRunner:
             'warnings': [],
         }
 
+        self.left_watched = ()
         allowed = self.config.get_destination_paths()
         if not allowed:
             return False, 'No library folders are configured; refusing to restore', summary
@@ -476,7 +487,14 @@ class RestoreRunner:
         # transfer's log and read it.
         summary['dry_run'] = dry_run
 
+        summary['left_watched'] = [
+            {'file': name, 'watching': who} for name, who in self.left_watched]
         if summary['failed'] and not summary['restored']:
+            if len(self.left_watched) == summary['failed']:
+                return False, (
+                    f"Not restored: {self.left_watched[0][1]} started being watched "
+                    f"during the restore. Nothing was replaced. Restore it when "
+                    f"playback has ended."), summary
             return False, f"Restore failed: {summary['failed']} file(s) could not be written", summary
 
         if dry_run:
@@ -486,9 +504,11 @@ class RestoreRunner:
             ), summary
 
         if summary['failed']:
+            watched = len(self.left_watched)
             return True, (
                 f"Restored {summary['restored']} file(s); "
                 f"{summary['failed']} failed"
+                + (f" ({watched} left as it is, being watched)" if watched else '')
             ), summary
         return True, f"Restored {summary['restored']} file(s)", summary
 
@@ -580,6 +600,22 @@ class RestoreRunner:
                 return path, actual
             taken.add(actual)
 
+    def _watched_now(self, operation: RestoreOperation) -> Optional[str]:
+        """Who is watching a file this operation takes away, or None."""
+        if self.watched is None:
+            return None
+        files = []
+        for path in (operation.replaces, operation.target):
+            if path and path not in files and os.path.isfile(path):
+                files.append(path)
+        if not files:
+            return None
+        try:
+            return self.watched(files) or None
+        except Exception as error:  # noqa: BLE001 - never the reason a restore stops
+            self.log(f"⚠️  Could not ask who is watching before replacing a file: {error}")
+            return None
+
     # ---- steps 2 and 3 ----------------------------------------------------
 
     def _restore_one(self, operation: RestoreOperation, dry_run: bool) -> Tuple[bool, str]:
@@ -608,6 +644,16 @@ class RestoreRunner:
             shutil.copy2(operation.source, temporary)
             if os.path.getsize(temporary) != os.path.getsize(operation.source):
                 raise OSError('short copy')
+            # Nothing in the library has changed for this file yet. The last
+            # moment to find out that someone pressed play since the restore
+            # was started.
+            who = self._watched_now(operation)
+            if who:
+                os.remove(temporary)
+                name = os.path.basename(operation.replaces or operation.target)
+                self.left_watched += ((operation.relative_path, who),)
+                self.log(f"Left as it is, someone started watching it: {name} ({who})")
+                return False, f"left as it is, being watched: {who}"
             # Same filesystem as the target, so this replaces it atomically.
             os.replace(temporary, operation.target)
         except OSError as error:

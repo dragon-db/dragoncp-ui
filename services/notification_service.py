@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 from services.connectors import notify
 from services.local_library import VIDEO_EXTENSIONS
+from services.media_files import replaced_edits
 from services.connectors.events import (
     ACCENT_RENAME,
     FAILURE,
@@ -370,6 +371,16 @@ class NotificationService:
             if gone:
                 fields.append(Field('Removed', f"{len(gone)} file{'s' if len(gone) != 1 else ''}"
                                     " (kept in Backups)", inline=True))
+
+            # An edited file this sync replaced (2.4.5): the same message, as
+            # a warning. One the operator started by hand is listed and stays
+            # a plain "finished": they asked for the replacement.
+            edits = [] if failed else replaced_edits.for_transfer(transfer_id)
+            if edits:
+                fields.append(Field(f"Edited copy replaced ({len(edits)})",
+                                    '\n'.join(replaced_edits.lines(edits))))
+                if mode == SYNC_AUTO:
+                    severity = WARNING
 
             if requested_by:
                 fields.append(Field('Requested by', requested_by, inline=True))

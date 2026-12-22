@@ -200,7 +200,9 @@ function ReadyFacts({ run, detail }: { run: RunDetail; detail: Record<string, un
   const downloading = asList(detail.detail);
   const stuck = asList(detail.stuck_detail);
   const eta = typeof detail.eta_seconds === "number" ? formatSpan(detail.eta_seconds) : "";
-  if (!run.ready_mode && !downloading.length && !stuck.length) return null;
+  // "playback" is the Safety stage's wait, not this one's.
+  const waitingHere = run.ready_mode === "ask" || run.ready_mode === "timer";
+  if (!waitingHere && !downloading.length && !stuck.length) return null;
   return (
     <div className="flex flex-col gap-3">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -240,7 +242,36 @@ function ReadyFacts({ run, detail }: { run: RunDetail; detail: Record<string, un
   );
 }
 
+/** "x.mkv — alex on Living room TV (paused)", one per stream on a file this sync replaces. */
+function watchingLines(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+    .map((item) => {
+      const file =
+        String(item.path ?? "")
+          .split("/")
+          .pop() ?? "";
+      const who = [item.user && String(item.user), item.device && `on ${String(item.device)}`]
+        .filter(Boolean)
+        .join(" ");
+      return [file, who].filter(Boolean).join(" — ") + (item.paused ? " (paused)" : "");
+    })
+    .filter(Boolean);
+}
+
 function SafetyFacts({ detail }: { detail: Record<string, unknown> }) {
+  const watching = watchingLines(detail.watching);
+  if (watching.length && detail.incoming_count === undefined) {
+    // A sync with no dry run of its own (a list of files, a restore).
+    return (
+      <FileList
+        label="Being watched now — not replaced until it ends"
+        items={watching}
+        tone="warn"
+      />
+    );
+  }
   // A sync checked before 2.4.2 mirrored the remote folder: what it listed, it
   // deleted. Since then a sync only replaces the old version of a file that
   // arrives (kept in Backups) and leaves everything else that is only here.
@@ -279,6 +310,20 @@ function SafetyFacts({ detail }: { detail: Record<string, unknown> }) {
           mono
         />
         <Fact label="Only here, kept" value={numberText(detail.kept_count) ?? "0"} mono />
+        {Number(detail.edited_count ?? 0) > 0 && (
+          <Fact label="Edited here, kept" value={numberText(detail.edited_count)} mono />
+        )}
+        {Number(detail.overwritten_edited_count ?? 0) > 0 && (
+          <Fact
+            label={
+              detail.overwritten_edited_sure === false
+                ? "Edited here, may be written over"
+                : "Edited here, written over"
+            }
+            value={numberText(detail.overwritten_edited_count)}
+            mono
+          />
+        )}
         <Fact
           label="On the remote server"
           value={numberText(detail.server_file_count) ?? "0"}
@@ -286,10 +331,33 @@ function SafetyFacts({ detail }: { detail: Record<string, unknown> }) {
         />
         <Fact label="On this disk" value={numberText(detail.local_file_count) ?? "0"} mono />
       </div>
+      <FileList
+        label="Being watched now — not replaced until it ends"
+        items={watching}
+        tone="warn"
+      />
       <FileList label="Files it would copy" items={asList(detail.incoming_files)} />
       <FileList
         label="Old versions it replaces — moved to Backups once the new file is here"
         items={asList(detail.replaced_files ?? detail.deleted_files)}
+      />
+      <FileList
+        label="Old versions with tracks edited here — the edit is not carried to the new file"
+        items={asList(detail.replaced_edited_files)}
+        tone="warn"
+      />
+      <FileList
+        label={
+          detail.overwritten_edited_sure === false
+            ? "Tracks edited here — possibly written over (could not compare dates); a file written over goes to Backups"
+            : "Tracks edited here — the remote file is newer and is copied over it; the edited file goes to Backups"
+        }
+        items={asList(detail.overwritten_edited_files)}
+        tone="warn"
+      />
+      <FileList
+        label="Tracks edited here — kept, not copied again"
+        items={asList(detail.edited_files)}
       />
       <FileList label="Only on this disk — left alone" items={asList(detail.kept_files)} />
     </div>

@@ -45,6 +45,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from services import edited_ledger
 from services.explore.identity import parse_episode_keys
 
 #: What counts as media. Artwork, subtitles and `.nfo` files sit beside the
@@ -415,7 +416,7 @@ def _media_below(path: str, prefix: str) -> List[Dict[str, Any]]:
                 continue
             full = os.path.join(dirpath, name)
             try:
-                size = int(os.stat(full).st_size)
+                size = _measured(full, os.stat(full))
             except OSError:
                 size = 0
             relative = os.path.relpath(full, path).replace(os.sep, '/')
@@ -427,15 +428,27 @@ def _is_media(name: str) -> bool:
     return os.path.splitext(name or '')[1].lower() in VIDEO_EXTENSIONS
 
 
+def _measured(path: str, st) -> int:
+    """A media file's size as the service knows the file.
+
+    That is its size on disk, except for a file whose tracks were edited here:
+    it is measured at its size before the edit, so the comparison with Sonarr
+    or Radarr reads it as the file it was made from (2.4.5,
+    `services/edited_ledger.py`). Without this an edited film read "Out of
+    sync" for good.
+    """
+    return edited_ledger.as_arrived(path, int(st.st_size), st.st_mtime)
+
+
 def _size_of(entry) -> int:
     try:
-        return int(entry.stat().st_size)
+        return _measured(entry.path, entry.stat())
     except OSError:
         return 0
 
 
 #: Season folder -> (its modification time, its media files' sizes).
-_SIZES: Dict[str, Tuple[int, List[int]]] = {}
+_SIZES: Dict[str, Tuple[Tuple[int, int], List[int]]] = {}
 _SIZES_LIMIT = 4096
 
 
@@ -449,7 +462,9 @@ def media_sizes_in(path: str) -> Optional[List[int]]:
     per season rather than one per episode.
     """
     try:
-        stamp = os.stat(path).st_mtime_ns
+        # With the edit record's generation: an edit in place does not touch
+        # the folder, and its record is written after the file is.
+        stamp = (os.stat(path).st_mtime_ns, edited_ledger.generation())
     except OSError:
         return None
     cached = _SIZES.get(path)
@@ -459,7 +474,7 @@ def media_sizes_in(path: str) -> Optional[List[int]]:
     try:
         for child in os.scandir(path):
             if child.is_file() and _is_media(child.name):
-                sizes.append(int(child.stat().st_size))
+                sizes.append(_measured(child.path, child.stat()))
     except OSError:
         return None
     if len(_SIZES) >= _SIZES_LIMIT:
@@ -469,8 +484,8 @@ def media_sizes_in(path: str) -> Optional[List[int]]:
 
 
 def size_of_path(path: str) -> Optional[int]:
-    """One file's size, or None when it cannot be read."""
+    """One file's size as the service knows it (see `_measured`), or None."""
     try:
-        return int(os.stat(path).st_size)
+        return _measured(path, os.stat(path))
     except OSError:
         return None

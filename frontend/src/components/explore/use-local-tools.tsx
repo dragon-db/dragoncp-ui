@@ -76,8 +76,12 @@ export function useLocalTools(library: string, onChanged: () => void) {
   const [editOpen, setEditOpen] = useState(false);
   const [editKey, setEditKey] = useState(0);
   const [editJobId, setEditJobId] = useState<string | null>(null);
-  const openEditTracks = useCallback((scope: TrackEditScope) => {
+  // Set when the window is opened to make an earlier edit again: "last", or
+  // that edit's id. See `reapplyJob` on the dialog.
+  const [editReapply, setEditReapply] = useState<string | null>(null);
+  const openEditTracks = useCallback((scope: TrackEditScope, reapply: string | null = null) => {
     setEditScope(scope);
+    setEditReapply(reapply);
     setEditKey((key) => key + 1);
     setEditOpen(true);
   }, []);
@@ -184,6 +188,7 @@ export function useLocalTools(library: string, onChanged: () => void) {
         scope={editScope}
         jobId={editRunning}
         onJobStarted={setEditJobId}
+        reapplyJob={editReapply}
       />
 
       <RepairDialog

@@ -4,6 +4,7 @@ DragonCP Transfer Service
 Handles rsync process lifecycle: start, monitor, cancel, restart
 """
 
+import itertools
 import os
 import subprocess
 import threading
@@ -17,6 +18,7 @@ from env_flags import test_mode_enabled
 from services.explore.identity import is_media_file
 from services.remote_daemon.layout import split_daemon_source
 from services.sync_engine.replacements import plan as plan_replacements
+from services import edited_ledger, transfer_resume
 
 
 # How a transfer reaches the remote host. Stored on the transfer so history,
@@ -34,6 +36,14 @@ SSH_FALLBACK = 'ssh_fallback'
 # service shutting down — rather than that the route failed. Running the copy
 # again over SSH would be acting against whoever stopped it.
 _STOPPED_FROM_OUTSIDE = (19, 20)
+
+
+# A line of rsync's --itemize-changes output for something it would bring
+# over or create: a file, folder, link or device. Unchanged items start with
+# ".", and "*deleting" is not a transfer.
+# What rsync prints for a file `--update` skips because the one here is newer.
+_IS_NEWER = ' is newer'
+_ITEM_ARRIVES = re.compile(r'^[<>ch][fdLDS][.+?cstpoguaxn]{9} ')
 
 
 def route_failed(return_code: int) -> bool:
@@ -72,12 +82,36 @@ PROGRESS_WRITE_INTERVAL = 1.0
 
 # Said when DragonCP restarted during a copy and could not read how it ended.
 # Starts with the prefix the sync engine looks for (`UNKNOWN_RESULT_PREFIX`).
+# How long an rsync that has to be stopped is given to go on its own before it
+# is killed. It puts its half-copied file away first, which takes a moment.
+STOP_TERM_SECONDS = 10.0
+# After a kill, how often to say that it is still there.
+STOP_KILL_SECONDS = 5.0
+
+
+class CopyNotRecorded(RuntimeError):
+    """
+    rsync was started but could not be written onto its transfer.
+
+    Its PID is how a pause, a cancel and a restart find it, so a copy that is
+    not on the row cannot be kept: it is stopped, and the run fails.
+    """
+
+
 UNKNOWN_RESULT_MESSAGE = ('Result unknown: DragonCP restarted while this was copying and '
                           'could not read how rsync finished. Check the folder, then retry '
                           'or mark it done.')
 
 # How many trailing lines ride along on a progress event.
 SOCKET_LOG_TAIL = 100
+
+# How long a pause waits for rsync to really stop before it answers. rsync
+# normally goes within a second; the wait only bounds the request. A copy that
+# is still stopping after it keeps its queue slot and its folder until it has.
+STOP_WAIT_SECONDS = 15.0
+
+# How long a new copy of a transfer waits for the one before it to be gone.
+START_WAIT_SECONDS = 10.0
 
 # Default speed ceiling for simulation transfers, in KB/s. A local copy would
 # otherwise finish before the UI could show anything.
@@ -178,6 +212,71 @@ def build_progress_stats(transfer: Dict) -> Dict:
     }
 
 
+class CopyAttempt:
+    """
+    One run of rsync for a transfer, and everything that belongs to that run.
+
+    A transfer is copied more than once whenever it is paused and resumed, or
+    fails and is retried, and the runs overlap: stopping rsync is a request,
+    and the old one can take a while to go while the next is already copying.
+    Until 2.4.5 the facts about a run were kept by transfer id, so the two
+    shared them. The old run's monitor found the new run's state, read its own
+    deliberate stop as a failure and wrote `failed` onto a transfer that was
+    copying; the completion watcher believed it, gave the queue slot away and
+    stopped the transfer server under the live copy.
+
+    Each run now has one of these. Its monitor writes only while the attempt is
+    still the transfer's current one (`TransferService._owns`) and reads its
+    stop request from here, and the watcher that tidies up afterwards waits for
+    `done`, not for a status somebody else may have written.
+
+      stop      None, or why this run was stopped on purpose: 'paused' or
+                'cancelled'. rsync exits non-zero when it is signalled, and this
+                is what tells that apart from a failure.
+      outcome   how the run ended, set by its monitor.
+      done      set when rsync has exited and its monitor has finished.
+      settled   set when the completion watcher has finished tidying up after
+                this run: the queue slot is released and what it displaced is
+                filed. Nothing starts the next run before this.
+    """
+
+    _numbers = itertools.count(1)
+
+    def __init__(self, transfer_id: str, is_simulation: bool = False):
+        self.transfer_id = transfer_id
+        self.number = next(self._numbers)
+        self.is_simulation = is_simulation
+        self.stop: Optional[str] = None
+        self.outcome: Optional[str] = None
+        self.message: str = ''
+        self.ssh_fallback: Optional[List[str]] = None
+        # Set while this run is finishing half-copied files, which is a pass of
+        # its own (services/transfer_resume.py): the transfer's ordinary
+        # command and its SSH fallback, to run once that pass has ended well.
+        self.rest: Optional[Tuple[List[str], Optional[List[str]]]] = None
+        # Whether this run has already moved from the fast route to SSH.
+        self.fell_back = False
+        # The rsync this run started last. A run has one at a time (the fast
+        # route, then SSH; the half-copied files, then the rest), and it does
+        # not end while that one is alive.
+        self.process = None
+        # A run whose start failed after rsync was running: it was stopped and
+        # nothing watches it, so no watcher will ever mark it `settled`. The
+        # coordinator does, once it has freed what the start had taken
+        # (`settle_failed_start`).
+        self.start_failed = False
+        self.done = threading.Event()
+        self.settled = threading.Event()
+
+    @property
+    def alive(self) -> bool:
+        return not self.done.is_set()
+
+    def __repr__(self) -> str:
+        state = self.outcome or ('stopping' if self.stop else 'running')
+        return f"<CopyAttempt {self.transfer_id}#{self.number} {state}>"
+
+
 class TransferService:
     """Service for rsync process management and monitoring"""
 
@@ -194,16 +293,20 @@ class TransferService:
         self.remote_daemon = remote_daemon
         self.transfers = {}  # Active transfer processes: {transfer_id: process}
 
-        # Transfers stopped on purpose: {transfer_id: 'cancelled' | 'paused'}.
-        # rsync exits non-zero when we terminate it, so without this the monitor
-        # thread would overwrite the real outcome with 'failed'.
-        self._intentional_stops = {}
+        # The current run of rsync for each transfer: {transfer_id: CopyAttempt}.
+        # A finished attempt stays here until the next one starts, so a resume
+        # can tell whether the copy before it has really gone.
+        self._attempts: Dict[str, CopyAttempt] = {}
         self._stops_lock = threading.Lock()
 
-        # The SSH command to run if a transfer on the fast route fails:
-        # {transfer_id: rsync command}. Taken once, so a transfer falls back at
-        # most once and an SSH failure is final.
+        # The SSH command to run if a transfer on the fast route fails, waiting
+        # for the attempt that is about to start: {transfer_id: rsync command}.
+        # The attempt takes it when it begins and uses it at most once, so a
+        # transfer falls back once and an SSH failure is final.
         self._ssh_fallbacks = {}
+        # The same, for what a run that first finishes half-copied files runs
+        # afterwards: {transfer_id: (rsync command, its SSH fallback)}.
+        self._rests = {}
 
         # Held while a cancel or pause finds a transfer's rsync and signals it,
         # and while a fallback swaps that rsync for the SSH one. Without it a
@@ -216,26 +319,154 @@ class TransferService:
         # and the sync engine can say how the copy is now running. Never
         # required: (transfer_id, rsync exit code, rsync's own reason).
         self.on_route_fallback = None
+        # Set by the coordinator: where a transfer's staging folder is. Only
+        # needed for a copy that was already running when DragonCP started.
+        self.staging_dir_of = None
 
         # Locked-in total size per transfer, so the derived total does not
         # jitter as the reported percentage ticks up.
         self._total_estimates = {}
 
-    def _mark_intentional_stop(self, transfer_id: str, outcome: str):
-        with self._stops_lock:
-            self._intentional_stops[transfer_id] = outcome
+    # ---- attempts: one per run of rsync ------------------------------------
 
-    def _take_intentional_stop(self, transfer_id: str) -> Optional[str]:
+    def _begin_attempt(self, transfer_id: str, is_simulation: bool = False) -> CopyAttempt:
+        """Start a new run for a transfer. It replaces the one before it."""
+        attempt = CopyAttempt(transfer_id, is_simulation=is_simulation)
         with self._stops_lock:
-            return self._intentional_stops.pop(transfer_id, None)
+            attempt.ssh_fallback = self._ssh_fallbacks.pop(transfer_id, None)
+            attempt.rest = self._rests.pop(transfer_id, None)
+            self._attempts[transfer_id] = attempt
+        return attempt
 
-    def _clear_intentional_stop(self, transfer_id: str):
+    def current_attempt(self, transfer_id: str) -> Optional[CopyAttempt]:
         with self._stops_lock:
-            self._intentional_stops.pop(transfer_id, None)
+            return self._attempts.get(transfer_id)
 
-    def _has_intentional_stop(self, transfer_id: str) -> bool:
+    def _live_attempt(self, transfer_id: str) -> Optional[CopyAttempt]:
+        """The run that is copying or still stopping, or None."""
+        attempt = self.current_attempt(transfer_id)
+        return attempt if attempt is not None and attempt.alive else None
+
+    def _owns(self, attempt: CopyAttempt) -> bool:
+        """Whether `attempt` is still its transfer's current run."""
         with self._stops_lock:
-            return transfer_id in self._intentional_stops
+            return self._attempts.get(attempt.transfer_id) is attempt
+
+    def _may_write(self, attempt: CopyAttempt) -> bool:
+        """
+        Whether a monitor may still write its run's output onto the transfer.
+
+        Not once a newer run has started, and not once this one was asked to
+        stop: the pause or cancel has already written what the transfer shows,
+        and the last lines of an rsync that is being stopped are not news.
+        """
+        return attempt.stop is None and self._owns(attempt)
+
+    def copy_alive(self, transfer_id: str) -> bool:
+        """Whether an rsync for this transfer is copying or still stopping."""
+        return self._live_attempt(transfer_id) is not None
+
+    def live_copies(self, include_simulations: bool = False) -> List[str]:
+        """Transfers whose rsync has not exited yet, whatever their row says."""
+        with self._stops_lock:
+            return [transfer_id for transfer_id, attempt in self._attempts.items()
+                    if attempt.alive and (include_simulations or not attempt.is_simulation)]
+
+    def settle(self, attempt: Optional[CopyAttempt]) -> None:
+        """The watcher has finished with a run; the next one may start."""
+        if attempt is None:
+            return
+        attempt.settled.set()
+        # A finished, tidied-up attempt has nothing left to say.
+        with self._stops_lock:
+            if self._attempts.get(attempt.transfer_id) is attempt and not attempt.alive:
+                del self._attempts[attempt.transfer_id]
+
+    def settle_failed_start(self, transfer_id: str) -> bool:
+        """
+        Let the next run of a transfer in after a start that failed with rsync
+        already running. True when there was such a run to settle.
+
+        Called by whoever asked for the start, after it has freed the slot and
+        the folder: that is the tidying-up a watcher does for a run that did
+        start, and no watcher exists for this one. Only a run marked
+        `start_failed` and already over is settled here. Any other run keeps
+        waiting for its own watcher.
+        """
+        attempt = self.current_attempt(transfer_id)
+        if attempt is None or not attempt.start_failed or attempt.alive:
+            return False
+        self.settle(attempt)
+        return True
+
+    def wait_until_stopped(self, transfer_id: str, timeout: float) -> bool:
+        """Wait for this transfer's rsync to be gone. True when it is."""
+        attempt = self.current_attempt(transfer_id)
+        if attempt is None:
+            return True
+        return attempt.done.wait(timeout)
+
+    def _record_copy(self, transfer_id: str, process, fields: Dict) -> None:
+        """
+        Write a just-started rsync onto its transfer.
+
+        Raises `CopyNotRecorded` when the write fails or changes no row. rsync
+        is asked to stop here, at once; whoever started it waits for it to go
+        (`_stop_and_reap`) before the run ends, outside the stop lock.
+        """
+        try:
+            written = self.transfer_model.update(transfer_id, fields)
+            reason = 'the transfer is no longer in the database'
+        except Exception as error:  # noqa: BLE001 - whatever it is, rsync is not recorded
+            written, reason = False, str(error)
+        if written is not False:
+            return
+        try:
+            process.terminate()
+        except Exception:  # noqa: BLE001 - `_stop_and_reap` follows
+            pass
+        raise CopyNotRecorded(
+            f"the copy was started but could not be recorded ({reason}), so it was "
+            f"stopped. Retry carries on.")
+
+    def _stop_and_reap(self, process) -> bool:
+        """
+        Make sure an rsync this service started has gone. Returns only then.
+
+        Asked first, so it puts its half-copied file away; killed when it has
+        not gone in `STOP_TERM_SECONDS`; and waited for however long that
+        takes, because the slot and the folder are handed on when this
+        returns. True when there was a live rsync to stop. Never called under
+        the stop lock.
+        """
+        if process is None:
+            return False
+        try:
+            if process.poll() is not None:
+                return False
+        except Exception:  # noqa: BLE001 - not a process that can be asked
+            return False
+        print(f"🛑 Stopping rsync (PID: {getattr(process, 'pid', '?')}) that its run can no "
+              f"longer answer for")
+        for ask, patience in ((process.terminate, STOP_TERM_SECONDS),
+                              (process.kill, STOP_KILL_SECONDS)):
+            try:
+                ask()
+            except Exception as error:  # noqa: BLE001 - gone already, or the wait says
+                print(f"⚠️  Could not signal rsync: {error}")
+            try:
+                process.wait(timeout=patience)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
+        while True:
+            print(f"⚠️  rsync (PID: {getattr(process, 'pid', '?')}) is still there after a "
+                  f"kill; its slot stays taken until it has gone")
+            try:
+                process.wait(timeout=60)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
 
     def _set_ssh_fallback(self, transfer_id: str, command: Optional[List[str]]):
         with self._stops_lock:
@@ -243,6 +474,55 @@ class TransferService:
                 self._ssh_fallbacks[transfer_id] = command
             else:
                 self._ssh_fallbacks.pop(transfer_id, None)
+
+    def _set_rest(self, transfer_id: str,
+                  rest: Optional[Tuple[List[str], Optional[List[str]]]]) -> None:
+        with self._stops_lock:
+            if rest:
+                self._rests[transfer_id] = rest
+            else:
+                self._rests.pop(transfer_id, None)
+
+    def _with_resume(self, transfer_id: str, command: List[str],
+                     ssh_fallback: Optional[List[str]], staging: str,
+                     resume_from: List[transfer_resume.ResumeFile], listed: bool = True,
+                     root: Optional[Tuple[str, str]] = None
+                     ) -> Tuple[List[str], Optional[List[str]],
+                                Optional[Tuple[List[str], Optional[List[str]]]]]:
+        """
+        What a run starts with when it has half-copied files to continue.
+
+        Returns (the command to start, its SSH fallback, what runs after it).
+        With nothing to continue that is the transfer's own command and
+        nothing after it. Otherwise the first command finishes the half-copied
+        files and nothing else, verified (`transfer_resume.resume_command`),
+        and the transfer's own command follows, untouched. `listed=False` is a
+        copy of one named file: its resume pass is the whole copy. `root` is
+        where a fast-route folder copy reads its file list from (see
+        `resume_command`); the SSH fallback has no need of it.
+
+        A resume pass that cannot be built is not a reason to fail: the
+        transfer's own command runs alone and sends those files whole.
+        """
+        if not resume_from:
+            return command, ssh_fallback, None
+        try:
+            first = transfer_resume.resume_command(
+                command, staging, resume_from, listed, root)
+            first_fallback = (transfer_resume.resume_command(
+                ssh_fallback, staging, resume_from, listed) if ssh_fallback else None)
+        except Exception as error:  # noqa: BLE001 - whole is slower, never wrong
+            line = (f"Could not prepare the half-copied files for continuing ({error}); "
+                    f"copying them whole.")
+            print(f"⚠️  {transfer_id}: {line}")
+            try:
+                self.transfer_model.add_log(transfer_id, f"⚠️ {line}")
+            except Exception:  # noqa: BLE001 - a note, not the transfer
+                pass
+            return command, ssh_fallback, None
+        if first is None:
+            return command, ssh_fallback, None
+        return first, first_fallback, ((command, ssh_fallback) if listed else None)
 
     def _take_ssh_fallback(self, transfer_id: str) -> Optional[List[str]]:
         with self._stops_lock:
@@ -597,6 +877,18 @@ class TransferService:
                 print(f"❌ Dry-run did not finish: exit {result.returncode}: {why}")
                 return validation_result
 
+            # An edited file is listed as arriving because its size differs.
+            # Whether the copy keeps it depends on which side is newer, and
+            # only rsync knows the remote file's time: it is asked.
+            if validation_result.get('edited_files'):
+                kept, overwritten, sure = self._sort_edited(
+                    build, route, source_path, validation_result['edited_files'])
+                validation_result.update(
+                    edited_files=kept, edited_count=len(kept),
+                    edited_replaced_files=overwritten,
+                    edited_replaced_count=len(overwritten),
+                    edited_replaced_sure=sure)
+
             # Until 2.4.2 the sync was also stopped when it would delete more
             # than it brought in, or when the remote server held fewer files
             # than this disk. Both guarded the mirror: the real copy ran with
@@ -648,6 +940,71 @@ class TransferService:
             # is exactly when nothing follows to clean up after it.
             self._release_short_lived_route()
 
+    def _sort_edited(self, build, route: 'TransferRoute', source_path: str,
+                     edited: List[str]) -> Tuple[List[str], List[str], bool]:
+        """
+        Which files edited here the copy keeps, and which it writes over.
+
+        The safety dry run compares sizes only, so it lists every edited file
+        as arriving. The real copy also runs with `--update`: it leaves a file
+        alone when the copy here is newer than the remote one, which is the
+        usual case for an edit. But when the remote file is the newer one (the
+        same name, downloaded again after the edit), the copy writes over the
+        edited file. The time of the remote file is rsync's to know, so the
+        same dry run is run once more with `--update`: what it still lists is
+        what the copy will write over.
+
+        "Kept" is only what rsync says outright. For a file it skips because
+        the one here is newer it prints `<name> is newer` (the dry run is
+        `-avv`), and only a file with that line is reported as kept. A file
+        that is merely absent from the listing is not: the remote file may
+        have been missing for that moment (rsync exit 24, or gone between the
+        two listings) and be back, and newer, when the copy runs. A sync
+        closes without a copy on the strength of "kept", and a viewer of that
+        file is not asked about, so it has to be rsync's word.
+
+        Only asked when the first dry run listed an edited file. Returns
+        (kept, written over, sure). Every file rsync did not place is reported
+        as written over and `sure` is False: a warning that turns out to be
+        unneeded, never a promise that is not kept. That is all of them when
+        the listing did not finish cleanly, exit 24 included.
+        """
+        def with_update(chosen: 'TransferRoute') -> List[str]:
+            command = build(chosen)
+            return command[:2] + ['--update'] + command[2:]
+
+        try:
+            result = self._dry_run_with_fallback(
+                '🔄 Asking which edited files the copy would write over',
+                with_update, route, source_path, ok_codes=(0, 24),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                universal_newlines=True, timeout=300)
+        except Exception as error:  # noqa: BLE001 - the first dry run stands
+            print(f"⚠️  Could not ask which edited files the copy keeps: {error}")
+            return [], list(edited), False
+        # 24 is accepted by the first dry run, which only has to plan. Here a
+        # file missing from the listing would read as "kept".
+        if result is None or result.returncode != 0:
+            print("⚠️  Could not ask which edited files the copy keeps: rsync did not "
+                  "finish cleanly")
+            return [], list(edited), False
+
+        arriving, newer_here = set(), set()
+        for line in (result.stdout or '').split('\n'):
+            line = line.strip()
+            if len(line) > 11 and line[0] == '>' and line[1] == 'f':
+                arriving.add(line[11:].strip())
+            elif line.endswith(_IS_NEWER):
+                newer_here.add(line[:-len(_IS_NEWER)])
+        kept = [name for name in edited if name in newer_here and name not in arriving]
+        # Arriving, or not placed at all: neither is promised as kept.
+        overwritten = [name for name in edited if name not in kept]
+        sure = all(name in arriving for name in overwritten)
+        if not sure:
+            print("⚠️  rsync did not say what the copy does with "
+                  f"{sum(1 for name in overwritten if name not in arriving)} edited file(s)")
+        return kept, overwritten, sure
+
     def _release_short_lived_route(self) -> None:
         """Let the transfer server go after a job that owns no watcher."""
         if self.remote_daemon is None:
@@ -693,6 +1050,9 @@ class TransferService:
         local_only_files = []    # every such file: subtitles and .nfo travel with a video
         incoming_files = []
         server_media_files = []  # Track all media files on server
+        # Everything rsync says it would bring or create, of any kind: a
+        # subtitle, an .nfo, a new folder. Zero means the copy has nothing to do.
+        change_count = 0
         
         # Parse itemize-changes output to count server media files accurately
         for line in stdout.split('\n'):
@@ -700,6 +1060,9 @@ class TransferService:
             
             # *deleting marks a file that is here and not on the remote server.
             # Only the dry run asks rsync for these; the real copy deletes nothing.
+            if _ITEM_ARRIVES.match(line):
+                change_count += 1
+
             if line.startswith('*deleting'):
                 file_path = line.replace('*deleting', '', 1).strip()
                 if not file_path or file_path.endswith('/'):
@@ -738,6 +1101,15 @@ class TransferService:
             local_file_count = self._count_local_media_files(dest_path)
             print(f"📊 Local media file count in {dest_path}: {local_file_count}")
         
+        # Listed as arriving, but really a file whose tracks were edited here:
+        # its size differs from the remote copy, which is all this dry run
+        # compares. The real copy runs with --update and leaves it alone when
+        # the edited file is the newer one, which `perform_dry_run_rsync` then
+        # asks rsync about (`_sort_edited`): the ones a newer remote file
+        # writes over are taken out of this list there (2.4.5).
+        edited_files = edited_ledger.edited_among(dest_path, incoming_files) \
+            if dest_path else []
+
         replace_plan = plan_replacements(
             incoming_files, local_only_files, media_type=media_type or '',
             dest_path=dest_path or '', remote_videos=server_media_files)
@@ -759,9 +1131,18 @@ class TransferService:
             'kept_count': len(kept_files),
             'kept_files': kept_files,
             'incoming_count': len(incoming_files),
+            'change_count': change_count,
             'server_file_count': server_file_count,
             'local_file_count': local_file_count,
             'incoming_files': incoming_files,  # Store full list of files to be transferred
+            # Those of `incoming_files` that are edited here and will be kept,
+            # and those a newer remote file of the same name writes over
+            # (filled in by `perform_dry_run_rsync`).
+            'edited_count': len(edited_files),
+            'edited_files': edited_files,
+            'edited_replaced_count': 0,
+            'edited_replaced_files': [],
+            'edited_replaced_sure': True,
             'replace_plan': replace_plan,
             'raw_output': stdout  # Store full output for complete log display
         }
@@ -774,9 +1155,20 @@ class TransferService:
             print(f"📁 Destination: {dest_path}")
             print(f"📁 Type: {operation_type}")
 
-            # A resumed or restarted run re-derives its own totals, and must not
-            # inherit a stop intent recorded for the previous run.
-            self._clear_intentional_stop(transfer_id)
+            # Never two rsyncs for one transfer. The coordinator already holds
+            # a resume or a retry back until the copy before it is gone; this is
+            # the same rule for every other way of getting here.
+            if not self.wait_until_stopped(transfer_id, START_WAIT_SECONDS):
+                print(f"❌ {transfer_id}: the copy before this one has not stopped yet")
+                self.transfer_model.update(transfer_id, {
+                    'status': 'failed',
+                    'progress': ('The earlier copy of this transfer has not stopped yet. '
+                                 'Retry in a moment.'),
+                    'end_time': datetime.now().isoformat()
+                })
+                return False
+
+            # A resumed or restarted run re-derives its own totals.
             self._total_estimates.pop(transfer_id, None)
 
             # Create destination directory
@@ -837,17 +1229,23 @@ class TransferService:
                 else:
                     print(f"✅ SSH key found: {ssh_key_path}")
             
-            # Ensure backup directory exists
+            # Ensure backup directory exists, and line up whatever an earlier
+            # attempt left half-copied so this one continues from it. A test
+            # mode rehearsal writes nothing, so it prepares nothing; a
+            # simulation copies real bytes inside its own sandbox, and does.
+            resume_from: List[transfer_resume.ResumeFile] = []
             try:
-                # Check TEST_MODE before creating backup directories
-                if test_mode_enabled():
+                if test_mode_enabled() and not is_simulation:
                     print(f"🧪 TEST_MODE: Would create backup directories: {backup_dir}")
                 else:
                     os.makedirs(backup_dir, exist_ok=True)
-                    os.makedirs(os.path.join(backup_dir, '.rsync-partial'), exist_ok=True)
+                    resume_from = transfer_resume.adopt_partials(
+                        backup_dir, transfer_row.get('logs') or [], dest_path)
+                    os.makedirs(transfer_resume.partial_dir(backup_dir), exist_ok=True)
             except Exception as e:
                 print(f"⚠️  Could not prepare dynamic backup directory: {e}")
-            
+            self._say_resuming(transfer_id, resume_from)
+
             # An Explore run carries an explicit file list. It is a different
             # command shape entirely — no --delete (the plan already decided
             # what goes, and those files were moved to backup before rsync
@@ -858,6 +1256,7 @@ class TransferService:
                 return self._start_explore_rsync(
                     transfer_id, source_path, dest_path, backup_dir,
                     explore_files_from, transfer_row.get('explore_mode') or 'sync',
+                    resume_from=resume_from,
                 )
 
             # Build rsync command with SSH connection
@@ -897,7 +1296,6 @@ class TransferService:
                 "--preallocate",
                 "--no-motd"
             ]
-            
             # Add --dry-run flag when TEST_MODE is enabled. A simulation is
             # exempt: it copies its own fixture files, so it has to actually
             # move bytes for the progress figures to mean anything.
@@ -907,6 +1305,7 @@ class TransferService:
 
             route = None
             ssh_fallback = None
+            list_root = None
             if is_simulation:
                 # Hold the copy to a realistic speed so progress, ETA and the
                 # queue behave the way they do against a remote server, rather
@@ -925,10 +1324,19 @@ class TransferService:
                 if route.is_daemon:
                     ssh = self._ssh_route(source_path, trailing_slash)
                     ssh_fallback = rsync_cmd + ssh.args + [ssh.source, f"{dest_path}/"]
+                    address, within = split_daemon_source(route.source)
+                    if within:
+                        list_root = (address, within)
                 rsync_cmd.extend(route.args)
                 rsync_cmd.extend([route.source, f"{dest_path}/"])
 
+            # Half-copied files are finished first, by a command of their own
+            # that verifies each one. See services/transfer_resume.py.
+            rsync_cmd, ssh_fallback, rest = self._with_resume(
+                transfer_id, rsync_cmd, ssh_fallback, backup_dir, resume_from,
+                listed=operation_type != "file", root=list_root)
             self._set_ssh_fallback(transfer_id, ssh_fallback)
+            self._set_rest(transfer_id, rest)
             self._record_route(transfer_id, route)
             print(f"🔄 Starting rsync: {' '.join(rsync_cmd)}")
             
@@ -946,28 +1354,8 @@ class TransferService:
             # start: the monitor reads its exit code like any other, so a fast
             # route failure still falls back and a quick success is a success.
             print(f"✅ rsync process started successfully (PID: {process.pid})")
-            
-            # Store process
-            self.transfers[transfer_id] = process
-            
-            # Update transfer with process ID and running status.
-            # Stats are zeroed so a resumed run does not display the previous
-            # run's speed/ETA until rsync emits its first progress line.
-            self.transfer_model.update(transfer_id, {
-                'status': 'running',
-                'rsync_process_id': process.pid,
-                'progress': 'Transfer started...',
-                'progress_percent': 0,
-                'bytes_transferred': 0,
-                'total_bytes': None,
-                'speed_bps': 0,
-                'eta_seconds': None,
-                'paused_at': None
-            })
-            
-            # Start monitoring thread
-            threading.Thread(target=self._monitor_transfer, args=(transfer_id, process), daemon=True).start()
-            
+
+            self._publish_run(transfer_id, process, is_simulation)
             return True
             
         except Exception as e:
@@ -975,13 +1363,88 @@ class TransferService:
             import traceback
             traceback.print_exc()
             self._set_ssh_fallback(transfer_id, None)
-            self.transfer_model.update(transfer_id, {
-                'status': 'failed',
-                'progress': f'Transfer start failed: {e}',
-                'end_time': datetime.now().isoformat()
-            })
+            self._set_rest(transfer_id, None)
+            self._say_start_failed(transfer_id, e)
             return False
     
+    def _publish_run(self, transfer_id: str, process, is_simulation: bool) -> CopyAttempt:
+        """
+        Make a started rsync the transfer's current run, and watch it.
+
+        Under the stop lock, so a pause or cancel either lands before this and
+        finds no run to stop, or waits and finds this one with its row written.
+
+        Raises when the row cannot be written (`CopyNotRecorded`) or the
+        watching thread cannot be started. rsync has been stopped and has gone
+        by then, and the run is over and marked `start_failed`: the caller
+        settles it once it has freed the slot (`settle_failed_start`).
+        """
+        attempt = None
+        try:
+            with self._process_lock:
+                attempt = self._begin_attempt(transfer_id, is_simulation)
+                attempt.process = process
+                self.transfers[transfer_id] = process
+                # Stats are zeroed so a resumed run does not display the previous
+                # run's speed/ETA until rsync emits its first progress line.
+                self._record_copy(transfer_id, process, {
+                    'status': 'running',
+                    'rsync_process_id': process.pid,
+                    'progress': 'Transfer started...',
+                    'progress_percent': 0,
+                    'bytes_transferred': 0,
+                    'total_bytes': None,
+                    'speed_bps': 0,
+                    'eta_seconds': None,
+                    'paused_at': None
+                })
+            threading.Thread(target=self._monitor_transfer,
+                             args=(transfer_id, process, attempt), daemon=True).start()
+        except Exception as error:
+            # Not recorded, or no thread to watch it. Either way nothing
+            # watches this rsync, and the caller frees the slot as soon as the
+            # start is reported failed: it has to be gone first.
+            self._stop_and_reap(process)
+            with self._process_lock:
+                if self.transfers.get(transfer_id) is process:
+                    self.transfers.pop(transfer_id, None)
+            if attempt is not None:
+                attempt.outcome = 'failed'
+                attempt.message = (f'Transfer failed: {error}'
+                                   if isinstance(error, CopyNotRecorded)
+                                   else f'Transfer start failed: {error}')
+                attempt.start_failed = True
+                attempt.done.set()
+            raise
+        return attempt
+
+    def _say_start_failed(self, transfer_id: str, error: Exception) -> None:
+        """
+        Write that a start failed. Never raises: the caller frees the slot on
+        the answer it gets back, and a start that failed because the database
+        could not be written may not be able to write this either.
+        """
+        try:
+            self.transfer_model.update(transfer_id, {
+                'status': 'failed',
+                'progress': f'Transfer start failed: {error}',
+                'end_time': datetime.now().isoformat()
+            })
+        except Exception as again:  # noqa: BLE001
+            print(f"⚠️  Could not record the failed start of {transfer_id}: {again}")
+
+    def _say_resuming(self, transfer_id: str,
+                      resume_from: List[transfer_resume.ResumeFile]) -> None:
+        """Write into the transfer's log that this run continues an earlier one."""
+        if not resume_from:
+            return
+        line = transfer_resume.describe(resume_from)
+        print(f"⏩ {transfer_id}: {line}")
+        try:
+            self.transfer_model.add_log(transfer_id, line)
+        except Exception as error:  # noqa: BLE001 - a note, not the transfer
+            print(f"⚠️  Could not log the resume for {transfer_id}: {error}")
+
     def build_explore_rsync_command(self, source_path: str, dest_path: str,
                                     backup_dir: str, files_from: str, mode: str,
                                     route: Optional['TransferRoute'] = None) -> List[str]:
@@ -1025,6 +1488,9 @@ class TransferService:
             "--no-owner",
             "--no-group",
             "--whole-file",
+            # The same as a folder sync: reserve the file's full size up front,
+            # so a large file is written in one piece on the media disk.
+            "--preallocate",
             "--no-motd",
         ]
 
@@ -1121,7 +1587,9 @@ class TransferService:
         return True, 0, output, None
 
     def _start_explore_rsync(self, transfer_id: str, source_path: str, dest_path: str,
-                             backup_dir: str, files_from: str, mode: str) -> bool:
+                             backup_dir: str, files_from: str, mode: str,
+                             resume_from: Optional[List[transfer_resume.ResumeFile]] = None
+                             ) -> bool:
         """
         Run one Explore plan.
 
@@ -1165,7 +1633,12 @@ class TransferService:
                 if ssh_fallback:
                     ssh_fallback.insert(1, "--dry-run")
                 print("🧪 TEST_MODE enabled - Explore rsync runs as a dry-run")
+            # Half-copied files first, verified, and only those of the plan's
+            # own list. A rehearsal has none: it prepares nothing.
+            rsync_cmd, ssh_fallback, rest = self._with_resume(
+                transfer_id, rsync_cmd, ssh_fallback, backup_dir, resume_from or [])
             self._set_ssh_fallback(transfer_id, ssh_fallback)
+            self._set_rest(transfer_id, rest)
 
             print(f"🔄 Starting Explore rsync ({mode}): {' '.join(rsync_cmd)}")
 
@@ -1180,22 +1653,7 @@ class TransferService:
 
             # Already exited or not, the monitor reads the outcome — see
             # start_rsync_process.
-            self.transfers[transfer_id] = process
-            self.transfer_model.update(transfer_id, {
-                'status': 'running',
-                'rsync_process_id': process.pid,
-                'progress': 'Transfer started...',
-                'progress_percent': 0,
-                'bytes_transferred': 0,
-                'total_bytes': None,
-                'speed_bps': 0,
-                'eta_seconds': None,
-                'paused_at': None,
-            })
-
-            threading.Thread(
-                target=self._monitor_transfer, args=(transfer_id, process), daemon=True
-            ).start()
+            self._publish_run(transfer_id, process, False)
             return True
 
         except Exception as e:
@@ -1203,15 +1661,13 @@ class TransferService:
             import traceback
             traceback.print_exc()
             self._set_ssh_fallback(transfer_id, None)
-            self.transfer_model.update(transfer_id, {
-                'status': 'failed',
-                'progress': f'Transfer start failed: {e}',
-                'end_time': datetime.now().isoformat(),
-            })
+            self._set_rest(transfer_id, None)
+            self._say_start_failed(transfer_id, e)
             return False
 
     def _fall_back_to_ssh(self, transfer_id: str, command: List[str], return_code: int,
-                          tail: List[str]) -> Optional[subprocess.Popen]:
+                          tail: List[str], attempt: CopyAttempt
+                          ) -> Optional[subprocess.Popen]:
         """
         Start a transfer that failed on the fast route again, over SSH.
 
@@ -1223,8 +1679,9 @@ class TransferService:
         # here, or waits and then finds the SSH rsync this publishes.
         with self._process_lock:
             row = self.transfer_model.get(transfer_id) or {}
-            if row.get('status') != 'running' or self._has_intentional_stop(transfer_id):
-                # Cancelled or paused while rsync was exiting.
+            if row.get('status') != 'running' or not self._may_write(attempt):
+                # Cancelled or paused while rsync was exiting, or no longer
+                # this transfer's current run.
                 return None
 
             reason = _rsync_reason(tail)
@@ -1253,8 +1710,12 @@ class TransferService:
             # Not checked for having exited already: one that has is watched
             # like any other, so a quick success is recorded as one.
 
+            attempt.fell_back = True
+            attempt.process = process
             self.transfers[transfer_id] = process
-            self.transfer_model.update(transfer_id, {
+            # Not written: `CopyNotRecorded`, and the watcher stops this rsync
+            # and waits for it before the run ends.
+            self._record_copy(transfer_id, process, {
                 'transport': SSH_FALLBACK,
                 'rsync_process_id': process.pid,
                 'progress': 'Running again over SSH after the transfer server failed',
@@ -1267,7 +1728,7 @@ class TransferService:
 
         # A stop that arrives from here signals this rsync itself. One already
         # pending is honoured, and a stopped transfer gets no fallback notice.
-        stopping = self._has_intentional_stop(transfer_id)
+        stopping = attempt.stop is not None
         if stopping:
             try:
                 process.terminate()
@@ -1280,8 +1741,105 @@ class TransferService:
                 print(f"⚠️  Fallback notice failed for {transfer_id}: {error}")
         return process
 
-    def _monitor_transfer(self, transfer_id: str, process):
-        """Monitor transfer progress with database updates"""
+    def _start_the_rest(self, transfer_id: str,
+                        rest: Tuple[List[str], Optional[List[str]]],
+                        attempt: CopyAttempt) -> Optional[subprocess.Popen]:
+        """
+        The half-copied files are finished and verified: run the transfer's
+        ordinary command, which copies everything else.
+
+        Same transfer, same run. Over SSH when this run already had to leave
+        the fast route, with no second fallback. Returns the new rsync, or
+        None when the run was stopped in the meantime. Raises when rsync
+        cannot be started, or was started and could not be recorded: the run
+        must not end as a success with only its half-copied files done.
+        """
+        command, ssh_fallback = rest
+        if attempt.fell_back and ssh_fallback:
+            command, ssh_fallback = ssh_fallback, None
+        elif attempt.fell_back:
+            ssh_fallback = None
+        # A basis folder never rides along with the ordinary command.
+        transfer_resume.check_verified(command)
+
+        # Under the stop lock: a cancel or pause either lands first and is seen
+        # here, or waits and then finds the rsync this publishes.
+        with self._process_lock:
+            row = self.transfer_model.get(transfer_id) or {}
+            if row.get('status') != 'running' or not self._may_write(attempt):
+                return None
+            line = 'Half-copied files finished and checked. Copying the rest.'
+            print(f"⏩ {transfer_id}: {line}")
+            try:
+                self.transfer_model.add_log(transfer_id, line)
+            except Exception as error:  # noqa: BLE001 - a note, not the transfer
+                print(f"⚠️  Could not log the second pass for {transfer_id}: {error}")
+            print(f"🔄 Starting rsync: {' '.join(command)}")
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                universal_newlines=True,
+                bufsize=1,
+                env=os.environ.copy(),
+            )
+            attempt.ssh_fallback = ssh_fallback
+            attempt.process = process
+            self.transfers[transfer_id] = process
+            # Not written: `CopyNotRecorded`, and the watcher stops this rsync
+            # and waits for it before the run ends.
+            self._record_copy(transfer_id, process, {
+                'rsync_process_id': process.pid,
+                'progress': 'Copying the rest',
+                'progress_percent': 0,
+                'bytes_transferred': 0,
+                'total_bytes': None,
+                'speed_bps': 0,
+                'eta_seconds': None,
+            })
+
+        # A stop that arrived meanwhile is honoured on this rsync itself.
+        if attempt.stop is not None:
+            try:
+                process.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        return process
+
+    def _monitor_transfer(self, transfer_id: str, process,
+                          attempt: Optional[CopyAttempt] = None):
+        """
+        Watch one run of rsync to its end and record how it ended.
+
+        Everything written here is this run's alone. Once the transfer has a
+        newer run, or this one was asked to stop, the monitor keeps reading
+        rsync's output (so rsync can exit) but writes none of it, and at the
+        end it sets `attempt.outcome` and `attempt.done` instead of a status a
+        newer run would have to live with.
+        """
+        if attempt is None:
+            # Called directly, without a run having been published first.
+            attempt = self._live_attempt(transfer_id) or self._begin_attempt(transfer_id)
+        if attempt.process is None:
+            attempt.process = process
+        status = 'failed'
+        try:
+            status = self._watch_run(transfer_id, process, attempt)
+            return status
+        finally:
+            # However the watch ended, the run does not end over a live rsync:
+            # `done` is what frees the slot and the folder and lets a Retry in.
+            self._stop_and_reap(attempt.process)
+            if attempt.outcome is None:
+                attempt.outcome = status
+            with self._process_lock:
+                # Only this run's own entry: a newer run has put its rsync here.
+                if self._owns(attempt):
+                    self.transfers.pop(transfer_id, None)
+            attempt.done.set()
+
+    def _watch_run(self, transfer_id: str, process, attempt: CopyAttempt) -> str:
+        """Read rsync's output until it exits. Returns the run's outcome."""
         print(f"🔍 Starting monitoring for transfer {transfer_id} (PID: {process.pid})")
 
         try:
@@ -1316,6 +1874,10 @@ class TransferService:
             # when rsync stops talking.
             pending_progress = None
 
+            # What this run itself printed, for naming why it failed. `tail`
+            # starts with the lines of the runs before it.
+            own_lines: List[str] = []
+
             # Read output line by line
             for line in iter(process.stdout.readline, ''):
                 if not line:
@@ -1325,10 +1887,21 @@ class TransferService:
                 if not line:
                     continue
 
+                is_progress = parse_rsync_progress(line) is not None
+                if not is_progress:
+                    own_lines.append(line)
+                    del own_lines[:-SOCKET_LOG_TAIL]
+
+                # Asked to stop, or replaced by a newer run: the output is
+                # still read, so rsync is never left blocked on a full pipe,
+                # and none of it is written.
+                if not self._may_write(attempt):
+                    pending_progress = None
+                    continue
+
                 stats = self._progress_updates(transfer_id, line)
                 if stats:
                     latest_stats.update(stats)
-                is_progress = parse_rsync_progress(line) is not None
 
                 # A progress line supersedes the previous one instead of adding
                 # to the log; anything else is a real event and is kept.
@@ -1377,11 +1950,11 @@ class TransferService:
                         'stats': dict(latest_stats)
                     })
                     self._emit_logs(transfer_id, tail, log_count, 'running')
-            
+
             # rsync has stopped writing. Flush the last progress line if the
             # write interval skipped it, otherwise a finished transfer would be
             # left showing whatever percentage happened to land on an interval.
-            if pending_progress:
+            if pending_progress and self._may_write(attempt):
                 self.transfer_model.add_log(
                     transfer_id, pending_progress, _known(latest_stats),
                     replace_last=db_last_was_progress
@@ -1392,58 +1965,97 @@ class TransferService:
             return_code = process.wait()
             print(f"🏁 Transfer {transfer_id} completed with return code: {return_code}")
 
-            # We terminate rsync ourselves for pause and cancel, so a non-zero
-            # exit is expected there. cancel_transfer/pause_transfer already
-            # wrote the correct row; do not overwrite it with 'failed'.
-            intentional_stop = self._take_intentional_stop(transfer_id)
-
             # Failed on the fast route: run the same transfer once more over
             # SSH before calling it failed. The new rsync is watched by a fresh
-            # pass of this method, which finds no fallback left to take.
-            ssh_fallback = self._take_ssh_fallback(transfer_id)
-            if ssh_fallback and not intentional_stop and route_failed(return_code):
-                retry = self._fall_back_to_ssh(transfer_id, ssh_fallback, return_code, tail)
+            # pass of this method, which finds no fallback left to take. It is
+            # the same run: one attempt, two routes.
+            ssh_fallback, attempt.ssh_fallback = attempt.ssh_fallback, None
+            if ssh_fallback and self._may_write(attempt) and route_failed(return_code):
+                retry = self._fall_back_to_ssh(
+                    transfer_id, ssh_fallback, return_code, own_lines, attempt)
                 if retry is not None:
                     self._total_estimates.pop(transfer_id, None)
-                    return self._monitor_transfer(transfer_id, retry)
-                # A cancel or pause can land while that was deciding, and it
-                # found no rsync to stop. Honour it rather than writing 'failed'.
-                intentional_stop = self._take_intentional_stop(transfer_id)
+                    return self._watch_run(transfer_id, retry, attempt)
 
-            if intentional_stop == 'paused':
-                status = 'paused'
-                progress = 'Transfer paused'
-                print(f"⏸️  Transfer {transfer_id} stopped for pause")
-            elif intentional_stop == 'cancelled':
-                status = 'cancelled'
-                progress = 'Transfer cancelled by user'
-                print(f"🛑 Transfer {transfer_id} stopped by user")
-            elif return_code == 0:
-                status = 'completed'
-                # Says so in the row, not only in the log. A rehearsal and a
-                # real transfer both finished with code 0 and both recorded
-                # "completed successfully", so a week later the history could
-                # not tell you which runs had actually moved anything.
-                progress = (
-                    'Test mode: nothing was transferred (rsync ran as a dry run)'
-                    if test_mode_enabled() and not is_simulation
-                    else 'Transfer completed successfully!'
-                )
-                print(f"✅ Transfer {transfer_id} completed successfully")
-            else:
-                status = 'failed'
-                progress = f'Transfer failed with exit code: {return_code}'
-                print(f"❌ Transfer {transfer_id} failed with exit code: {return_code}")
+            # That was the pass that finishes half-copied files, and it ended
+            # well: the transfer's ordinary command follows, watched by a fresh
+            # pass of this method. Any other ending is the run's ending, and
+            # the ordinary command is not run.
+            rest, attempt.rest = attempt.rest, None
+            rest_not_run = bool(rest) and return_code == 0
+            if rest_not_run and self._may_write(attempt):
+                following = self._start_the_rest(transfer_id, rest, attempt)
+                if following is not None:
+                    self._total_estimates.pop(transfer_id, None)
+                    return self._watch_run(transfer_id, following, attempt)
 
-            if not intentional_stop:
-                # Update final status in database
-                self.transfer_model.update(transfer_id, {
-                    'status': status,
-                    'progress': progress,
-                    'end_time': datetime.now().isoformat(),
-                    'speed_bps': 0,
-                    'eta_seconds': None
-                })
+            # Decided under the stop lock: a pause or cancel either set its
+            # request before this, and is honoured, or finds the run finished.
+            with self._process_lock:
+                # We terminate rsync ourselves for pause and cancel, so a
+                # non-zero exit is expected there. cancel_transfer and
+                # pause_transfer already wrote the row; it is left alone.
+                intentional_stop = attempt.stop
+                owner = self._owns(attempt)
+
+                if intentional_stop == 'paused':
+                    status = 'paused'
+                    progress = 'Transfer paused'
+                    print(f"⏸️  Transfer {transfer_id} stopped for pause")
+                elif intentional_stop == 'cancelled':
+                    status = 'cancelled'
+                    progress = 'Transfer cancelled by user'
+                    print(f"🛑 Transfer {transfer_id} stopped by user")
+                elif rest_not_run:
+                    # Only the half-copied files were done. Exit 0 from that
+                    # pass alone is not the transfer completing.
+                    status = 'failed'
+                    progress = ('Transfer failed: it stopped after finishing its half-copied '
+                                'files, before copying the rest. Retry carries on.')
+                    print(f"❌ Transfer {transfer_id}: the pass after the half-copied "
+                          f"files did not start")
+                elif return_code == 0:
+                    status = 'completed'
+                    # Says so in the row, not only in the log. A rehearsal and a
+                    # real transfer both finished with code 0 and both recorded
+                    # "completed successfully", so a week later the history could
+                    # not tell you which runs had actually moved anything.
+                    progress = (
+                        'Test mode: nothing was transferred (rsync ran as a dry run)'
+                        if test_mode_enabled() and not is_simulation
+                        else 'Transfer completed successfully!'
+                    )
+                    print(f"✅ Transfer {transfer_id} completed successfully")
+                else:
+                    status = 'failed'
+                    # rsync's own words for why, not only the number: "exit
+                    # code: 23" sends an operator to the log to find out what
+                    # the row could have said.
+                    reason = _rsync_reason(own_lines)
+                    progress = f'Transfer failed with exit code: {return_code}'
+                    if reason:
+                        progress = f'{progress} ({reason})'
+                    print(f"❌ Transfer {transfer_id} failed with exit code: {return_code}")
+
+                attempt.outcome = status
+                attempt.message = progress
+
+                if not owner:
+                    # A newer run of this transfer is copying. This one ended
+                    # the way a replaced run does, and has nothing to add.
+                    print(f"↩️  {transfer_id}: run #{attempt.number} ended ({status}) "
+                          f"after a newer run had started; its result is not recorded")
+                    return status
+
+                if not intentional_stop:
+                    # Update final status in database
+                    self.transfer_model.update(transfer_id, {
+                        'status': status,
+                        'progress': progress,
+                        'end_time': datetime.now().isoformat(),
+                        'speed_bps': 0,
+                        'eta_seconds': None
+                    })
 
             # Get final transfer data
             transfer = self.transfer_model.get(transfer_id)
@@ -1462,49 +2074,74 @@ class TransferService:
                 self._emit_logs(transfer_id, transfer['logs'][-SOCKET_LOG_TAIL:],
                                 len(transfer['logs']), status)
 
-            # Remove from active transfers
-            if transfer_id in self.transfers:
-                del self.transfers[transfer_id]
             self._total_estimates.pop(transfer_id, None)
 
             return status
-            
+
         except Exception as e:
             print(f"❌ Error monitoring transfer {transfer_id}: {e}")
             import traceback
             traceback.print_exc()
-            
-            error_msg = f"Transfer monitoring failed: {e}"
-            
-            # Update error status in database
-            self.transfer_model.update(transfer_id, {
-                'status': 'failed',
-                'progress': error_msg,
-                'end_time': datetime.now().isoformat()
-            })
-            
-            # Add error to logs
-            self.transfer_model.add_log(transfer_id, f"ERROR: {error_msg}")
-            
-            # Get updated transfer data
-            transfer = self.transfer_model.get(transfer_id)
-            
-            # Emit error to all clients
-            if socketio:
-                socketio.emit('transfer_complete', {
-                    'transfer_id': transfer_id,
+
+            # The watch is over, so nothing reads this rsync's output or would
+            # see it end. Stopped and waited for before anything says the run
+            # has failed: a failed transfer has no copy still writing.
+            stopped = self._stop_and_reap(attempt.process)
+            if isinstance(e, CopyNotRecorded):
+                error_msg = f"Transfer failed: {e}"
+            elif stopped:
+                error_msg = (f"Transfer monitoring failed: {e}. The copy was stopped; "
+                             f"Retry carries on.")
+            else:
+                error_msg = f"Transfer monitoring failed: {e}"
+            attempt.outcome = attempt.stop or 'failed'
+            attempt.message = error_msg
+
+            # The monitor of a stopped or replaced run has no say over the row.
+            if not self._may_write(attempt):
+                return attempt.outcome
+
+            # What broke the watch may well break this too (a database that
+            # cannot be written). The run has failed either way, and its
+            # outcome is on the attempt for whoever waits for it.
+            try:
+                # Update error status in database
+                self.transfer_model.update(transfer_id, {
                     'status': 'failed',
-                    'message': error_msg,
-                    'log_count': len(transfer['logs'])
+                    'progress': error_msg,
+                    'end_time': datetime.now().isoformat()
                 })
-                self._emit_logs(transfer_id, transfer['logs'][-SOCKET_LOG_TAIL:],
-                                len(transfer['logs']), 'failed')
-            
-            # Remove from active transfers
-            if transfer_id in self.transfers:
-                del self.transfers[transfer_id]
-            
+
+                # Add error to logs
+                self.transfer_model.add_log(transfer_id, f"ERROR: {error_msg}")
+
+                # Get updated transfer data
+                transfer = self.transfer_model.get(transfer_id)
+
+                # Emit error to all clients
+                if self.socketio:
+                    self.socketio.emit('transfer_complete', {
+                        'transfer_id': transfer_id,
+                        'status': 'failed',
+                        'message': error_msg,
+                        'log_count': len(transfer['logs'])
+                    })
+                    self._emit_logs(transfer_id, transfer['logs'][-SOCKET_LOG_TAIL:],
+                                    len(transfer['logs']), 'failed')
+            except Exception as again:  # noqa: BLE001
+                print(f"⚠️  Could not record the failure of {transfer_id}: {again}")
+
             return 'failed'
+
+    def _signal_stop(self, pid: Optional[int]) -> None:
+        """Ask the rsync with this pid to stop. Raises when it cannot be signalled."""
+        import psutil
+
+        try:
+            psutil.Process(pid).terminate()
+        except psutil.NoSuchProcess:
+            # Gone between the check and the signal: stopped is what was wanted.
+            pass
 
     def cancel_transfer(self, transfer_id: str) -> bool:
         """Cancel a running or queued transfer"""
@@ -1546,38 +2183,34 @@ class TransferService:
                 pid = current.get('rsync_process_id')
                 has_process = bool(pid) and self._is_process_running(pid)
 
-                # Recorded before the process check, not inside it. `has_process` is
-                # a point-in-time answer: rsync can have exited while its monitor is
-                # still parked in process.wait(), about to write a terminal status.
-                # Without an intent waiting for it, that monitor overwrites this
-                # cancellation with 'completed' or 'failed'. A leftover intent costs
-                # nothing - the monitor pops it, and start_rsync_process clears it
-                # before the next run.
-                self._mark_intentional_stop(transfer_id, 'cancelled')
+                # Recorded on the run before the process check, not inside it.
+                # `has_process` is a point-in-time answer: rsync can have exited
+                # while its monitor is still parked in process.wait(), about to
+                # write a terminal status. With the request on its run, that
+                # monitor leaves this cancellation alone. It belongs to that run
+                # only, so it cannot reach the next one.
+                attempt = self._live_attempt(transfer_id)
+                if attempt is not None:
+                    attempt.stop = 'cancelled'
 
                 if has_process:
                     try:
-                        import psutil
-
-                        psutil.Process(pid).terminate()
+                        self._signal_stop(pid)
                     except Exception as e:
                         print(f"❌ Error cancelling transfer {transfer_id}: {e}")
-                        self._clear_intentional_stop(transfer_id)
+                        if attempt is not None:
+                            attempt.stop = None
                         return False
                 else:
                     print(f"🛑 Transfer {transfer_id} has no live rsync process to signal")
 
-            self.transfer_model.update(transfer_id, {
-                'status': 'cancelled',
-                'progress': 'Transfer cancelled by user',
-                'end_time': datetime.now().isoformat(),
-                'speed_bps': 0,
-                'eta_seconds': None
-            })
-
-            # Remove from active transfers
-            if transfer_id in self.transfers:
-                del self.transfers[transfer_id]
+                self.transfer_model.update(transfer_id, {
+                    'status': 'cancelled',
+                    'progress': 'Transfer cancelled by user',
+                    'end_time': datetime.now().isoformat(),
+                    'speed_bps': 0,
+                    'eta_seconds': None
+                })
 
             return True
 
@@ -1589,9 +2222,14 @@ class TransferService:
 
         rsync cannot be suspended safely (the command sets --timeout=300, so a
         frozen process loses its connection after five minutes). Instead we stop
-        rsync and rely on --partial/--partial-dir, which are already part of the
-        transfer command: the partially written files stay on disk and the
-        resumed run picks up from them.
+        rsync: it keeps the file it was in the middle of in the transfer's
+        partial folder, and the resumed run continues from it
+        (`services/transfer_resume.py`).
+
+        Stopping is a request. This waits, for a bounded time, until rsync has
+        really gone, so that by the time the answer is back a resume can start.
+        When rsync takes longer, the transfer is still paused and says the copy
+        is stopping; a resume is refused until it has.
         """
         transfer = self.transfer_model.get(transfer_id)
         if not transfer:
@@ -1610,8 +2248,13 @@ class TransferService:
             pid = current.get('rsync_process_id')
             has_process = bool(pid) and self._is_process_running(pid)
 
-            # Mark intent first so the monitor thread does not race us to 'failed'
-            self._mark_intentional_stop(transfer_id, 'paused')
+            # The request goes on the run first, so its monitor does not race
+            # us to 'failed'. Left there even when there is no process to
+            # signal: rsync may have exited with its monitor still to run, and
+            # that monitor then keeps the row 'paused' instead of finalising it.
+            attempt = self._live_attempt(transfer_id)
+            if attempt is not None:
+                attempt.stop = 'paused'
             self.transfer_model.update(transfer_id, {
                 'status': 'paused',
                 'progress': 'Transfer paused - partial files kept, resume to continue',
@@ -1622,13 +2265,13 @@ class TransferService:
 
             if has_process:
                 try:
-                    import psutil
-                    psutil.Process(pid).terminate()
+                    self._signal_stop(pid)
                 except Exception as e:
                     # Signalling failed, so the process is still running - put the
                     # row back rather than stranding it in a state it is not in
                     print(f"❌ Error pausing transfer {transfer_id}: {e}")
-                    self._clear_intentional_stop(transfer_id)
+                    if attempt is not None:
+                        attempt.stop = None
                     self.transfer_model.update(transfer_id, {
                         'status': 'running',
                         'progress': f'Pause failed: {e}',
@@ -1636,14 +2279,12 @@ class TransferService:
                     })
                     return False, f'Failed to pause transfer: {e}'
             else:
-                # The intent is deliberately left in place. rsync may have exited
-                # with its monitor still to run; that monitor pops the intent and
-                # keeps the row 'paused' instead of finalising it as complete or
-                # failed. start_rsync_process clears it before the next run.
                 print(f"⏸️  Transfer {transfer_id} has no live rsync process to signal")
 
-        if transfer_id in self.transfers:
-            del self.transfers[transfer_id]
+        # Outside the lock: the monitor needs it to finish.
+        if attempt is not None and not attempt.done.wait(STOP_WAIT_SECONDS):
+            print(f"⏸️  Transfer {transfer_id} paused; rsync is still stopping")
+            return True, 'Transfer paused. The copy is still stopping; resume once it has.'
 
         print(f"⏸️  Transfer {transfer_id} paused")
         return True, 'Transfer paused'
@@ -1688,10 +2329,14 @@ class TransferService:
                 # Check if process is still running
                 if transfer['rsync_process_id'] and self._is_process_running(transfer['rsync_process_id']):
                     print(f"📋 Resuming monitoring for transfer {transfer['transfer_id']} (PID: {transfer['rsync_process_id']})")
+                    # A run like any other, so a pause or cancel of it is
+                    # honoured and its watcher waits for it to really end.
+                    attempt = self._begin_attempt(
+                        transfer['transfer_id'], bool(transfer.get('is_simulation')))
                     # Resume monitoring in a separate thread
                     threading.Thread(
-                        target=self._resume_transfer_monitoring, 
-                        args=(transfer['transfer_id'],), 
+                        target=self._resume_transfer_monitoring,
+                        args=(transfer['transfer_id'], attempt),
                         daemon=True
                     ).start()
                     resumed_count += 1
@@ -1726,55 +2371,80 @@ class TransferService:
             except OSError:
                 return False
     
-    def _resume_transfer_monitoring(self, transfer_id: str):
-        """Resume monitoring for an existing transfer"""
+    def _resume_transfer_monitoring(self, transfer_id: str,
+                                    attempt: Optional[CopyAttempt] = None):
+        """
+        Watch an rsync that was already copying when DragonCP started.
+
+        It is not this process's child, so its output and its exit code cannot
+        be read: all that is known is when it is gone. A pause or cancel during
+        that time is on its run like any other, and is not written over.
+        """
+        if attempt is None:
+            attempt = self._live_attempt(transfer_id) or self._begin_attempt(transfer_id)
+        try:
+            self._watch_reattached(transfer_id, attempt)
+        finally:
+            if attempt.outcome is None:
+                attempt.outcome = attempt.stop or 'failed'
+            attempt.done.set()
+
+    def _watch_reattached(self, transfer_id: str, attempt: CopyAttempt) -> None:
         transfer = self.transfer_model.get(transfer_id)
         if not transfer:
             return
-        
+        # A run that continues half-copied files is two rsyncs, one after the
+        # other, and the second was this process's to start. Which of the two
+        # is still running cannot be told from here, so such a run never ends
+        # as completed: its staging folder still holding starting points says
+        # it was one.
+        two_passes = False
+        if callable(self.staging_dir_of):
+            try:
+                staging = self.staging_dir_of(transfer_id)
+                two_passes = bool(staging and transfer_resume.resume_files(staging))
+            except Exception as error:  # noqa: BLE001 - unsure means not completed
+                print(f"⚠️  Could not find the staging folder of {transfer_id}: {error}")
+                two_passes = True
+
+        def finish(status: str, progress: str) -> None:
+            with self._process_lock:
+                if attempt.stop:
+                    attempt.outcome = attempt.stop
+                    return
+                attempt.outcome = status
+                attempt.message = progress
+                if not self._owns(attempt):
+                    return
+                self.transfer_model.update(transfer_id, {
+                    'status': status,
+                    'progress': progress,
+                    'end_time': datetime.now().isoformat()
+                })
+
+        import psutil
         try:
-            import psutil
             process = psutil.Process(transfer['rsync_process_id'])
-            
+
             # Monitor the process until completion
             return_code = process.wait()
 
-            if return_code is None:
+            if return_code is None or (two_passes and return_code == 0):
                 # rsync is not this process's child any more, so its exit status
                 # cannot be read. Calling that "completed" claimed a success
                 # nobody saw; the sync engine turns this wording into an alert
                 # that asks a person to check the folder instead.
-                self.transfer_model.update(transfer_id, {
-                    'status': 'failed',
-                    'progress': UNKNOWN_RESULT_MESSAGE,
-                    'end_time': datetime.now().isoformat()
-                })
-                return
-
-            if return_code == 0:
-                self.transfer_model.update(transfer_id, {
-                    'status': 'completed',
-                    'progress': 'Transfer completed successfully!',
-                    'end_time': datetime.now().isoformat()
-                })
+                finish('failed', UNKNOWN_RESULT_MESSAGE)
+            elif return_code == 0:
+                finish('completed', 'Transfer completed successfully!')
             else:
-                self.transfer_model.update(transfer_id, {
-                    'status': 'failed',
-                    'progress': f'Transfer failed with exit code: {return_code}',
-                    'end_time': datetime.now().isoformat()
-                })
+                finish('failed', f'Transfer failed with exit code: {return_code}')
         except psutil.NoSuchProcess:
-            self.transfer_model.update(transfer_id, {
-                'status': 'failed',
-                'progress': UNKNOWN_RESULT_MESSAGE,
-                'end_time': datetime.now().isoformat()
-            })
+            # The usual end here: rsync is not this process's child, so its
+            # exit cannot be read.
+            finish('failed', UNKNOWN_RESULT_MESSAGE)
         except Exception as e:
             print(f"❌ Error resuming monitoring for {transfer_id}: {e}")
             refreshed_transfer = self.transfer_model.get(transfer_id)
             if refreshed_transfer and refreshed_transfer['status'] == 'running':
-                self.transfer_model.update(transfer_id, {
-                    'status': 'failed',
-                    'progress': f'Monitoring failed: {e}',
-                    'end_time': datetime.now().isoformat()
-                })
+                finish('failed', f'Monitoring failed: {e}')

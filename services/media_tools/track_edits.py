@@ -57,6 +57,7 @@ from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
 from services.media_tools import track_names as tn
 from services.media_tools.catalog import MATROSKA_EXTENSIONS
+from services import edited_ledger
 from services.media_tools.service import LIBRARIES, _inside_local
 
 log = logging.getLogger('dragoncp.media_tools.edits')
@@ -132,6 +133,16 @@ def _last_line(*texts: str) -> str:
         if lines:
             return lines[-1][:300]
     return ''
+
+
+def _stored_recipe(raw: Any) -> Optional[Dict[str, Any]]:
+    """A job's saved choices as the window sends them, or None (an undo, a broken row)."""
+    if not raw:
+        return None
+    try:
+        return parse_recipe(json.loads(raw))
+    except (TypeError, ValueError, TrackEditError):
+        return None
 
 
 # ------------------------------------------------------------------ the request
@@ -618,9 +629,29 @@ class TrackEditService:
         finally:
             state['current'] = None
             self._release(plan['root'], plan['folder'], hold_id)
+            self._tell_jellyfin(state, plan)
             self._finish(state, actor)
             with self._job_lock:
                 self._running = None
+
+    def _tell_jellyfin(self, state: Dict[str, Any], plan: Dict[str, Any]) -> None:
+        """Edited or put-back video files: have Jellyfin scan their library (2.4.5).
+
+        Jellyfin reads a file's tracks when it scans it, so until then it
+        offers the old track list. Kept on the job as `jellyfin`; `_finish`
+        adds it to the summary of a real run. Never fails the job.
+        """
+        state['jellyfin'] = ''
+        if not state['done']:
+            return
+        try:
+            from services.jellyfin.refresh import files_arrived
+            answer = files_arrived(self._folder_path(plan['root'], plan['folder']))
+        except Exception:  # noqa: BLE001 - the files are edited whatever Jellyfin says
+            log.exception('Could not ask Jellyfin for a library scan after a track edit')
+            return
+        if answer is not None and answer.wanted:
+            state['jellyfin'] = answer.message
 
     def _note_in_file_history(self, state: Dict[str, Any], plan: Dict[str, Any],
                               entry: Dict[str, Any], actor, message: Optional[str]) -> None:
@@ -630,7 +661,7 @@ class TrackEditService:
             return
         try:
             undo = state['kind'] == 'undo'
-            rel = entry['row']['path'] if undo else entry['path']
+            rel = entry['path']
             full = _inside_local(plan['root'], rel)
             file_id = files.edited(
                 full, actor=actor or SYSTEM_ACTOR, edit_job_id=state['id'],
@@ -648,6 +679,11 @@ class TrackEditService:
 
     def _finish(self, state: Dict[str, Any], actor) -> None:
         done, failed, skipped = state['done'], state['failed'], state['skipped']
+        # What is edited here just changed: the Library tab and the safety
+        # check read the record again rather than wait for it to go stale.
+        current = edited_ledger.ledger()
+        if current is not None:
+            current.forget()
         if failed and not done:
             status = 'failed'
         elif failed or skipped:
@@ -664,6 +700,8 @@ class TrackEditService:
         summary = ', '.join(parts) + '.'
         if state['dry_run']:
             summary += ' Test mode: nothing was written.'
+        elif state.get('jellyfin'):
+            summary += ' ' + state['jellyfin']
         state.update({'status': status, 'summary': summary, 'finished_at': _now_iso()})
         self._update_job(state)
         if state['kind'] == 'undo' and state['undo_of'] and not state['dry_run'] and done \
@@ -906,19 +944,30 @@ class TrackEditService:
         busy = self._busy(root, job['folder'])
         if busy:
             raise TrackEditError(busy, 409)
-        work = [{'path': r['path'], 'name': os.path.basename(r['path']), 'action': r['action'],
-                 'row': r} for r in reversed(rows)]
+        # Each file where it is now: one renamed since the edit is still that
+        # file, and Undo follows it (2.4.5).
+        work = []
+        for r in reversed(rows):
+            current = self.path_now(r)
+            work.append({'path': current, 'name': os.path.basename(current),
+                         'action': r['action'], 'row': r})
         return self._start(plan, work, kind='undo', dry_run=self._test_mode(), actor=actor,
                            undo_of=job_id)
 
     def _undo_one(self, state: Dict[str, Any], plan: Dict[str, Any],
                   entry: Dict[str, Any]) -> Tuple[str, Optional[str]]:
         row = entry['row']
+        # Where the file is now; `row['path']` is its name when it was edited,
+        # which is also the name of the copy Backups kept.
+        here = entry.get('path') or row['path']
         try:
-            full = _inside_local(plan['root'], row['path'])
+            full = _inside_local(plan['root'], here)
         except Exception as error:  # noqa: BLE001
             return 'skipped', getattr(error, 'message', str(error))
-        st = os.stat(full)
+        try:
+            st = os.stat(full)
+        except OSError:
+            return 'skipped', 'The file is no longer there, so there is nothing to put back.'
         if (st.st_size, int(st.st_mtime)) != (row['size_after'], row['mtime_after']):
             return 'skipped', 'The file changed since the edit, so it was left as it is.'
         before, after = row['before'], row['after']
@@ -947,7 +996,7 @@ class TrackEditService:
             new_st = os.stat(full)
             self._set_edit_status(row['id'], 'undone')
             self._carry_stamp(plan['library'], row, new_st)
-            self._insert_edit(state['id'], plan['library'], row['path'], 'revert', 'done',
+            self._insert_edit(state['id'], plan['library'], here, 'revert', 'done',
                               after, before, st, new_st, None)
             return 'done', 'Put the old names back.'
 
@@ -982,7 +1031,7 @@ class TrackEditService:
         # the copy goes, so a later edit cannot change a "backup" with it.
         backups.discard_capture(row['capture_id'], 'put back by undoing a track edit')
         self._set_edit_status(row['id'], 'undone')
-        self._insert_edit(state['id'], plan['library'], row['path'], 'restore', 'done',
+        self._insert_edit(state['id'], plan['library'], here, 'restore', 'done',
                           after, before, st, os.stat(full), None)
         return 'done', 'Put the original back from Backups.'
 
@@ -1006,6 +1055,8 @@ class TrackEditService:
         undone_by = self._load_job(job_id)
         if undone_by:
             out['undone_by'] = undone_by['undone_by']
+            out['recipe'] = undone_by['recipe']
+        out.setdefault('recipe', None)
         out['can_undo'] = (out['kind'] == 'apply' and not out['dry_run'] and
                            out['status'] in ('done', 'partial') and not out.get('undone_by') and
                            out['done'] > 0)
@@ -1018,6 +1069,53 @@ class TrackEditService:
                 'ORDER BY started_at DESC LIMIT ?', (library, folder, limit)).fetchall()
         return [self.job(r['id']) for r in rows]
 
+    def ledger_rows(self, library: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Every file an edit left, newest edit first, **where the file is now**.
+
+        An edit is written against the path the file had then. When the file
+        history has linked it to the file's row (`media_file_id`), and that row
+        has since moved (a rename, a move to another library), the edit is
+        reported at the row's path instead, so a renamed file keeps its edit
+        (2.4.5). A row marked removed, or no link, leaves the edit's own path.
+        """
+        query = (
+            "SELECT e.id, e.library, e.path, e.size_after, e.mtime_after, e.origin_size, "
+            "       f.media_type AS now_library, f.rel_path AS now_path, f.state AS now_state "
+            "  FROM media_edit e LEFT JOIN media_file f ON f.id = e.media_file_id "
+            " WHERE e.status = 'done' AND e.action IN ('propedit', 'remux') "
+            " ORDER BY e.id DESC")
+        with self.db.get_connection() as conn:
+            rows = conn.execute(query).fetchall()
+        out = []
+        for row in rows:
+            moved = row['now_path'] and row['now_state'] != 'removed'
+            where = (row['now_library'], row['now_path']) if moved \
+                else (row['library'], row['path'])
+            if library is not None and where[0] != library:
+                continue
+            out.append({'id': row['id'], 'library': where[0], 'path': where[1],
+                        'size_after': row['size_after'], 'mtime_after': row['mtime_after'],
+                        'origin_size': row['origin_size']})
+        return out
+
+    def path_now(self, row: Dict[str, Any]) -> str:
+        """Where the file of one `media_edit` row is now (see `ledger_rows`)."""
+        file_id = row.get('media_file_id')
+        if not file_id:
+            return row['path']
+        try:
+            with self.db.get_connection() as conn:
+                found = conn.execute(
+                    'SELECT media_type, rel_path, state FROM media_file WHERE id = ?',
+                    (file_id,)).fetchone()
+        except Exception:  # noqa: BLE001 - the path it was edited at is the fallback
+            return row['path']
+        if found is None or found['state'] == 'removed' or \
+                found['media_type'] != row.get('library') or not found['rel_path']:
+            return row['path']
+        return found['rel_path']
+
     def edited_sizes(self, library: str,
                      entries: Sequence[Tuple[str, int, int]]) -> Dict[str, int]:
         """
@@ -1027,14 +1125,9 @@ class TrackEditService:
         wanted = {path: (size, mtime) for path, size, mtime in entries}
         if not wanted:
             return {}
-        with self.db.get_connection() as conn:
-            rows = conn.execute(
-                "SELECT path, size_after, mtime_after, origin_size FROM media_edit "
-                "WHERE library = ? AND status = 'done' AND action IN ('propedit', 'remux') "
-                "ORDER BY id DESC", (library,)).fetchall()
         out: Dict[str, int] = {}
         seen = set()
-        for row in rows:
+        for row in self.ledger_rows(library):
             path = row['path']
             if path in seen or path not in wanted:
                 continue
@@ -1105,6 +1198,8 @@ class TrackEditService:
             'finished_at': row['finished_at'], 'actor': row['actor'], 'total': row['total'],
             'done': row['done'], 'failed': row['failed'], 'skipped': row['skipped'],
             'summary': row['summary'], 'undone_by': row['undone_by'],
+            # What was chosen, so the same edit can be made again (2.4.5).
+            'recipe': _stored_recipe(row['recipe']),
         }
 
     def _forget_job(self, job_id: str) -> None:
@@ -1163,15 +1258,19 @@ class TrackEditService:
                      before: Dict[str, Any], after: Dict[str, Any], st: os.stat_result,
                      new_st: os.stat_result, capture_id: Optional[str]) -> None:
         size_before, mtime_before = st.st_size, int(st.st_mtime)
+        # An edit of a file an earlier edit left keeps that edit's original
+        # size: Explore compares with the remote copy, which never changed.
+        # Looked up where the file is now, so a rename in between does not
+        # lose the original size.
+        origin = size_before
+        if action in ('propedit', 'remux'):
+            try:
+                prev = next((r for r in self.ledger_rows(library) if r['path'] == path), None)
+            except Exception:  # noqa: BLE001 - the edit is done; record it anyway
+                prev = None
+            if prev and (prev['size_after'], prev['mtime_after']) == (size_before, mtime_before):
+                origin = prev['origin_size']
         with self.db.get_connection() as conn:
-            # An edit of a file an earlier edit left keeps that edit's original
-            # size: Explore compares with the remote copy, which never changed.
-            prev = conn.execute(
-                "SELECT origin_size FROM media_edit WHERE library = ? AND path = ? "
-                "AND status = 'done' AND action IN ('propedit', 'remux') "
-                "AND size_after = ? AND mtime_after = ? ORDER BY id DESC LIMIT 1",
-                (library, path, size_before, mtime_before)).fetchone()
-            origin = prev['origin_size'] if prev and action in ('propedit', 'remux') else size_before
             conn.execute(
                 'INSERT INTO media_edit (job_id, library, path, action, status, before, after, '
                 'size_before, mtime_before, size_after, mtime_after, origin_size, capture_id) '

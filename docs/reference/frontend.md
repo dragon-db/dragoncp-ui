@@ -186,6 +186,7 @@ around the Axios client in `lib/api.ts`.
 | `useConfig.ts` | `useSettings`, `useUpdateSettings`, SSH/runtime/disk diagnostic hooks, `useWebSocketStatus`, `useBackendLogs`, `useDownloadBackendLogs` |
 | `useConnectors.ts` | `useConnectors`, `useConnector`, `useSaveConnector`, `useCheckConnector`, `useNotificationCatalogue`, `useSaveRoutes`, `useAddTarget`, `useUpdateTarget`, `useDeleteTarget`, `useTestTarget`, `useDeliveries` |
 | `useExplore.ts` | `useExploreTree`, `useExploreRefresh`, `useExploreSeason`, `useExploreHistory`, `useExploreRepairPlan`, `useExploreRepair`, `useExploreBackups`, `useExplorePlan`, `useExploreDryRun`, `useExploreExecute`, `useExploreLibraries` |
+| `useLiveTransferActivity.ts` | `useLiveTransferActivity` — unified view of every active/pending/waiting transfer and sync across all nine stages (`useActiveTransfers` + `useSyncRuns({ state: "live" })` + `useSyncCatalogue`, pure aggregator in `lib/live-transfer-activity.ts`) |
 | `useMediaLibrary.ts` | `useLibrary`, `useLibraryTitle`, `useLibraryHistory`, `useRefreshLibrary`, `useLibraryQueue`, `useSyncLibraryItem` — the Sonarr and Radarr Library, Queue and History tabs, `useLibraryTitle` for the series pop-up behind a card (`/library/<source>/<external_id>`), and `useLibraryTitleHistory` for its History tab |
 | `use-media-query.ts` | `useMediaQuery` — follows any CSS media query, no network |
 | `use-mobile.ts` | `useIsMobile` — viewport breakpoint check, no network |
@@ -220,8 +221,12 @@ Three of these are worth knowing about before changing anything:
   most recent notifications — an older transfer falls back to the placeholder,
   and a hand-started transfer has no artwork anywhere.
 
-Polling intervals set in `useTransfers.ts`: active transfers and queue status
-every 5 s, a single transfer's status every 2 s, and a transfer's logs every 2 s
+Polling intervals set in `useTransfers.ts`: active transfers every 5 s while
+any transfer is active or realtime is disconnected, otherwise every 15 s
+(`activeTransfersPollMs` in `lib/poll-interval.ts`; the list is mounted on
+every page, and while realtime is connected a new transfer refreshes it at
+once, so the poll is only a floor), queue status every 5 s, a single
+transfer's status every 2 s, and a transfer's logs every 2 s
 but only when the caller passes `live` (rows poll their own log only while open
 and running).
 
@@ -332,9 +337,10 @@ store says the backend is unreachable, with a retry that refetches.
 
 | Component | What it is |
 |---|---|
-| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime; Media index, flat beside it since 2026-11-29; Remote space since 2.4.0), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Backups, Activity, Settings) — plus the user footer with a log-out button. Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
-| `app-navbar.tsx` | Breadcrumb from a prefix path table, the live metrics pill (realtime status, Active, Queued), the bell and settings links, and a version badge. The bell links to Notifications and shows a dot while any alert is open; until 2026-10-05 it linked to Webhooks and lit for pending webhooks |
-| `mobile-nav.tsx` | Bottom bar below `md`: Home, Transfers, Webhooks and a Menu button that opens the sidebar sheet, which is where Notifications is on a phone; counts come from active transfers and pending notifications |
+| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime; Media index, flat beside it since 2026-11-29; Remote space since 2.4.0), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Backups, Activity, Settings) — plus the desktop-only frosted-glass `SidebarTransferDock` above the user footer when any transfer or sync is live. On desktop, Transfers carries a live count pill; Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
+| `app-navbar.tsx` | Breadcrumb from a prefix path table, the live metrics pill (realtime status, Active, Queued), `NavbarTransferTrigger` + `NavbarTransferSheet` (progress-ring pill shown on both desktop and mobile and attached live-transfers sheet anchored flush to the navbar's bottom hairline — full-width on mobile, docked top-right on desktop), the bell and settings links, and a version badge. The bell links to Notifications and shows a dot while any alert is open; until 2026-10-05 it linked to Webhooks and lit for pending webhooks |
+| `live-transfer-indicator.tsx` | `NavbarTransferTrigger` (SVG progress ring + transfer icon + live progress readout pill on desktop and mobile), `NavbarTransferSheet` (elevated neutral graphite sheet flush with the navbar bottom border listing every live transfer/sync across all stages with inline Pause/Resume), and `SidebarTransferDock` (desktop-only frosted-glass progress card pinned in `SidebarFooter`) |
+| `mobile-nav.tsx` | Bottom bar below `md`: Home, Transfers, Webhooks and a Menu button that opens the sidebar sheet, which is where Notifications lives on a phone; counts come from all live transfers/syncs (`useLiveTransferActivity`) and pending webhook notifications |
 | `realtime-status.tsx` | The connection popover — state, session minutes, active WebSocket count, and enable/extend/disable/reconnect |
 | `page-header.tsx` | Page title, optional description, optional controls. The controls sit on the title's row at every width, phone included; the description goes under both. `PageHeaderMenu` is the phone-only "⋯" for a header's less frequent actions, in words (since 2.3.2: on a phone, Transfers' Remove duplicates and Backups' Retention and Rebuild index live there, Refresh and Webhooks' Auto-sync show as icons) |
 | `page-tabs.tsx` | `PageTabsList` — the in-page section switcher |
@@ -529,9 +535,15 @@ expand in place. There are no detail dialogs; opening a row is the only way in.
 
 | Tab | Shows |
 |---|---|
-| Activity | **Waiting to start** — syncs not at the queue yet (held, waiting, checking), when there are any — then running, queued and paused copies |
-| History | Finished runs — status filters (All, Completed, Failed, Stopped), search, paging and bulk delete — then **Stopped before copying**: syncs that ended without a transfer, 10 to a page |
+| Activity | **Waiting to start** — syncs not at the queue yet (held, waiting with live next-check countdown and viewer-watching cue, checking), when there are any — then running, queued and paused copies with route-aware slot labels (`2 fast` / `3 SSH`) and `Pause all` / `Resume all` actions |
+| History | Finished runs (each collapsed row showing duration and any failure or upgrade summary) — status filters (All, Completed, Failed, Stopped), search, paging and bulk delete — then **Closed without copying**: syncs that finished with nothing to copy or stopped before transferring (filterable by All, Stopped, Nothing to copy), 10 to a page |
 | Simulate | Scenario launcher for the simulation tool |
+
+A queued copy whose turn came while a file it replaces was being watched
+(`queue_reason` `playback`, 2.4.5) shows the sentence that names the viewer on
+its row and a **Go now** button beside it (`TransferActions.onGoNow`, which
+sends the sync's go-now). The sync panel offers the same from the run's
+`actions`.
 
 The page also owns the **sync panel**: `?sync=<run id>` (the route's
 `validateSearch`) opens `SyncSheet` over it, and closing it clears the

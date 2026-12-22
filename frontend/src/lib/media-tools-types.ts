@@ -258,6 +258,8 @@ export interface EditJob {
   summary: string | null;
   undone_by: string | null;
   can_undo: boolean;
+  /** What was chosen, for an apply: lets the same edit be made again. */
+  recipe: EditRecipe | null;
   files: Array<{
     path: string;
     name: string;

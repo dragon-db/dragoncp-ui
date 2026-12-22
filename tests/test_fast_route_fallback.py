@@ -74,10 +74,14 @@ class MonitorFallbackTests(unittest.TestCase):
         self.told = []
         self.service.on_route_fallback = lambda *args: self.told.append(args)
 
-    def monitor(self, first_script, fallback_script=None):
+    def monitor(self, first_script, fallback_script=None, stop=None):
         if fallback_script is not None:
             self.service._set_ssh_fallback('t1', sh(fallback_script))
-        return self.service._monitor_transfer('t1', start(first_script))
+        # The run, as starting rsync publishes it; `stop` is a pause or cancel
+        # that reached it before rsync exited.
+        attempt = self.service._begin_attempt('t1')
+        attempt.stop = stop
+        return self.service._monitor_transfer('t1', start(first_script), attempt)
 
     def test_a_failed_fast_copy_finishes_over_ssh(self):
         status = self.monitor(
@@ -115,24 +119,24 @@ class MonitorFallbackTests(unittest.TestCase):
         self.assertEqual(self.told, [])
 
     def test_a_cancelled_copy_is_not_retried(self):
-        self.service._mark_intentional_stop('t1', 'cancelled')
-        status = self.monitor('exit 20', 'echo should not run; exit 0')
+        status = self.monitor('exit 20', 'echo should not run; exit 0', stop='cancelled')
         self.assertEqual(status, 'cancelled')
         self.assertNotIn('should not run', self.model.row['logs'])
 
     def test_a_copy_cancelled_while_rsync_was_exiting_is_not_retried(self):
         # The cancel lands just after the monitor looked for one: it finds no
-        # rsync to stop, marks the row cancelled, and leaves its intent behind.
-        real_take = self.service._take_intentional_stop
+        # rsync to stop, marks the row cancelled, and leaves its request on the
+        # run.
+        real_may_write = self.service._may_write
         looked = []
 
-        def take(transfer_id):
-            looked.append(transfer_id)
+        def may_write(attempt):
+            answer = real_may_write(attempt)
+            looked.append(attempt)
             if len(looked) == 1:
-                self.assertTrue(self.service.cancel_transfer(transfer_id))
-                return None
-            return real_take(transfer_id)
-        self.service._take_intentional_stop = take
+                self.assertTrue(self.service.cancel_transfer('t1'))
+            return answer
+        self.service._may_write = may_write
 
         status = self.monitor('exit 24', 'echo should not run; exit 0')
         self.assertEqual(status, 'cancelled')
@@ -171,7 +175,7 @@ class MonitorFallbackTests(unittest.TestCase):
         def update(transfer_id, fields):
             real_update(transfer_id, fields)
             if fields.get('transport') == SSH_FALLBACK:
-                self.service._mark_intentional_stop('t1', 'paused')
+                self.service.current_attempt('t1').stop = 'paused'
         self.model.update = update
 
         self.service._set_ssh_fallback('t1', SLOW_COPY)
@@ -277,7 +281,8 @@ class StartRegistersTheFallbackTests(unittest.TestCase):
             DAEMON, 'dragoncp@remote.example::tvshows/Example Show/Season 01/',
             ['--port=52314', '--password-file', '/tmp/pw']))
         command = self.start(service)
-        fallback = service._take_ssh_fallback('t1')
+        # Handed to the run that was started: it is that run's to use, once.
+        fallback = service.current_attempt('t1').ssh_fallback
         self.assertIsNotNone(fallback)
         self.assertEqual(fallback[-2],
                          'someone@remote.example:/srv/media/tvshows/Example Show/Season 01/')
@@ -287,6 +292,50 @@ class StartRegistersTheFallbackTests(unittest.TestCase):
         self.assertEqual(
             [a for a in command[:-2] if a not in route_bits],
             [a for a in fallback[:-2] if a not in route_bits and not a.startswith('ssh ')])
+
+    def test_half_copied_files_are_finished_first_on_either_route(self):
+        """A resumed fast-route copy: the pass for its half-copied files reads
+        its list from the library root, which is the only place the transfer
+        server takes one from; its SSH stand-in reads it from the folder."""
+        from services import transfer_resume
+        name = 'Example Show - S01E01 - Alpha.mkv'
+        staging = os.path.join(self.tmp.name, 'staging', 't1')
+        os.makedirs(transfer_resume.partial_dir(staging))
+        with open(os.path.join(transfer_resume.partial_dir(staging), name), 'wb') as handle:
+            handle.write(b'x' * 5000)
+        service = self.service_with(TransferRoute(
+            DAEMON, 'dragoncp@remote.example::tvshows/Example Show/Season 01/',
+            ['--port=52314', '--password-file', '/tmp/pw']))
+        first = self.start(service)
+        attempt = service.current_attempt('t1')
+
+        def listed(command):
+            with open(command[command.index('--files-from') + 1], encoding='utf-8') as handle:
+                return handle.read().splitlines()
+
+        for command in (first, attempt.ssh_fallback):
+            self.assertIn('--ignore-times', command)
+            self.assertNotIn('--size-only', command)
+            self.assertNotIn('--whole-file', command)
+            self.assertEqual(command[command.index('--copy-dest') + 1],
+                             transfer_resume.resume_dir(staging))
+        self.assertEqual(first[-2], 'dragoncp@remote.example::tvshows/')
+        self.assertEqual(listed(first), [f'Example Show/Season 01/./{name}'])
+        self.assertEqual(attempt.ssh_fallback[-2],
+                         'someone@remote.example:/srv/media/tvshows/Example Show/Season 01/')
+        self.assertEqual(listed(attempt.ssh_fallback), [name])
+        self.assertEqual(first[-1], attempt.ssh_fallback[-1])
+
+        # What runs after it is the ordinary copy, with its ordinary fallback.
+        plain, plain_ssh = attempt.rest
+        self.assertEqual(plain[-2], 'dragoncp@remote.example::tvshows/Example Show/Season 01/')
+        self.assertEqual(plain_ssh[-2],
+                         'someone@remote.example:/srv/media/tvshows/Example Show/Season 01/')
+        for command in (plain, plain_ssh):
+            self.assertIn('--size-only', command)
+            self.assertIn('--whole-file', command)
+            for flag in ('--copy-dest', '--ignore-times', '--files-from'):
+                self.assertNotIn(flag, command)
 
     def test_an_rsync_that_exits_at_once_is_still_watched(self):
         # A fast-route rsync that has already failed by the time it is checked
@@ -305,14 +354,14 @@ class StartRegistersTheFallbackTests(unittest.TestCase):
                 os.path.join(self.tmp.name, 'staging', 't1'))
         self.assertTrue(started)
         self.assertEqual(thread.call_args[1]['target'], service._monitor_transfer)
-        self.assertIsNotNone(service._take_ssh_fallback('t1'))
+        self.assertIsNotNone(service.current_attempt('t1').ssh_fallback)
 
     def test_a_copy_that_starts_on_ssh_has_nothing_to_fall_back_to(self):
         service = self.service_with(TransferRoute(
             SSH, 'someone@remote.example:/srv/media/tvshows/Example Show/Season 01/',
             ['-e', 'ssh']))
         self.start(service)
-        self.assertIsNone(service._take_ssh_fallback('t1'))
+        self.assertIsNone(service.current_attempt('t1').ssh_fallback)
 
 
 class DryRunFallbackTests(unittest.TestCase):

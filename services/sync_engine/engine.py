@@ -46,8 +46,11 @@ from models.sync_run import (
     episode_label,
     utc_now_iso,
 )
+from services.connectors import routing
 from services.connectors.events import SYNC_AUTO, SYNC_MANUAL
 from services.sync_engine import stages as S
+from services import edited_ledger
+from services.media_files import replaced_edits
 from services.sync_engine.replacements import inherit as inherit_replacements
 from services.sync_engine.units import (
     IdentifyError,
@@ -89,6 +92,16 @@ SETTLED_STATUSES = ('completed',)
 
 #: Where a run sits while its ready check is still deciding.
 READY_CHECK_STATES = (S.WAITING_STATE, S.HELD)
+
+#: `ready_mode` of a sync that waits for someone to stop watching a file it
+#: would replace. It is past the ready check; it waits the same way.
+PLAYBACK_MODE = 'playback'
+#: How often Jellyfin is asked again while someone is watching.
+PLAYBACK_RECHECK_SECONDS = 60
+#: While Jellyfin does not answer: ask again this soon, this many times, then
+#: go ahead and say so. A Jellyfin that is down is not playing anything.
+PLAYBACK_UNKNOWN_SECONDS = 30
+PLAYBACK_UNKNOWN_TRIES = 3
 
 #: Explore's buttons, by the mode its run carries.
 EXPLORE_ACTIONS = {'sync': 'Sync', 'download': 'Download', 'replace': 'Replace'}
@@ -144,6 +157,37 @@ _SYNC_SOURCE = {
     S.RESTORE: 'RESTORE',
     S.SIMULATION: 'SIMULATION',
 }
+
+
+#: Why a connection announces nothing, as the Tell stage words it.
+_NOT_ANNOUNCED = {
+    routing.SKIP_CONNECTOR_OFF: 'the {name} connection is switched off',
+    routing.SKIP_NOT_CONFIGURED: '{name} is not set up',
+    routing.SKIP_EVENT_OFF: '“{event}” is switched off for {name}',
+    routing.SKIP_TARGET_DISABLED: 'the {name} destination chosen for it is out of service',
+    routing.SKIP_NO_DEFAULT: '{name} has no default destination',
+}
+
+
+def _announced(event_key: str, event: str) -> Tuple[bool, str]:
+    """Whether `event_key` is announced anywhere right now, and the words for it.
+
+    (True, "Discord") when at least one connection will carry it; (False, "Not
+    announced: the Discord connection is switched off") when none will. Until
+    2.4.5 the Tell stage said "Announced on Discord" whatever the connection's
+    state. When it cannot be told (no connector layer), the message is taken
+    to have gone out, as before.
+    """
+    from services.connectors import service as connectors
+    routes = connectors.announcement(event_key)
+    if routes is None:
+        return True, 'Discord'
+    names = [route['name'] for route in routes if route['deliver']]
+    if names:
+        return True, ' and '.join(names)
+    reasons = [_NOT_ANNOUNCED.get(route['reason'], route['reason'] or 'nothing is set up')
+               .format(name=route['name'], event=event) for route in routes]
+    return False, 'Not announced: ' + ('; '.join(reasons) or 'no connection can announce')
 
 
 def _sync_origin(run: Dict[str, Any]) -> Tuple[str, str]:
@@ -265,6 +309,16 @@ class SyncEngine:
         self.alerts = alerts
         self.config = config
         self.clock = clock
+        #: Tells Jellyfin to scan a library when a sync has put files in it
+        #: (`services/jellyfin/refresh.py`). Set by the app; None: nobody is told.
+        self.jellyfin_refresh = None
+        #: Says whether anyone is watching a file a sync would replace
+        #: (`services/jellyfin/playback.py`). Set by the app; None: not asked.
+        self.playback_guard = None
+        #: Moves the local files an Explore plan's arrivals replace into
+        #: Backups, at the moment the queue takes the sync and not before
+        #: (`ExploreExecutor.carry_out_moves`). Set by Explore.
+        self.explore_moves = None
 
         self._unit_locks: Dict[str, threading.RLock] = {}
         self._locks_guard = threading.Lock()
@@ -900,6 +954,10 @@ class SyncEngine:
             self.store.attach_webhook(table, notification_id, run_id)
             new_ids.append((table, notification_id))
 
+        if open_run['state'] == S.CHECKING:
+            # The dry run may already have listed the folder. See _nothing_to_copy.
+            self.store.merge_options(run_id, joined_during_check=True)
+
         if request.kind == S.AUTO_SCANNER:
             self._event(run_id, S.BATCH,
                         'The auto-scanner also found this folder incomplete; this batch '
@@ -973,6 +1031,9 @@ class SyncEngine:
                 fields.update(requested_by_kind=actor.kind, requested_by_name=actor.name,
                               requested_by_account_id=actor.account_id)
             self._update(run_id, **fields)
+            if run.get('ready_mode') == PLAYBACK_MODE:
+                # Its own mark: `go_now` may already be set from the ready check.
+                self.store.merge_options(run_id, playback_go=True)
             self._event(run_id, S.READY, f"{who} asked for this batch to go now.")
             if run['state'] == S.HELD:
                 self._update(run_id, state=S.WAITING_STATE)
@@ -1003,6 +1064,11 @@ class SyncEngine:
             elif state == S.CHECKING:
                 if not self._safety_step(run):
                     return
+            elif state == S.QUEUED:
+                # Only a queued sync that was found watched as it was about
+                # to start has anything to do here.
+                self._launch_step(run, self.clock())
+                return
             else:
                 return
 
@@ -1013,6 +1079,10 @@ class SyncEngine:
         run_id = run['run_id']
         now = self.clock()
         policy = S.policy(run['kind'])
+
+        if run.get('ready_mode') == PLAYBACK_MODE:
+            # Past the ready check already: waiting for someone to stop watching.
+            return self._playback_step(run, now)
 
         if run.get('go_now'):
             who = run.get('requested_by_name') or 'an admin'
@@ -1065,7 +1135,12 @@ class SyncEngine:
                      'wait decides when this starts.', alert=False)
 
         try:
-            check = adapter.check()
+            # Sonarr alone. The connector's full check also tests the TMDB key,
+            # which is another service on the internet: it added 1.5 to 7
+            # seconds to every batch, and a slow TMDB was reported as "Sonarr
+            # did not answer" and sent the sync to the fallback wait.
+            ask = getattr(adapter, 'check_service', None) or adapter.check
+            check = ask()
             ok, message = bool(check.ok), check.message
         except Exception as error:  # noqa: BLE001 - a check must never fail a sync
             ok, message = False, str(error)
@@ -1216,14 +1291,14 @@ class SyncEngine:
 
             if mode == S.SKIP:
                 self._stage(run_id, S.SAFETY, S.SKIPPED, policy.note(S.SAFETY))
-                return self._queue_step(run_id)
+                return self._to_queue(run)
 
             if run.get('is_simulation'):
                 # A restarted rehearsal: the same sandbox files, which the media
                 # server has never seen, so a dry run against it could only fail.
                 self._stage(run_id, S.SAFETY, S.SKIPPED,
                             S.policy(S.SIMULATION).note(S.SAFETY))
-                return self._queue_step(run_id)
+                return self._to_queue(run)
 
             if run['kind'] == S.RESTART and run.get('transfer_id') and \
                     self.coordinator is not None:
@@ -1234,25 +1309,29 @@ class SyncEngine:
                                 'copies the same files as before and deletes nothing, and '
                                 'Explore’s review checked them before the first try; a dry '
                                 'run of the whole folder would judge a different copy.')
-                    return self._queue_step(run_id)
+                    return self._to_queue(run)
 
             if run.get('operation_type') == 'file':
                 self._stage(run_id, S.SAFETY, S.SKIPPED,
                             'Skipped: one file is copied and nothing else in the folder is '
                             'touched, so there is nothing for a dry run to plan or guard.')
-                return self._queue_step(run_id)
+                return self._to_queue(run)
 
             if run['kind'] in (S.EXPLORE, S.RESTORE):
                 summary = options.get('safety_summary') or policy.note(S.SAFETY)
                 self._stage(run_id, S.SAFETY, S.PASSED, summary)
-                return self._queue_step(run_id)
+                # An Explore plan names exactly the files it moves or writes
+                # over. Without that list, anything playing in the folder counts.
+                return self._to_queue(run, options.get('playback_files'))
 
             transfer_service = getattr(self.coordinator, 'transfer_service', None)
             if transfer_service is None:
                 self._stage(run_id, S.SAFETY, S.SKIPPED,
                             'No transfer service is available to run a dry run.')
-                return self._queue_step(run_id)
+                return self._to_queue(run)
 
+            # Anything that joins from here on may not be in what rsync lists.
+            self.store.merge_options(run_id, joined_during_check=False)
             self._stage(run_id, S.SAFETY, S.RUNNING,
                         'Dry run: asking rsync what this sync would change.')
 
@@ -1273,22 +1352,52 @@ class SyncEngine:
             earlier = self.store.get(run['parent_run_id']) or {}
             replace_plan = inherit_replacements(
                 replace_plan, (earlier.get('options') or {}).get('replace_plan'))
+        if replace_plan:
+            # And what an earlier sync of this folder left in place because it
+            # was being watched then: whichever sync comes next finishes it.
+            for earlier in self.store.recent_for_unit(run.get('unit_key') or '',
+                                                      exclude=run_id):
+                left = (earlier.get('options') or {}).get('left_watched')
+                if left:
+                    replace_plan = inherit_replacements(replace_plan, left)
         replaced = [item.get('old') for item in (replace_plan or {}).get('replaced') or []]
         # The plan's own list, even when empty: a retry that took over the only
         # file that was to stay must not list it as kept as well.
         kept_files = list(replace_plan.get('kept') or []) if replace_plan is not None \
             else list(result.get('kept_files') or [])
+        # Files the dry run lists only because their tracks were edited here.
+        # The copy keeps them, so they are not "to copy" in what a person reads.
+        edited = [name for name in result.get('edited_files') or []]
+        arriving = [name for name in result.get('incoming_files') or []
+                    if name not in edited]
+        # Old versions this sync replaces that carry a track edit made here.
+        # Said before the copy, file by file: the edit does not move to the
+        # new file, and the alert afterwards offers to re-apply it.
+        replaced_edited = edited_ledger.edited_among(
+            run['dest_path'], [name for name in replaced if name]) if replaced else []
+        # And edited files a newer remote file of the same name writes over.
+        # They are copied like any arriving file; the edited copy goes to
+        # Backups, and the edit is not on the new file.
+        overwritten_edited = [name for name in result.get('edited_replaced_files') or []]
+        overwritten_sure = result.get('edited_replaced_sure', True) is not False
         detail = {
             'safe': bool(result.get('safe_to_sync')),
             'reason': result.get('reason'),
-            'incoming_count': result.get('incoming_count', 0),
+            'incoming_count': max(0, int(result.get('incoming_count', 0) or 0) - len(edited)),
+            'replaced_edited_count': len(replaced_edited),
+            'replaced_edited_files': replaced_edited[:50],
+            'edited_count': len(edited),
+            'edited_files': edited[:50],
+            'overwritten_edited_count': len(overwritten_edited),
+            'overwritten_edited_files': overwritten_edited[:50],
+            'overwritten_edited_sure': overwritten_sure,
             # What leaves the folder: only old versions of what arrives.
             'deleted_count': len(replaced),
             'replaced_count': len(replaced),
             'kept_count': len(kept_files),
             'server_file_count': result.get('server_file_count', 0),
             'local_file_count': result.get('local_file_count', 0),
-            'incoming_files': list(result.get('incoming_files') or [])[:50],
+            'incoming_files': arriving[:50],
             'deleted_files': replaced[:50],
             'replaced_files': replaced[:50],
             'kept_files': kept_files[:50],
@@ -1302,7 +1411,16 @@ class SyncEngine:
                           kept_count=len(kept_files), kept_files=kept_files)
         self._store_dry_run(run_id, stored)
         counts = (f"{detail['incoming_count']} file(s) to copy, "
-                  f"{detail['replaced_count']} old version(s) to replace (kept in Backups), "
+                  + ((f"{len(overwritten_edited)} of them over a file edited here "
+                      f"(the remote file is newer; the edited one is kept in Backups), "
+                      if overwritten_sure else
+                      f"{len(overwritten_edited)} of them possibly over a file edited "
+                      f"here (rsync could not say which side is newer; a file written "
+                      f"over is kept in Backups), ") if overwritten_edited else '')
+                  + (f"{len(edited)} edited here and kept, " if edited else '')
+                  + f"{detail['replaced_count']} old version(s) to replace (kept in Backups"
+                  + (f"; {len(replaced_edited)} of them edited here" if replaced_edited else '')
+                  + "), "
                   f"{detail['kept_count']} only here and left alone; the remote server "
                   f"holds {detail['server_file_count']}, this disk "
                   f"{detail['local_file_count']}")
@@ -1320,9 +1438,12 @@ class SyncEngine:
             self.store.merge_options(run_id, replace_plan=replace_plan)
 
             if result.get('safe_to_sync'):
+                if self._nothing_to_copy(run, result, replaced):
+                    self._close_in_sync(run_id, counts, detail)
+                    return False
                 self._stage(run_id, S.SAFETY, S.PASSED, f"Safe to sync: {counts}.",
                             detail=detail)
-                return self._queue_step(run_id)
+                return self._to_queue(run, self._files_replaced(run, replaced, result))
 
             reason = result.get('reason') or 'The dry run failed'
             if run.get('force_safety'):
@@ -1330,10 +1451,518 @@ class SyncEngine:
                 self._stage(run_id, S.SAFETY, S.PASSED,
                             f"The safety check failed ({reason}) — {who} chose to go ahead "
                             f"anyway. {counts}.", detail=detail, level='warning')
-                return self._queue_step(run_id)
+                return self._to_queue(run)
 
             self._refuse(run, reason, detail)
         return False
+
+    # ------------------------------------------- is anyone watching? (2.4.5)
+
+    @staticmethod
+    def _files_replaced(run: Dict[str, Any], replaced: List[Any],
+                        result: Dict[str, Any]) -> List[str]:
+        """The files already here that this folder sync takes away or writes over.
+
+        The old versions the plan moves to Backups, and each arriving video
+        whose name is already here: rsync puts the new file in its place.
+        """
+        dest = run.get('dest_path') or ''
+        names = [name for name in replaced if name]
+        # A file edited here that the copy keeps is listed as arriving (its
+        # size differs) and is not touched: someone watching it holds nothing
+        # up. One a newer remote file writes over is not in this list
+        # (`edited_replaced_files`), and neither is any when rsync could not
+        # say which side is newer, so those still count.
+        kept_edited = set(result.get('edited_files') or [])
+        for name in result.get('incoming_files') or []:
+            if name in kept_edited:
+                continue
+            if name not in names and os.path.isfile(os.path.join(dest, name)):
+                names.append(name)
+        return [os.path.join(dest, name) for name in names]
+
+    def _to_queue(self, run: Dict[str, Any], files: Optional[List[str]] = None) -> bool:
+        """The last step before the queue. Called with the folder's lock held.
+
+        `files` are the files this sync replaces, when a dry run worked that
+        out. None means it is not known (an Explore list, a restore, a single
+        file), and then anything playing from the destination counts.
+        """
+        if self._hold_for_playback(run, files):
+            return False
+        if files is not None:
+            # Kept for the moment the copy really starts: it may wait in the
+            # queue, or be paused, long enough for this to be asked again
+            # (`hold_at_launch`).
+            self.store.merge_options(run['run_id'], playback_files=list(files))
+        return self._queue_step(run['run_id'])
+
+    def _hold_for_playback(self, run: Dict[str, Any], files: Optional[List[str]]) -> bool:
+        """Ask Jellyfin who is watching. True when the sync now waits for them."""
+        guard = self.playback_guard
+        run_id = run['run_id']
+        options = run.get('options') or {}
+        if guard is None or run['kind'] == S.SIMULATION or run.get('is_simulation'):
+            return False
+        if files is not None and not files:
+            return False  # it only adds files: nothing anyone could be watching
+        if options.get('playback_override'):
+            self._event(run_id, S.SAFETY,
+                        'Not asked who is watching: Go now was pressed for this sync.')
+            return False
+        if options.get('playback_unanswered'):
+            # Said when the wait gave up; asking again would only wait again.
+            return False
+
+        folder = ''
+        if files is None:
+            dest = run.get('dest_path') or ''
+            if run.get('operation_type') == 'file':
+                files = [dest] if os.path.isfile(dest) else []
+                if not files:
+                    return False
+            else:
+                files, folder = [], dest
+        try:
+            verdict = guard.watching(files=files, folder=folder)
+        except Exception as error:  # noqa: BLE001 - never the reason a sync stops
+            self._event(run_id, S.SAFETY,
+                        f"Could not ask Jellyfin who is watching ({error}); going ahead.",
+                        'warning')
+            return False
+
+        what = (f"the {len(files)} file(s) this sync replaces" if files
+                else 'anything in this folder')
+        if verdict.state == 'off':
+            self._event(run_id, S.SAFETY,
+                        f"Not asked who is watching: {verdict.reason}.")
+            return False
+        if verdict.state == 'clear':
+            self._event(run_id, S.SAFETY, f"Jellyfin: nobody is watching {what}.")
+            return False
+
+        now = self.clock()
+        hold = {'since': now, 'files': files, 'folder': folder,
+                'unknown': 1 if verdict.state == 'unknown' else 0}
+        self.store.merge_options(run_id, playback_hold=hold)
+        next_at = now + (PLAYBACK_UNKNOWN_SECONDS if verdict.state == 'unknown'
+                         else PLAYBACK_RECHECK_SECONDS)
+        # Back to waiting: no slot is taken, other folders carry on, and a
+        # webhook for this folder still joins this batch.
+        self._set_state(run_id, S.WAITING_STATE, S.SAFETY, ready_mode=PLAYBACK_MODE,
+                        next_check_at=next_at)
+        self._stage(run_id, S.SAFETY, S.WAITING, self._playback_sentence(verdict, next_at),
+                    detail=self._safety_detail(run_id, verdict.streams), level='warning')
+        self._mark_webhooks_waiting(run_id, next_at)
+        return True
+
+    def _safety_detail(self, run_id: str, watching: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """What the dry run found, kept on the stage, with who is watching added."""
+        found = (self.store.stages(run_id).get(S.SAFETY) or {}).get('detail')
+        detail = dict(found) if isinstance(found, dict) else {}
+        detail['watching'] = list(watching or [])
+        return detail
+
+    @staticmethod
+    def _playback_sentence(verdict, next_at: float) -> str:
+        if verdict.state == 'unknown':
+            return (f"Could not ask Jellyfin who is watching ({verdict.reason}). Asking "
+                    f"again at {_hhmmss(next_at)}; after {PLAYBACK_UNKNOWN_TRIES} tries "
+                    f"this sync goes ahead without the answer.")
+        return (f"Waiting for playback to end. Being watched: {verdict.who()}. A file is "
+                f"not replaced while someone is watching it, paused included. Asking "
+                f"Jellyfin again at {_hhmmss(next_at)}. Go now skips the wait.")
+
+    def _playback_step(self, run: Dict[str, Any], now: float) -> bool:
+        """One look at a sync that waits for playback. True: on to the dry run again."""
+        run_id = run['run_id']
+        hold = dict((run.get('options') or {}).get('playback_hold') or {})
+
+        if (run.get('options') or {}).get('playback_go'):
+            with self._still(run_id, *READY_CHECK_STATES) as current:
+                if current is None:
+                    return False
+                who = current.get('requested_by_name') or 'An admin'
+                self.store.merge_options(run_id, playback_hold=None, playback_go=None,
+                                         playback_override=True)
+                self._event(run_id, S.SAFETY,
+                            f"{who} pressed Go now: going ahead without waiting for "
+                            f"playback to end.", 'warning')
+                self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None,
+                                ready_mode=None)
+            return True
+
+        next_at = run.get('next_check_at')
+        if next_at is not None and next_at > now:
+            return False
+
+        guard = self.playback_guard
+        try:
+            verdict = guard.watching(files=hold.get('files') or [],
+                                     folder=hold.get('folder') or '')
+            state, reason = verdict.state, verdict.reason
+        except Exception as error:  # noqa: BLE001 - also covers a guard taken away
+            verdict, state, reason = None, 'unknown', str(error)
+
+        with self._still(run_id, *READY_CHECK_STATES) as current:
+            if current is None:
+                return False
+            if state == 'watched':
+                hold['unknown'] = 0
+                next_at = now + PLAYBACK_RECHECK_SECONDS
+                self.store.merge_options(run_id, playback_hold=hold)
+                self._update(run_id, next_check_at=next_at)
+                # The sentence follows who is watching; a log line only when
+                # that changes, not one a minute for a whole film.
+                self.store.set_stage(run_id, S.SAFETY, S.WAITING,
+                                     self._playback_sentence(verdict, next_at),
+                                     self._safety_detail(run_id, verdict.streams))
+                self._emit_run(run_id)
+                self._mark_webhooks_waiting(run_id, next_at)
+                return False
+            waited = _duration(now - float(hold.get('since') or now))
+            if state == 'unknown':
+                hold['unknown'] = int(hold.get('unknown') or 0) + 1
+                if hold['unknown'] < PLAYBACK_UNKNOWN_TRIES:
+                    next_at = now + PLAYBACK_UNKNOWN_SECONDS
+                    self.store.merge_options(run_id, playback_hold=hold)
+                    self._update(run_id, next_check_at=next_at)
+                    self.store.set_stage(
+                        run_id, S.SAFETY, S.WAITING,
+                        f"Could not ask Jellyfin who is watching ({reason}). Asking again "
+                        f"at {_hhmmss(next_at)}; after {PLAYBACK_UNKNOWN_TRIES} tries this "
+                        f"sync goes ahead without the answer.")
+                    self._emit_run(run_id)
+                    return False
+                self.store.merge_options(run_id, playback_hold=None, playback_unanswered=True)
+                self._event(run_id, S.SAFETY,
+                            f"Jellyfin did not say who is watching ({reason}) in "
+                            f"{PLAYBACK_UNKNOWN_TRIES} tries over {waited}, so this sync "
+                            f"goes ahead without that check.", 'warning')
+            else:
+                self.store.merge_options(run_id, playback_hold=None)
+                self._event(run_id, S.SAFETY,
+                            f"Nobody is watching any more (waited {waited}). Checking the "
+                            f"folder again before copying." if state == 'clear' else
+                            f"No longer waiting for playback: {reason}.")
+            self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None,
+                            ready_mode=None)
+        return True
+
+    # ---------------------------- asked again as the copy starts (2.4.5)
+
+    def hold_at_launch(self, transfer_id: str) -> Optional[str]:
+        """Called by the coordinator before a copy that has waited starts.
+
+        A sync is asked who is watching before it is queued. It can then wait
+        for a slot or the folder, or be paused, for hours: long enough for
+        someone to start one of its files. So a transfer the queue promotes,
+        and one that is resumed, is asked about once more, about the same
+        files, before rsync starts.
+
+        Returns None: start. Otherwise the copy must not start: the sync now
+        waits (still Queued, with no slot and no folder held), is asked about
+        again every minute (`_launch_step`), and what is returned is what the
+        transfer says meanwhile. Go now skips the wait, as it does before the
+        queue.
+        """
+        guard = self.playback_guard
+        run = self.store.by_transfer(transfer_id)
+        if guard is None or not run or run['state'] in S.TERMINAL_STATES:
+            return None
+        key = run['unit_key'] or make_unit_key(run.get('dest_path') or '')
+        with self.unit_lock(key):
+            run = self.store.get(run['run_id'])
+            if not run or run['state'] not in (S.QUEUED, S.PAUSED):
+                return None
+            run_id = run['run_id']
+            options = run.get('options') or {}
+            if run['kind'] in (S.SIMULATION, S.RESTORE) or run.get('is_simulation'):
+                return None
+            if options.get('playback_override') or options.get('playback_unanswered'):
+                return None          # Go now was pressed, or Jellyfin never answered
+            files, folder = self._launch_files(run)
+            if not files and not folder:
+                return None          # it only adds files
+            try:
+                verdict = guard.watching(files=files, folder=folder)
+            except Exception as error:  # noqa: BLE001 - never the reason a copy stops
+                self._event(run_id, S.QUEUE,
+                            f"Could not ask Jellyfin who is watching before starting "
+                            f"({error}); going ahead.", 'warning')
+                return None
+            if verdict.state != 'watched':
+                if verdict.state == 'unknown':
+                    # One answer, at the last moment: not worth holding a copy
+                    # that has already waited its turn.
+                    self._event(run_id, S.QUEUE,
+                                f"Could not ask Jellyfin who is watching before starting "
+                                f"({verdict.reason}); going ahead.", 'warning')
+                if options.get('launch_hold'):
+                    self.store.merge_options(run_id, launch_hold=None)
+                    self._update(run_id, next_check_at=None)
+                return None
+
+            now = self.clock()
+            hold = dict(options.get('launch_hold') or {})
+            hold.setdefault('since', now)
+            hold.update(files=files, folder=folder, unknown=0)
+            self.store.merge_options(run_id, launch_hold=hold)
+            next_at = now + PLAYBACK_RECHECK_SECONDS
+            if run['state'] == S.PAUSED:
+                self._event(run_id, S.TRANSFER, f"Resumed by {current_actor().label}.")
+            self._set_state(run_id, S.QUEUED, S.QUEUE, next_check_at=next_at)
+            sentence = self._launch_sentence(verdict, next_at)
+            self._stage(run_id, S.QUEUE, S.WAITING, sentence,
+                        detail={'watching': list(verdict.streams)}, level='warning')
+            return sentence
+
+    def _launch_files(self, run: Dict[str, Any]) -> Tuple[List[str], str]:
+        """What a copy about to start replaces: (files, folder). See `_to_queue`."""
+        options = run.get('options') or {}
+        files = options.get('playback_files')
+        dest = run.get('dest_path') or ''
+        if files is not None:
+            return [path for path in files if path], ''
+        if run.get('operation_type') == 'file':
+            return ([dest] if os.path.isfile(dest) else []), ''
+        return [], dest
+
+    @staticmethod
+    def _launch_sentence(verdict, next_at: float) -> str:
+        return (f"Waiting for playback to end before the copy starts. Being watched: "
+                f"{verdict.who()}. A file is not replaced while someone is watching it, "
+                f"paused included. No slot is held. Asking Jellyfin again at "
+                f"{_hhmmss(next_at)}. Go now skips the wait.")
+
+    def _launch_step(self, run: Dict[str, Any], now: float) -> None:
+        """One look at a queued sync that waits for playback before it starts."""
+        run_id = run['run_id']
+        options = run.get('options') or {}
+        hold = dict(options.get('launch_hold') or {})
+        if not hold:
+            if run.get('next_check_at') is not None:
+                self._update(run_id, next_check_at=None)
+            return
+
+        released = ''
+        level = 'info'
+        if options.get('playback_go'):
+            who = current_actor().label
+            released = (f"Go now was pressed ({who}): starting without waiting for "
+                        f"playback to end.")
+            level = 'warning'
+        else:
+            next_at = run.get('next_check_at')
+            if next_at is not None and next_at > now:
+                return
+            try:
+                verdict = self.playback_guard.watching(files=hold.get('files') or [],
+                                                       folder=hold.get('folder') or '')
+                state, reason = verdict.state, verdict.reason
+            except Exception as error:  # noqa: BLE001 - also covers a guard taken away
+                verdict, state, reason = None, 'unknown', str(error)
+
+        with self._still(run_id, S.QUEUED) as current:
+            if current is None:
+                return
+            if not released:
+                waited = _duration(now - float(hold.get('since') or now))
+                if state == 'watched':
+                    hold['unknown'] = 0
+                    next_at = now + PLAYBACK_RECHECK_SECONDS
+                    self.store.merge_options(run_id, launch_hold=hold)
+                    self._update(run_id, next_check_at=next_at)
+                    self.store.set_stage(run_id, S.QUEUE, S.WAITING,
+                                         self._launch_sentence(verdict, next_at),
+                                         {'watching': list(verdict.streams)})
+                    self._emit_run(run_id)
+                    return
+                if state == 'unknown':
+                    hold['unknown'] = int(hold.get('unknown') or 0) + 1
+                    if hold['unknown'] < PLAYBACK_UNKNOWN_TRIES:
+                        next_at = now + PLAYBACK_UNKNOWN_SECONDS
+                        self.store.merge_options(run_id, launch_hold=hold)
+                        self._update(run_id, next_check_at=next_at)
+                        self.store.set_stage(
+                            run_id, S.QUEUE, S.WAITING,
+                            f"Could not ask Jellyfin who is watching ({reason}). Asking "
+                            f"again at {_hhmmss(next_at)}; after {PLAYBACK_UNKNOWN_TRIES} "
+                            f"tries this sync goes ahead without the answer.")
+                        self._emit_run(run_id)
+                        return
+                    self.store.merge_options(run_id, playback_unanswered=True)
+                    released = (f"Jellyfin did not say who is watching ({reason}) in "
+                                f"{PLAYBACK_UNKNOWN_TRIES} tries over {waited}, so this "
+                                f"sync goes ahead without that check.")
+                    level = 'warning'
+                elif state == 'clear':
+                    released = f"Nobody is watching any more (waited {waited})."
+                else:
+                    released = f"No longer waiting for playback: {reason}."
+            else:
+                self.store.merge_options(run_id, playback_override=True, playback_go=None)
+            self.store.merge_options(run_id, launch_hold=None)
+            self._update(run_id, next_check_at=None)
+            self._event(run_id, S.QUEUE, released, level)
+            self._stage(run_id, S.QUEUE, S.WAITING,
+                        'Back in the queue: it starts when a slot and the folder are free.')
+        # Outside the folder's lock: the queue calls back into the engine.
+        release = getattr(self.coordinator, 'release_playback_hold', None)
+        if callable(release) and run.get('transfer_id'):
+            release(run['transfer_id'])
+
+    def watched_among(self, dest_path: str, names: Sequence[str]) -> List[str]:
+        """Which of these files in a folder are being watched this moment.
+
+        Asked just before old versions are moved out, because the copy can
+        take long enough for someone to have started one since the sync was
+        let through. No answer, or Jellyfin off, is "none".
+        """
+        guard = self.playback_guard
+        names = [name for name in names if name]
+        if guard is None or not names:
+            return []
+        paths = {os.path.join(dest_path or '', name): name for name in names}
+        try:
+            verdict = guard.watching(files=list(paths))
+        except Exception:  # noqa: BLE001
+            return []
+        return [paths[path] for path in verdict.files if path in paths] \
+            if verdict.watched else []
+
+    def left_while_watched(self, transfer: Dict[str, Any],
+                           items: List[Dict[str, Any]], planned_at: Any) -> None:
+        """Old versions the copy's last step left because they were being watched.
+
+        Written on the sync, where the next sync of this folder finds them
+        (`_safety_step`) and finishes the job once nobody is watching; and one
+        such sync is started when this one has closed (`on_transfer_finished`).
+        """
+        transfer = transfer or {}
+        run = (self.store.get(transfer['sync_run_id']) if transfer.get('sync_run_id')
+               else self.store.by_transfer(transfer.get('transfer_id')))
+        if not run or not items:
+            return
+        self.store.merge_options(run['run_id'], left_watched={
+            'dest_path': run.get('dest_path'), 'planned_at': planned_at,
+            'replaced': [dict(item) for item in items]})
+
+    def _forget_left_watched(self, run: Optional[Dict[str, Any]], status: str) -> None:
+        """Earlier syncs of this folder stop naming old versions that are gone now.
+
+        Once a later sync has moved a file that was left for a viewer, the
+        note has done its job. Kept, it would move that file again if an admin
+        ever restored it from Backups.
+        """
+        if not run or status != 'completed':
+            return
+        for earlier in self.store.recent_for_unit(run.get('unit_key') or '',
+                                                  exclude=run['run_id']):
+            left = (earlier.get('options') or {}).get('left_watched')
+            if not left:
+                continue
+            dest = left.get('dest_path') or ''
+            still = [item for item in left.get('replaced') or []
+                     if os.path.isfile(os.path.join(dest, item.get('old') or ''))]
+            if len(still) != len(left.get('replaced') or []):
+                self.store.merge_options(
+                    earlier['run_id'],
+                    left_watched=dict(left, replaced=still) if still else None)
+
+    def _follow_up_left_watched(self, run: Optional[Dict[str, Any]], status: str) -> None:
+        """Start the sync that replaces what was being watched, once this one closed."""
+        left = ((run or {}).get('options') or {}).get('left_watched')
+        if not left or status != 'completed':
+            return
+        count = len(left.get('replaced') or [])
+        options = run.get('options') or {}
+        kind = run['kind'] if run['kind'] in (
+            S.SONARR_WEBHOOK, S.RADARR_WEBHOOK, S.AUTO_SCANNER, S.MANUAL) else S.MANUAL
+        request = SyncRequest(
+            kind=kind, source=run.get('source'), media_type=run.get('media_type') or '',
+            source_path=run['source_path'], dest_path=run['dest_path'],
+            folder_name=run.get('folder_name') or '', season_name=run.get('season_name'),
+            season_number=run.get('season_number'), title=run.get('title') or '',
+            actor=_actor_from_run(run),
+            options={k: v for k, v in options.items()
+                     if k in ('tvdb_id', 'tmdb_id', 'series_id')},
+            note=(f"Run {run['run_id']} left {count} old version(s) in place because they "
+                  f"were being watched when its copy finished. This sync moves them to "
+                  f"Backups once nobody is watching."),
+            parent_run_id=run['run_id'], parent_relation='retry')
+        try:
+            result = self.submit(request)
+        except Exception as error:  # noqa: BLE001 - the copy itself is done
+            self._event(run['run_id'], S.FINISH,
+                        f"Could not start the sync that replaces the watched file(s): "
+                        f"{error}. The next sync of this folder does it.", 'warning')
+            return
+        self._event(run['run_id'], S.FINISH,
+                    f"{count} old version(s) were being watched and stayed in place. "
+                    f"Run {result.run_id} replaces them once nobody is watching.", 'warning')
+
+    @staticmethod
+    def _nothing_to_copy(run: Dict[str, Any], result: Dict[str, Any],
+                         replaced: List[Any]) -> bool:
+        """Whether the dry run showed that a copy would have nothing to do.
+
+        Every condition has to hold, and anything unsure means "copy":
+
+        - rsync finished cleanly (exit 0). Files vanishing mid-scan (24) is a
+          good enough answer for a safety check, not for skipping the copy.
+        - it listed nothing to bring or create, of any kind. `incoming_count`
+          counts videos only; a lone subtitle or .nfo is still something to copy.
+          A file edited here that the copy keeps is the one exception: the dry
+          run lists it because its size differs, and the copy (`--update`)
+          leaves it alone. rsync itself said so (`_sort_edited`); when it
+          could not say, none is counted as kept and the copy runs.
+        - no old version is waiting to be moved to Backups. A retry can have
+          one with nothing arriving: the new file came in on the first try.
+        - the sync has no transfer yet. A restart of a transfer goes through
+          the copy so that transfer is closed, whatever it brings.
+        - nothing joined while rsync was listing the folder. A webhook that
+          arrived after the listing may name a file the listing never saw.
+        """
+        changes = result.get('change_count')
+        if result.get('rsync_exit_code') != 0 or not isinstance(changes, int):
+            return False
+        if changes - len(result.get('edited_files') or []) != 0:
+            return False
+        if replaced or run.get('transfer_id'):
+            return False
+        return not (run.get('options') or {}).get('joined_during_check')
+
+    def _close_in_sync(self, run_id: str, counts: str, detail: Dict[str, Any]) -> None:
+        """Close a sync whose folder already holds everything, without a copy.
+
+        Until 2.4.5 such a sync still took a slot and ran rsync over the whole
+        folder a second time, to copy nothing.
+        """
+        edited = int(detail.get('edited_count') or 0)
+        if edited:
+            what = (f"Nothing to copy: the only difference is {edited} file(s) edited "
+                    f"here, and the copy leaves those as they are.")
+        else:
+            what = 'Nothing to copy: everything on the remote server is already here.'
+        self._stage(run_id, S.SAFETY, S.PASSED, f"{what} {counts}.", detail=detail)
+        why = 'Not needed: the dry run found nothing to copy, so no copy was started.'
+        self.store.set_stage(run_id, S.QUEUE, S.SKIPPED, why)
+        self.store.set_stage(run_id, S.TRANSFER, S.SKIPPED, why)
+        count = self.store.update_webhooks(
+            run_id, {'status': 'completed', 'completed_at': datetime.now().isoformat()},
+            exclude_status=SETTLED_STATUSES)
+        noun = 'webhook' if count == 1 else 'webhooks'
+        self._stage(run_id, S.FINISH, S.PASSED,
+                    f"Marked {count} {noun} synced: the files were already here." if count
+                    else 'No webhook is linked to this sync, so there is nothing else '
+                         'to close.')
+        self.store.set_stage(run_id, S.TELL, S.SKIPPED,
+                             'Not announced: nothing was copied, so there is nothing new '
+                             'to report.')
+        self._set_state(run_id, S.COMPLETED, S.FINISH, outcome='completed',
+                        outcome_message='Already in sync: nothing to copy')
+        self._release_followers(run_id)
 
     def _store_dry_run(self, run_id: str, result: Dict[str, Any]) -> None:
         import json
@@ -1369,9 +1998,12 @@ class SyncEngine:
         if self.alerts is not None:
             self.alerts.sync_refused(self.store.get(run_id), reason, detail,
                                      announce=automatic)
-            self.store.set_stage(run_id, S.TELL, S.PASSED,
-                                 'Opened an alert in Notifications'
-                                 + (' and told Discord.' if automatic else '.'))
+            told = 'Opened an alert in Notifications.'
+            if automatic:
+                sent, where = _announced('autosync.blocked', 'Automatic sync refused')
+                told = (f"Opened an alert in Notifications and told {where}." if sent
+                        else f"Opened an alert in Notifications. {where}.")
+            self.store.set_stage(run_id, S.TELL, S.PASSED, told)
             self._emit_run(run_id)
 
     # ------------------------------------------------------------------- queue
@@ -1402,6 +2034,23 @@ class SyncEngine:
             if run['kind'] == S.RESTART:
                 existing = self.coordinator.transfer_model.get(transfer_id)
 
+            # An Explore plan's old files go to Backups here: after the
+            # playback check and any wait, as the queue takes the sync. Moved
+            # when the plan was approved, they were gone from the library for
+            # the whole wait, watched or not, and a sync cancelled while it
+            # waited had to put them back.
+            moves = None
+            if existing is None and options.get('explore_moves') is not None \
+                    and callable(self.explore_moves):
+                try:
+                    moves = self.explore_moves(run, transfer_id)
+                    problem = '' if moves.ok else moves.message
+                except Exception as error:  # noqa: BLE001
+                    moves, problem = None, f"Could not move files to backup: {error}"
+                if problem:
+                    self._fail_run(run_id, S.QUEUE, f"Could not start: {problem}")
+                    return False
+
             try:
                 if existing is not None:
                     started, queue_state = self.coordinator.requeue_transfer(
@@ -1420,6 +2069,13 @@ class SyncEngine:
                 started, queue_state = False, f'error: {error}'
 
             self.store.merge_options(run_id, queue_state=queue_state)
+            if moves is not None:
+                # Kept when the queue took it; put back when it did not.
+                try:
+                    moves.commit() if started else moves.undo()
+                except Exception as error:  # noqa: BLE001
+                    print(f"⚠️  Explore moves of {transfer_id} not "
+                          f"{'recorded' if started else 'put back'}: {error}")
             if started:
                 self._link_title(run, transfer_id)
 
@@ -1431,15 +2087,19 @@ class SyncEngine:
                 copying = (self.store.get(run_id) or {}).get('state') == S.TRANSFERRING
                 self._fail_run(run_id, S.TRANSFER if copying else S.QUEUE,
                                f"Could not start: {why}")
-                if self.alerts is not None:
-                    self.alerts.transfer_failed(self.store.get(run_id), why)
+                failed = self.store.get(run_id)
+                # Gone when a simulation was cleared while this was starting;
+                # and a simulation that cannot start opens no alert, like one
+                # that fails while copying.
+                if self.alerts is not None and failed and not failed.get('is_simulation'):
+                    self.alerts.transfer_failed(failed, why)
                 return False
 
             run = self.store.get(run_id)
             if queue_state == 'QUEUED_SLOT':
                 self._stage(run_id, S.QUEUE, S.WAITING,
-                            'All transfer slots are busy (three at once). Waiting for one '
-                            'to free up.')
+                            f"All transfer slots are busy ({self._slots_now()}). Waiting "
+                            f"for one to free up.")
                 self.store.update_webhooks(run_id, {'status': 'QUEUED_SLOT'},
                                            exclude_status=SETTLED_STATUSES)
             elif queue_state == 'QUEUED_PATH':
@@ -1451,6 +2111,18 @@ class SyncEngine:
                                            exclude_status=SETTLED_STATUSES)
             # 'running': before_transfer_start already moved the run on.
         return False
+
+    def _slots_now(self) -> str:
+        """How many copies run at once right now, in words, for the Queue stage."""
+        queue = getattr(self.coordinator, 'queue_manager', None)
+        try:
+            limit = int(queue.slot_limit())
+        except Exception:  # noqa: BLE001 - a wording detail, never a reason to fail
+            return 'the limit is reached'
+        fast = limit < getattr(queue, 'MAX_CONCURRENT_TRANSFERS', limit)
+        number = {1: 'one', 2: 'two', 3: 'three'}.get(limit, str(limit))
+        return (f"{number} at once on the fast transfer server" if fast
+                else f"{number} at once")
 
     def _link_title(self, run: Dict[str, Any], transfer_id: str) -> None:
         """Point the transfer at its title, so a Library tab can say when it last synced."""
@@ -1617,19 +2289,56 @@ class SyncEngine:
             self._event(run_id, S.TRANSFER,
                         f"Could not move an old version to Backups: {error}", level='warning')
 
-    def on_transfer_finished(self, transfer_id: str, status: str) -> None:
-        """The transfer ended. Finish and Tell. Safe to call more than once."""
-        run = self.store.by_transfer(transfer_id)
+    def on_transfer_finished(self, transfer_id: str, status: str,
+                             run_id: Optional[str] = None) -> None:
+        """
+        The transfer ended. Finish and Tell. Safe to call more than once.
+
+        `run_id` names the sync the copy that ended was started for. A Retry
+        gives the same transfer a new sync, and a copy that was cancelled a
+        moment before reports in after that: without the name, its "cancelled"
+        was applied to the retry and closed it while it was copying.
+        """
+        run = self.store.get(run_id) if run_id else self.store.by_transfer(transfer_id)
         if not run:
             return
         key = run['unit_key'] or make_unit_key(run.get('dest_path') or '')
         with self.unit_lock(key):
             run = self.store.get(run['run_id'])
-            if run['state'] in S.TERMINAL_STATES:
+            # None: the run was deleted meanwhile (a simulation being cleared).
+            if run is None or run['state'] in S.TERMINAL_STATES:
                 return
             self._finish(run, transfer_id, status)
         self._tell(self.store.get(run['run_id']), transfer_id, status)
+        self._scan_jellyfin(self.store.get(run['run_id']), status)
         self._release_followers(run['run_id'])
+        self._forget_left_watched(self.store.get(run['run_id']), status)
+        self._follow_up_left_watched(self.store.get(run['run_id']), status)
+
+    def _scan_jellyfin(self, run: Optional[Dict[str, Any]], status: str) -> None:
+        """A sync put files in a library: have Jellyfin scan that library.
+
+        Only for a copy that completed, and never for a simulation, whose
+        files are in a sandbox Jellyfin does not look at. What was decided, and
+        later whether Jellyfin took the request, are lines on the Finish stage.
+        Nothing here can fail or hold up the sync.
+        """
+        refresher = self.jellyfin_refresh
+        if refresher is None or not run or status != 'completed':
+            return
+        if run['kind'] == S.SIMULATION or run.get('is_simulation'):
+            return
+        run_id = run['run_id']
+
+        def asked(ok: bool, message: str) -> None:
+            self._event(run_id, S.FINISH, message, 'success' if ok else 'warning')
+
+        try:
+            answer = refresher.request(run.get('dest_path') or '', on_result=asked)
+        except Exception as error:  # noqa: BLE001 - never the sync's problem
+            self._event(run_id, S.FINISH, f"Jellyfin was not told: {error}", 'warning')
+            return
+        self._event(run_id, S.FINISH, answer.message)
 
     def _finish(self, run: Dict[str, Any], transfer_id: str, status: str) -> None:
         run_id = run['run_id']
@@ -1793,9 +2502,34 @@ class SyncEngine:
                     notifier.send_discord_notification(transfer_id, status,
                                                        sync_mode=mode, sync_source=source)
                     event = 'Sync finished' if status == 'completed' else 'Sync failed'
-                    self._stage(run_id, S.TELL, S.PASSED,
-                                f"Announced “{event}” on Discord. Delivery is listed under "
-                                f"Integrations → Discord → Activity.")
+                    # What really happens to the message: a connection that is
+                    # switched off announces nothing, and the stage says so.
+                    sent, where = _announced(
+                        'transfer.completed' if status == 'completed' else 'transfer.failed',
+                        event)
+                    said = f"Announced “{event}” on {where}" if sent else where
+                    # An edited file this copy replaced: the same message says
+                    # so (as a warning, unless a person started the sync), and
+                    # an alert offers to re-apply the edit.
+                    edits = replaced_edits.for_transfer(transfer_id) \
+                        if status == 'completed' else []
+                    if edits:
+                        by_hand = mode == SYNC_MANUAL
+                        count = replaced_edits.count_text(len(edits))
+                        if not sent:
+                            said += f". This sync replaced {count}"
+                        elif by_hand:
+                            said += f", listing the {count} it replaced"
+                        else:
+                            said += f" as a warning: it replaced {count}"
+                        said += ' (kept in Backups; see Notifications)'
+                        if self.alerts is not None:
+                            self.alerts.edit_replaced(run, edits, by_hand=by_hand)
+                    if sent:
+                        said += f". Delivery is listed under Integrations → {where} → Activity"
+                    self._stage(run_id, S.TELL, S.PASSED if sent or edits else S.SKIPPED,
+                                f"{said}.",
+                                level='warning' if edits and mode != SYNC_MANUAL else None)
                 except Exception as error:  # noqa: BLE001
                     self._stage(run_id, S.TELL, S.FAILED,
                                 f"Could not hand the announcement over: {error}")
@@ -1891,6 +2625,14 @@ class SyncEngine:
             if run['state'] in S.TERMINAL_STATES:
                 return SubmitResult(False, run_id, 'failed', run['state'],
                                     'This sync already ended.')
+            if run['state'] == S.QUEUED and (run.get('options') or {}).get('launch_hold'):
+                who = (actor or current_actor()).label
+                self.store.merge_options(run_id, playback_go=True)
+                self._update(run_id, next_check_at=self.clock())
+                self._event(run_id, S.QUEUE, f"{who} asked for this sync to go now.")
+                self.kick(run_id)
+                return SubmitResult(True, run_id, 'promoted', S.QUEUED,
+                                    f"Starting {run.get('title') or 'this folder'} now.")
             return self._promote(run, actor or current_actor())
 
     def sync_anyway(self, run_id: str, actor: Optional[Actor] = None) -> SubmitResult:
@@ -2252,6 +2994,10 @@ class SyncEngine:
             'stages': [{'id': stage_id, 'status': strip.get(stage_id, S.PENDING)}
                        for stage_id in S.STAGE_IDS],
             'webhook_count': webhook_count,
+            # Queued, and held back from its copy because a file it replaces
+            # is being watched: the row offers Go now and says who it waits for.
+            'playback_wait': bool(run['state'] == S.QUEUED
+                                  and (run.get('options') or {}).get('launch_hold')),
             'next_check_at': _clock_iso(run.get('next_check_at')),
             'created_at': run.get('created_at'),
             'updated_at': run.get('updated_at'),
@@ -2368,7 +3114,8 @@ class SyncEngine:
     def _actions_for(run: Dict[str, Any]) -> List[str]:
         state = run['state']
         actions = []
-        if state in (S.HELD, S.WAITING_STATE):
+        if state in (S.HELD, S.WAITING_STATE) or (
+                state == S.QUEUED and (run.get('options') or {}).get('launch_hold')):
             actions.append('go_now')
         if state in S.LIVE_STATES:
             actions.append('cancel')

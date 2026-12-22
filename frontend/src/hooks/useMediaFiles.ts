@@ -8,9 +8,11 @@ import {
 import api from "@/lib/api";
 import type {
   FileDetail,
+  FileEvent,
   FileIndexStatus,
   FileList,
   FileListParams,
+  FileRow,
   FilesOverview,
   FixRequest,
 } from "@/lib/media-file-types";
@@ -104,6 +106,52 @@ export function useFilePages(
 }
 
 /** One file's row, its title and its history. */
+/** One file's history, by where the file is. `file` is null when nothing is recorded yet. */
+export function useFileHistory(library: string, path: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: [...KEY, "by-path", library, path],
+    queryFn: async () =>
+      (
+        await api.get<{ file: FileRow | null; events: FileEvent[] }>("/media-files/by-path", {
+          params: { library, path },
+        })
+      ).data,
+    enabled: enabled && Boolean(path),
+    staleTime: 10_000,
+    retry: false,
+  });
+}
+
+/** One edited file a sync replaced, and the edit it lost. */
+export interface ReplacedEdit {
+  media_type: string;
+  rel_path: string;
+  name: string;
+  old_name: string;
+  folder: string;
+  in_backups: boolean;
+  edited_at: string | null;
+  edited_by: string | null;
+  edit_summary: string | null;
+  edit_job_id: string | null;
+}
+
+/** The edited files one sync replaced: what the alert's Re-apply link opens. */
+export function useReplacedEdits(transferId: string | null) {
+  return useQuery({
+    queryKey: [...KEY, "replaced-edits", transferId],
+    queryFn: async () =>
+      (
+        await api.get<{ files: ReplacedEdit[] }>("/media-files/replaced-edits", {
+          params: { transfer: transferId },
+        })
+      ).data.files,
+    enabled: Boolean(transferId),
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
 export function useFileDetail(fileId: number | null) {
   return useQuery({
     queryKey: [...KEY, "file", fileId],

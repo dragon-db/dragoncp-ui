@@ -234,13 +234,19 @@ def api_backups_restore(capture_id):
 
     Returns as soon as the run is accepted. It goes through the transfer queue,
     so progress and logs arrive the same way every other transfer's do.
+
+    Refused while a file it replaces is being watched in Jellyfin: the answer
+    then carries `plan.playback: "watched"` and who is watching. Sent again
+    with `ignore_playback: true`, it restores anyway.
     """
+    body = request.json or {}
     try:
-        files = _selected_files(request.json or {})
+        files = _selected_files(body)
     except ValueError as error:
         return _fail(str(error))
     try:
-        ok, message, detail = _service().restore(capture_id, files)
+        ok, message, detail = _service().restore(
+            capture_id, files, ignore_playback=body.get('ignore_playback') is True)
         if not ok:
             return jsonify({'status': 'error', 'message': message, 'plan': detail}), 400
         return jsonify({'status': 'success', 'message': message, **detail})

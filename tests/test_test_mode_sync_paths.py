@@ -94,6 +94,7 @@ class RealCoordinatorTestCase(unittest.TestCase):
         self.root = tmp.name
         self.launched = []      # rsync commands Popen was asked to run
         self.dry_checks = []    # the safety check's commands
+        self.dry_run_lists = '>f+++++++++ Example Show - S01E01 - Alpha.mkv\n'
 
         def popen(args, **kwargs):
             self.launched.append(list(args))
@@ -101,7 +102,9 @@ class RealCoordinatorTestCase(unittest.TestCase):
 
         def run(args, **kwargs):
             self.dry_checks.append(list(args))
-            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+            # One file to bring: a dry run that lists nothing closes the sync
+            # as already in sync, and no copy is started (2.4.5).
+            return subprocess.CompletedProcess(args, 0, stdout=self.dry_run_lists, stderr='')
 
         for target, value in (
             ('os.environ', {'TEST_MODE': '1'}),
@@ -122,7 +125,15 @@ class RealCoordinatorTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         # What is checked here is the command rsync is given. The thread that
         # would watch it run outlives the test and writes to a deleted database.
-        patcher = patch.object(TransferService, '_monitor_transfer', lambda *args: None)
+        def monitor(_service, _transfer_id, _process, attempt=None):
+            # The run ended and was tidied up after, as far as the next run of
+            # the same transfer is concerned; its row is left as it was.
+            if attempt is not None:
+                attempt.outcome = 'completed'
+                attempt.done.set()
+                attempt.settled.set()
+
+        patcher = patch.object(TransferService, '_monitor_transfer', monitor)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -199,6 +210,20 @@ class SyncPathsInTestMode(RealCoordinatorTestCase):
             folder_name='Example Show (2020)', season_name='Season 02', title='Example Show'))
         self.assertEqual(self.run_state(run.run_id), S.TRANSFERRING)
         self.assert_dry(self.last_rsync(), dest)
+
+    def test_a_folder_that_already_has_everything_starts_no_copy(self):
+        """Through the real dry run and the real queue: nothing listed, no rsync."""
+        self.dry_run_lists = ''
+        dest = self.tv_dest('Example Show (2020)', 'Season 02')
+        run = self.engine.submit(SyncRequest(
+            kind=S.MANUAL, source='manual', media_type='tvshows',
+            source_path=f"{REMOTE_TV}/Example Show (2020)/Season 02", dest_path=dest,
+            folder_name='Example Show (2020)', season_name='Season 02', title='Example Show'))
+        self.assertEqual(self.run_state(run.run_id), S.COMPLETED)
+        self.assertEqual(self.launched, [], 'no copy was started')
+        self.assertEqual(len(self.dry_checks), 1, 'the one dry run is all that ran')
+        self.assertIsNone(self.engine.store.get(run.run_id)['transfer_id'])
+        self.assertEqual(self.coordinator.queue_manager.get_queue_status()['running_count'], 0)
 
     def test_an_auto_scanner_find_runs_dry(self):
         dest = os.path.join(self.config.get('MOVIE_DEST_PATH'), 'Another Film (2023)')

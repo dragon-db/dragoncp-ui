@@ -97,7 +97,18 @@ Simulations are intended to be runnable in production, so the guards matter.
 **Files.** Everything is generated under `.simulations/` inside the app
 directory. `_assert_inside_root` resolves any path and refuses it if it falls
 outside that root, and it is called before anything is written *or deleted*.
-Media paths are never read or written.
+Media paths are never read or written. Since 2.4.5 that includes a simulated
+transfer's staging folder (`.simulations/.staging/<transfer id>`,
+`simulation_staging_dir`), where rsync keeps a half-copied file across a pause;
+before, a simulation staged in the real Backups folder. It is removed when the
+copy completes, kept after a failure or a cancel so a retry can continue, and
+goes with the rest on cleanup.
+
+**Content.** Fixture files are random bytes all the way through. Until 2.4.5
+each was one random megabyte repeated, so a resumed copy matched the whole file
+against the first megabyte it held and finished at once, which no real media
+file does. Pause and resume of a `slow_copy` now behaves like the real thing:
+each resume continues from what the pause kept.
 
 **Rows.** Every transfer, notification and sync run created is flagged
 `is_simulation`. Cleanup deletes by that flag only - runs together with their

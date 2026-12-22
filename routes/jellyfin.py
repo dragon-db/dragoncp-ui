@@ -3,7 +3,9 @@
 Jellyfin: what is playing now, and the record of every play.
 
 Read only towards Jellyfin. The record is DragonCP's own table, so it can be
-read with Jellyfin switched off or down.
+read with Jellyfin switched off or down. The library scan DragonCP asks for
+after a sync is not started from here; this only says which library goes with
+which folder.
 """
 
 import logging
@@ -17,14 +19,16 @@ jellyfin_bp = Blueprint('jellyfin', __name__)
 logger = logging.getLogger('dragoncp.routes.jellyfin')
 
 _service = None
+_refresh = None
 
 #: Jellyfin item ids are 32 hex digits, with or without dashes.
 _ITEM_ID = re.compile(r'^[0-9a-fA-F-]{32,36}$')
 
 
-def init_jellyfin_routes(service):
-    global _service
+def init_jellyfin_routes(service, refresh=None):
+    global _service, _refresh
     _service = service
+    _refresh = refresh
 
 
 def _unavailable():
@@ -43,6 +47,19 @@ def api_now_playing():
         logger.exception('Reading what Jellyfin is playing failed')
         return jsonify({'success': False, 'error': 'Could not read what is playing'}), 500
     return jsonify({'success': True, **snapshot})
+
+
+@jellyfin_bp.route('/jellyfin/library-scan')
+@require_auth
+def api_library_scan():
+    """Which Jellyfin library is scanned for each of DragonCP's library folders."""
+    if _refresh is None:
+        return _unavailable()
+    try:
+        return jsonify({'success': True, **_refresh.matches()})
+    except Exception:  # noqa: BLE001
+        logger.exception('Pairing Jellyfin libraries with folders failed')
+        return jsonify({'success': False, 'error': 'Could not read Jellyfin\'s libraries'}), 500
 
 
 @jellyfin_bp.route('/jellyfin/plays')

@@ -50,7 +50,7 @@ export function AppLayout({ children }: AppLayoutProps) {
     >
       <AppSidebar />
 
-      <SidebarInset className="min-w-0 border border-border shadow-[0_24px_60px_-30px_rgba(0,0,0,0.85)]">
+      <SidebarInset className="min-w-0 overflow-hidden border border-border shadow-[0_24px_60px_-30px_rgba(0,0,0,0.85)]">
         <AppNavbar />
         {/* Above the content, not floating over it: a tab running an older
             release is a standing condition until reloaded, not a passing

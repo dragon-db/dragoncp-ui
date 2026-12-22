@@ -62,6 +62,7 @@ Every sync runs through the sync engine's pipeline, and its last stage, **Tell**
 | Outcome | On Discord | Alert |
 | --- | --- | --- |
 | Completed | "Sync finished" (`transfer.completed`) | - |
+| Completed, and it replaced a file whose tracks were edited here (2.4.5) | The same "Sync finished", with **Edited copy replaced (N)**; a warning (orange, and it pings) when the sync started by itself, a plain finish when a person started it | *Edited file replaced*, with Re-apply last edit - not announced a second time |
 | Failed | "Sync failed" (`transfer.failed`) | *Failed*, with Retry - not announced a second time |
 | Failed because a restart lost the result - rsync was already gone when DragonCP started again, or ended where DragonCP could not read how | No "Sync failed". The *Result unknown* alert is announced instead (`sync.interrupted`) | *Result unknown*, with Retry and Mark as done |
 | Cancelled | Nothing: whoever cancelled it already knows | - |

@@ -36,21 +36,29 @@ from typing import Dict, List, Optional, Tuple
 # Everything a simulation writes lives under this directory, inside the app dir.
 SIMULATION_DIRNAME = ".simulations"
 
+# Where a simulated transfer keeps what a real one keeps in Backups' staging
+# area: the pieces of a file it was stopped in the middle of. Inside the
+# simulation directory, so a rehearsal never writes into the real Backups
+# folder and cleanup removes it with everything else.
+SIMULATION_STAGING_DIRNAME = ".staging"
+
+
+def simulation_root() -> str:
+    app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(app_dir, SIMULATION_DIRNAME)
+
+
+def simulation_staging_dir(transfer_id: str) -> str:
+    """The staging folder of one simulated transfer, inside the sandbox."""
+    from security import PathTraversalError, validate_path_component
+    if not validate_path_component(transfer_id):
+        raise PathTraversalError(f"Unsafe transfer id for staging: {transfer_id!r}")
+    return os.path.join(simulation_root(), SIMULATION_STAGING_DIRNAME, transfer_id)
+
+
 # Hard ceiling on what one simulation may generate, whatever the caller asks for.
 MAX_TOTAL_MB = 512
 MAX_TRANSFERS = 8
-
-# Written in 1 MB blocks of random bytes; --whole-file means rsync moves all of
-# it regardless, so the content only has to be incompressible.
-_BLOCK = None
-
-
-def _block() -> bytes:
-    global _BLOCK
-    if _BLOCK is None:
-        _BLOCK = os.urandom(1024 * 1024)
-    return _BLOCK
-
 
 class Scenario:
     """A named situation worth rehearsing."""
@@ -154,10 +162,13 @@ class SimulationService:
     # --------------------------------------------------------------- fixtures
 
     def _write_fixture(self, path: str, size_mb: int):
-        block = _block()
+        # Different bytes all the way through. One block repeated made every
+        # part of the file look like every other, so a resumed copy "found"
+        # the whole file in the first megabyte it had and finished at once,
+        # which no real media file does.
         with open(path, 'wb') as handle:
             for _ in range(size_mb):
-                handle.write(block)
+                handle.write(os.urandom(1024 * 1024))
 
     def _build_fixtures(self, run_dir: str, name: str, files: int, size_mb: int) -> str:
         source = os.path.join(run_dir, 'source', name)
@@ -214,7 +225,7 @@ class SimulationService:
             ) if rows else True,
             'disk_bytes': disk,
             'real_transfers_running': len(self.running_real_transfers()),
-            'max_concurrent': self.coordinator.queue_manager.MAX_CONCURRENT_TRANSFERS,
+            'max_concurrent': self.coordinator.queue_manager.slot_limit(),
         }
 
     # ------------------------------------------------------------------- start

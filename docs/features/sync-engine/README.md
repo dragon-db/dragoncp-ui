@@ -224,7 +224,14 @@ restores and simulations skip this stage, each with its reason.
 1. **Is Sonarr reachable?** The connector is asked. If it is not connected, does
    not answer, or the series has no TVDB id to ask about, the **fallback
    wait** decides (below), and an unreachable Sonarr opens an *Integration* alert that
-   closes itself when Sonarr answers again.
+   closes itself when Sonarr answers again. Sonarr alone is asked
+   (`check_service()`). Until 2.4.5 this ran the connector's full `check()`,
+   the one behind the Test button, which also tests the TMDB key: every batch
+   paid 1 to 8 seconds for a second service on the internet, and a slow or
+   unreachable TMDB was reported as "Sonarr did not answer", opened the alert
+   and sent the sync to the fallback wait. Measured on 2026-12-22 with TMDB
+   unreachable from this machine: Sonarr alone answered in 0.6 s; the full
+   check took 1 to 8 s and said no.
 2. **Settle.** Wait 10 seconds after the batch opened, so the rest of a burst of
    webhooks can join.
 3. **Ask.** "Is anything for this series and season still downloading?" Nothing
@@ -289,6 +296,44 @@ file that was only here into Backups; and when the counts happened to balance
 moved without anyone being asked. Neither rule exists now: nothing but a
 planned replacement can leave the folder.
 
+**Nothing to copy ends the sync here (2.4.5).** When the dry run lists nothing
+to bring, the sync is closed as done without a copy: the Safety check reads
+"Nothing to copy: everything on the remote server is already here", Queue and
+Transfer are skipped with that reason, every webhook in the batch is marked
+synced, and nothing is announced on Discord, because nothing new arrived. Until
+2.4.5 such a sync still waited for a slot and ran rsync over the whole folder a
+second time to copy nothing, then announced "Nothing new". It happens often: a
+webhook for an episode the auto-scanner already brought in, or a follow-up
+batch whose files went with the copy before it.
+
+The copy is skipped only when all of this holds
+(`SyncEngine._nothing_to_copy`); anything unsure means the copy runs as before:
+
+- rsync finished with exit 0. Exit 24 (files vanished mid-scan) is a good
+  enough answer for the safety check, not for skipping the copy;
+- it listed nothing to bring or create **of any kind** (`change_count`, every
+  `>f`, `cf` and `cd` line). The "files to copy" figure on the stage counts
+  videos only; a lone subtitle or `.nfo` is still copied. The real copy uses
+  the same excludes and `--size-only`, and adds `--update`, so it can never
+  bring a file the dry run did not list. One kind of line is taken off the
+  count: a file whose tracks were edited here and which the copy keeps
+  (`edited_files`, see "Edited files" below). The dry run lists it because its
+  size differs, and the copy leaves it alone. A folder that differs only by
+  such files closes with "Nothing to copy: the only difference is 1 file(s)
+  edited here, and the copy leaves those as they are". Before this it ran a
+  copy that copied nothing, took a slot and was announced. Only files rsync
+  itself said the copy keeps are taken off: one a newer remote file writes
+  over (`edited_replaced_files`) counts, and when rsync could not say, none is
+  counted as kept and the copy runs;
+- no old version is waiting to be moved to Backups. A retry can have one with
+  nothing arriving, because the new file came in on the first try;
+- the sync has no transfer yet. A restart of a transfer goes through the copy
+  so that the transfer's row is closed;
+- nothing joined the batch while rsync was listing the folder. A webhook that
+  arrives after the listing may name a file the listing never saw, so a join
+  during the check (`options.joined_during_check`) sends the batch through the
+  copy, which lists the folder again.
+
 It is stopped when the dry run itself does not finish. rsync's exit
 status is read before its output: anything but 0, or 24 (files vanished
 mid-scan, as when Sonarr moves an import), stops the sync with "The dry run did
@@ -326,6 +371,96 @@ an Explore plan's transfer, which copies the plan's own file list with no
 `--delete` — a dry run of the whole folder would judge a different copy. Until
 2026-10-05 each of these ran the folder dry run.
 
+**Edited here, kept (2.4.5).** The dry run compares sizes, so it lists a
+file whose tracks were edited on the media server as a file to copy. The real
+copy runs with `--update` and leaves that file alone, because the edited copy
+is the newer one. The report now says what will happen: such a file is counted
+and listed as **edited here, kept** ("1 file(s) to copy, 1 edited here and
+kept, …"), not among the files to copy. Only what a person reads changes. The
+sync still runs its copy even when an edited file is all the dry run listed,
+so a remote copy of that name that really is newer is still fetched.
+
+**Edited here, written over (2.4.5).** `--update` keeps a file only when the
+copy here is the newer one. When the remote server has a file of the same name
+that is newer than the edit (the same name downloaded again), the copy writes
+over the edited file. The size-only dry run cannot tell the two cases apart,
+and only rsync knows the remote file's date. So when the first dry run lists
+an edited file, the same dry run is run once more with `--update`
+(`TransferService._sort_edited`): an edited file it still lists is one the copy
+writes over. One more rsync connection, and only for a sync that lists an
+edited file.
+
+"Kept" is only what rsync says outright. For a file it skips because the one
+here is newer, rsync prints `<name> is newer` (the dry run is `-avv`), and only
+a file with that line is reported as kept. A file that is simply missing from
+the second listing is not: the remote file can be absent for that moment and be
+back, and newer, when the copy runs. So the second listing has to end with exit
+0 (exit 24, files vanished mid-scan, is good enough for the first dry run and
+not for this), and a file it neither lists as arriving nor calls newer is
+reported as possibly written over. This matters more since a sync closes
+without a copy, and a viewer is not asked about a file, on the strength of
+"kept".
+
+| Which is newer | The report says | The copy does |
+| --- | --- | --- |
+| The file edited here | "1 edited here and kept", listed under "Tracks edited here, kept" | Leaves it alone |
+| The remote file, or both the same second | "2 file(s) to copy, 1 of them over a file edited here (the remote file is newer; the edited one is kept in Backups)", listed as a warning | Writes over it; the edited file goes to Backups |
+| rsync could not say (the second dry run failed, ended with exit 24, or did not name the file) | "1 of them possibly over a file edited here (rsync could not say which side is newer; …)" | Whichever applies. That file is not promised as kept |
+
+A file written over is counted as a file to copy and is one of the files
+Jellyfin is asked about below. The sync is not held. After the copy, the same
+alert as for a replaced old version offers to re-apply the edit (see
+[media tools](../media-tools/README.md#when-a-sync-replaces-an-edited-file-245)).
+Until this fix every edited file the dry run listed was reported as kept.
+
+**An old version that was edited is named before the copy (2.4.5).** When a
+file the plan replaces is exactly what a track edit left, the report says so
+("2 old version(s) to replace (kept in Backups; 1 of them edited here)") and
+lists it under "Old versions with tracks edited here". The sync is not held:
+the edited copy goes to Backups like any old version, and the alert after the
+copy offers to re-apply the edit to the new file (see
+[media tools](../media-tools/README.md#when-a-sync-replaces-an-edited-file-245)).
+
+**Nobody is watching what it replaces (2.4.5).** Between the dry run and the
+queue, a sync that replaces files asks Jellyfin whether one of them is being
+watched (see [Jellyfin](../jellyfin/README.md#6-not-replacing-a-file-someone-is-watching-245)).
+Each answer is a line on this stage:
+
+| Jellyfin says | What the sync does |
+| --- | --- |
+| Nobody is watching them | Goes to the queue ("Jellyfin: nobody is watching the 1 file(s) this sync replaces.") |
+| One is being watched, paused included | **Waits here**, with the file, the person and the device named. No transfer exists yet, so no slot is taken and other folders carry on |
+| Not asked: Jellyfin is off, not set up, or the switch is off | Goes to the queue, and says which ("Not asked who is watching: …") |
+| No answer | Asks again every 30 seconds; after 3 tries it goes ahead and says so, with a warning |
+
+A sync that only adds files asks nothing and has no line. A file edited here
+that the copy keeps is not one it replaces (`SyncEngine._files_replaced` leaves
+out `edited_files`): someone watching it does not hold the sync, so a new
+episode in the same folder does not wait for them. An edited file a newer
+remote file writes over still counts, and so does every edited file when rsync
+could not say which side is newer. An Explore plan
+brings its own list: the files it moves to Backups and each arriving file
+whose name is already here (see [Explore](../explore/README.md)). A single-file
+sync asks about that one file. A restore asks before it starts and is refused
+while one of its files is being watched (see [backups](../backups/README.md)).
+A sync that knows none of this counts anything playing from its destination.
+
+While it waits (`ready_mode` `playback`, state Waiting, stage Safety check):
+
+- Jellyfin is asked again once a minute. The remote server and Sonarr are not
+  asked anything. The stage's sentence follows who is watching; the log gets a
+  line when the wait starts and ends, not one a minute.
+- A webhook for the same folder joins it, as with any waiting sync.
+- **Go now** skips the wait for that sync only, and the log says who pressed
+  it. **Cancel** ends it.
+- When nobody is watching any more, **the dry run runs again** before the
+  copy: the folder may have changed during a two-hour film, and the plan must
+  be the current one. If someone has pressed play again by then, it waits
+  again.
+- A restart interrupts it like any waiting sync (see [After a restart](#after-a-restart)).
+
+Simulations and test-mode rehearsals of the last step ask nobody.
+
 ### 6. Queue — wait for a turn
 
 The run becomes one transfer and is handed to the queue, which starts it when:
@@ -334,9 +469,37 @@ The run becomes one transfer and is handed to the queue, which starts it when:
   around it.** Two different seasons of one series may copy together; the same
   season never; a whole-series copy waits for any season copy of that series,
   and the other way round;
-- **a slot is free** — three transfers at once.
+- **a slot is free**: three transfers at once over SSH, two on the fast
+  transfer server (2.4.5, see [queue](../queue/README.md)).
 
 While it waits, the stage says which of the two it is waiting for.
+
+**Asked once more when the copy is about to start (2.4.5).** A sync can sit in
+the queue, or be paused, for hours after Jellyfin said nobody was watching. So
+the files written down at the safety check (`options.playback_files`) are asked
+about again at the two moments a copy that has waited starts: when the queue
+gives it its turn, and when a paused copy is resumed
+(`SyncEngine.hold_at_launch`, called from `TransferCoordinator.start_queued_transfer`
+and `_resume_transfer`). A copy that starts the moment it is queued is not
+asked twice.
+
+- **Being watched:** the copy does not start. The sync stays In the queue with
+  the sentence "Waiting for playback to end before the copy starts. Being
+  watched: …", holding **no slot and no folder**: its transfer is queued with
+  the reason `playback`, and the queue passes over it. Other syncs carry on.
+- Jellyfin is asked again once a minute (`_launch_step`). When nobody is
+  watching, the transfer goes back in line with the reason `slot` and the queue
+  starts it at its turn, where it is asked one last time.
+- **Go now** on the sync skips the wait (its transfer's row on the Transfers
+  page and the sync's pop-up both offer it), and the log says who pressed it.
+  **Cancel** ends it.
+- Jellyfin not answering at that moment does not hold a copy that has already
+  waited its turn; the log says so. During a wait, three unanswered tries in a
+  row let it go.
+- A sync that only adds files, a simulation, a restore, and a sync Go now was
+  already pressed for are not asked.
+- After a restart it is still queued with no folder held, and is asked again
+  within a minute.
 
 ### 7. Transfer — copy the files
 
@@ -354,7 +517,12 @@ final name is whole). It goes into the same staging folder rsync's
 `--backup-dir` fills, so Backups files it like any replaced file and the file
 history records the upgrade. Each move is a line in the transfer's log ("Old
 version moved to Backups: …") and on the stage, and the Discord message marks
-the episode as an upgrade. Nothing is moved when the copy failed or was
+the episode as an upgrade. The transfer's last message, which becomes the
+sync's result on the Transfers page, is then set to the result: "Transfer
+completed. 2 old versions moved to Backups." (`TransferCoordinator._result_line`;
+it also counts versions left in place or that could not be moved). From 2.4.2
+until 2.4.5 the last file line stood there instead, so an upgrade sync ended
+with "Old version moved to Backups: <file>" as its result. Nothing is moved when the copy failed or was
 cancelled, in test mode (the copy is itself a dry run there, so each line
 says what would move without looking for the new file), when there is no
 backup folder, or when the sync had no plan: a simulation, an Explore list, a
@@ -372,6 +540,27 @@ retry inherits (a restart, or Sync now on a failed sync), and only for the same
 folder. A later, unrelated sync of the folder does not: it leaves both files,
 which Explore can tidy.
 
+**A file someone started watching during the copy stays (2.4.5).** The copy
+can take long enough for someone to press play on an old version after the
+sync was let through. So Jellyfin is asked once more just before old versions
+are moved, about exactly those files. One being watched is left where it is
+("Left in place, it is being watched: …"), the others are moved, and the copy
+ends "Transfer completed. 1 old version moved to Backups, 1 old version left
+in place." The sync writes down what it left (`options.left_watched`) and,
+once it has closed, starts a follow-up sync of the same folder. That one finds
+nothing to copy, takes the left file into its own plan with the first sync's
+time as proof the new file arrived, waits at its safety check while the file
+is still being watched, and then moves it. Any other sync of the folder that
+comes first does the same, and the note is dropped once the file has gone. No
+answer from Jellyfin at this moment counts as nobody watching: the copy is
+done and is not held up.
+
+**An Explore plan moves its files here, not when it is approved (2.4.5).** The
+files an Explore plan supersedes are moved to Backups by the engine just
+before its transfer is handed to the queue (`SyncEngine.explore_moves`, set by
+the Explore executor), after the playback question. A plan that waits for a
+viewer has moved nothing; a plan the queue refuses puts its files back.
+
 The stage records how the copy reaches
 the media server — over SSH or over the fast transfer server — and the rsync
 process id. Pause and resume are recorded here. The live rsync output stays in
@@ -386,6 +575,15 @@ batch instead (step 3). A failed transfer opens a *Failed* alert with
 "Restore failed" and offering only **Dismiss**: a restore is run again from the
 Backups page.
 
+**Jellyfin is asked to scan the library (2.4.5).** After a sync that
+completed, Jellyfin is asked to scan the library the files went into, so they
+show up within a minute (`SyncEngine._scan_jellyfin`, see
+[Jellyfin](../jellyfin/README.md)). What was decided is a line on this stage
+("Jellyfin will be asked to scan "Shows" in a moment."), and what Jellyfin
+answered arrives a few seconds later as another ("Jellyfin is scanning "Shows"
+for new files."). Not asked for a failed or cancelled sync, a simulation, a
+sync with nothing to copy, or in test mode. It cannot fail or delay the sync.
+
 ### 9. Tell — Discord and Notifications
 
 The outcome is announced on Discord with a headline naming how the sync
@@ -396,6 +594,24 @@ was held or waiting, or a restart that joined it — is a MANUAL SYNC.
 Cancelled syncs, restores and simulations — restarted simulations included —
 are not announced, and the stage says why. Anything that needs a person opens
 an alert on the Notifications page.
+
+**The stage says what really happened to the message (2.4.5).** Before
+writing its sentence the stage asks where the announcement would go
+(`connectors.announcement`, a read of the routing rules that sends nothing).
+When a connection will carry it: "Announced "Sync finished" on Discord.
+Delivery is listed under Integrations → Discord → Activity." When none will,
+the stage is skipped and names the reason: "Not announced: the Discord
+connection is switched off", "Discord is not set up", ""Sync finished" is
+switched off for Discord", "Discord has no default destination", or its chosen
+destination is out of service. A refused sync says the same after "Opened an
+alert in Notifications". Until 2.4.5 both said Discord had been told whatever
+the connection's state.
+
+**A sync that replaced an edited file (2.4.5)** announces "Sync finished" as a
+warning with the files listed, and opens an *Edited file replaced* alert with
+**Re-apply last edit**. The stage says so ("Announced "Sync finished" on
+Discord as a warning: it replaced 1 edited file …"). See
+[media tools](../media-tools/README.md#when-a-sync-replaces-an-edited-file-245).
 
 ## Kinds of sync
 
@@ -461,7 +677,7 @@ restarts behind anyone's back either.
 
 | What was happening | What happens at start-up |
 |---|---|
-| Waiting in the ready check, or in the safety check | Marked **interrupted**; an *After a restart* alert offers **Sync now**, **Mark as done**, **Mark as wrong**, **Dismiss** |
+| Waiting in the ready check, in the safety check, or for someone to stop watching | Marked **interrupted**; an *After a restart* alert offers **Sync now**, **Mark as done**, **Mark as wrong**, **Dismiss** |
 | Held for a person | Still held |
 | In the queue | Carries on by itself. A transfer that was just starting goes back into the queue |
 | Marked as copying, but its transfer had not started — still `queued`, or `pending` (about to start) | Back in the queue, and the sync says so; a `pending` transfer is put back as a slot wait. Until 2026-10-05 such a sync was marked interrupted |
@@ -518,7 +734,8 @@ default) tells you about a find and copies nothing; **Sync it** syncs it.
 
 Each scan:
 
-1. checks the service answers (a scan that cannot reach it counts as failed);
+1. checks the service answers (a scan that cannot reach it counts as failed).
+   The service alone since 2.4.5: Sonarr's TMDB key is not part of the question;
 2. reads the service's **import history** — since the last scan in Sync it
    (the first scan looks back 24 hours); in Alert only, on every scan, the
    service's **Look back (days)**, 1 to 30, default 7. New episodes, new
@@ -636,6 +853,7 @@ scanner's default interval.
 | Missed auto-sync | The scanner, set to Alert only, found an import nothing has synced (closes itself once synced) | Open in Explore (a link) · Dismiss |
 | Integration | Sonarr stopped answering (closes itself when it answers) | Dismiss |
 | Scheduler | A background job failed three times in a row (closes itself on success) | Run now · Dismiss |
+| Edited file replaced | A sync replaced a file whose tracks were edited here. Not announced: the sync's own message carries it | Re-apply last edit (a link) · Dismiss |
 
 **Mark as done** on a *Failed*, *Result unknown* or *After a restart* alert
 closes its run as completed and marks its webhooks synced. The transfer keeps

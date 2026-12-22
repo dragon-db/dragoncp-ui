@@ -222,7 +222,11 @@ class AutoScanner:
                     'summary': f"{name} is not connected, so there was nothing to scan."}
 
         try:
-            check = adapter.check()
+            # The service alone, as the sync engine's ready check asks it.
+            # Sonarr's full check also tests its TMDB key, and TMDB being
+            # unreachable must not stop a scan of Sonarr.
+            ask = getattr(adapter, 'check_service', None) or adapter.check
+            check = ask()
         except Exception as error:  # noqa: BLE001
             check = None
             message = str(error)

@@ -46,7 +46,47 @@ other (`QueueManager._overlaps`, decided 2026-10-02). A whole-series copy writes
 every season folder, so it collides with a copy of any one season; two different
 seasons of one show do not, and may copy side by side. Paths are compared whole
 folder by whole folder, so `Example Show` does not collide with
-`Example Show Two`. The cap is `MAX_CONCURRENT_TRANSFERS = 3`.
+`Example Show Two`.
+
+**How many at once (2.4.5).** Three copies over SSH, two on the fast transfer
+server (`QueueManager.slot_limit`, decided 2026-12-22). One copy on the fast
+route already fills the link: measured on 2026-12-15, one stream ran at about
+34 MB/s, and three at once shared the same 34 MB/s at 10 to 18 MB/s each, so
+the first file was ready two to three times later and the disk wrote three
+files in turns. One SSH stream runs at about 9 MB/s, so three of those do
+bring three times as much. Until 2.4.5 the limit was three whatever the route.
+
+The route of a copy is only known once it starts, so the limit goes by what is
+running:
+
+- fast transfers switched off, or not set up
+  (`RemoteDaemonService.switched_on`, read from settings alone): **three**;
+- fast transfers switched on: **two**;
+- fast transfers switched on, two copies running and every one of them over
+  SSH (`transfers.transport` is `ssh` or `ssh_fallback`): **three**. The fast
+  route is plainly not carrying anything, because the server is down or those
+  folders are not ones it publishes. A copy that has a slot and no route
+  written down yet counts as a fast one.
+
+Nothing running is ever stopped to get under the limit: three copies that
+started over SSH finish, and the next one waits for two to end. When a copy
+gives up on the fast route and carries on over SSH, the queue looks again
+(`TransferCoordinator._on_route_fallback`), so a waiting copy starts as soon as
+the last fast one has gone. The same look follows a copy that *starts* over SSH
+with fast transfers switched on (`_after_started`, called after every start
+that worked: first start, resume, retry, start from the queue). Without it,
+three syncs arriving together while the transfer server was down left the third
+queued with a slot free: the first two took their slots before either had a
+route written, both then started over SSH, and nobody asked again until one of
+them finished.
+
+A retry or a resume keeps its row, and the row still said how the try before
+it travelled. `transport` is now cleared when the transfer is put back
+(`_requeue_transfer`, `_resume_transfer`), and when a copy about to start is
+parked for a viewer instead (`_hold_for_playback`), so until rsync starts it counts as a
+copy with no route yet, which is a fast one. `/api/transfers/active` reports the limit in force
+as `queue_status.max_concurrent`, which is what the Transfers page and the
+dashboard show.
 
 ### 2. Admission
 
@@ -150,6 +190,20 @@ transfer can incorrectly see the folder as free.
 - skips a transfer already re-registered as running by a promotion still in flight, so the same queued transfer is never started twice
 - re-checks the folder before promotion
 
+**A transfer waiting for playback is passed over (2.4.5).** Just before a
+promoted transfer starts rsync, the sync engine is asked whether a file it
+replaces is being watched (`TransferCoordinator._hold_for_playback`,
+`SyncEngine.hold_at_launch`). If one is, the transfer gives its slot and its
+folder back, stays `queued` with `queue_reason='playback'` and the sentence
+"Waiting for playback to end before the copy starts. …" as its `progress`, and
+the next waiting transfer is promoted in its place. Both promotion scans and
+the reservations restored at start-up skip such a row
+(`QueueManager.waits_for_playback`), so it never blocks a slot or a folder.
+The engine asks Jellyfin again once a minute and, when nobody is watching or
+Go now is pressed, calls `release_playback_hold`: the reason goes back to
+`slot` and the queue promotes it at its turn. See the
+[sync engine](../sync-engine/README.md#6-queue--wait-for-a-turn).
+
 If a slot wait now collides with a running transfer:
 - it is re-filed from `queue_reason='slot'` to `queue_reason='path'`
 - its `progress` text is updated
@@ -168,20 +222,25 @@ an untracked promotion from bypassing the folder rules.
 
 ### 4. Pause, resume, restart, restore
 
-A pause is not an outcome, so it is handled differently from the rest:
-`TransferCoordinator.pause_transfer()` releases the slot immediately rather than
-waiting for the post-completion watcher, which only polls every few seconds — a
-resume issued inside that window would otherwise be told the queue is full.
-`_post_transfer_completion` then sees the paused status, releases the slot again
-(unregistering twice is harmless) and stops, deliberately leaving notification
-status and backup sorting alone because the transfer is expected to resume.
+A pause is not an outcome, so it is handled differently from the rest. The slot
+and the folder belong to the copy until its rsync has really gone: the watcher
+of that run (`_post_transfer_completion`, woken by the run ending) releases
+them then, and deliberately leaves notification status and backup sorting alone
+because the transfer is expected to resume. `pause_transfer()` waits for that,
+normally under a second, so a transfer can read `paused` for a moment while it
+still holds its slot. Until 2.4.5 the slot was released the moment rsync was
+*asked* to stop, and a queued transfer could be promoted into the folder a
+stopping copy was still writing. A cancelled copy keeps its slot the same way;
+only a cancel of something that is not copying frees it at once.
 
 `TransferCoordinator.resume_transfer()` goes back through
 `QueueManager.register_transfer()`, so a resume respects the concurrency cap and
 cannot collide with a transfer that claimed a colliding folder while it was
 paused. When no slot is free the transfer becomes `queued` again, as a slot
 wait, and is promoted normally; when the folder is taken, the resume is refused
-and the transfer stays paused.
+and the transfer stays paused. A resume pressed while the previous copy is
+still stopping is refused with "The copy is still stopping. Resume again in a
+moment; nothing is lost."
 
 A restart is a new sync in the engine: the safety check runs, then
 `requeue_transfer()` puts the same row through the folder check and the slot
@@ -293,7 +352,7 @@ The full table is in [../webhooks/README.md](../webhooks/README.md).
 | Column | Meaning |
 |---|---|
 | `status` | `pending` (admitted, about to start), `queued` (not allowed to start yet), `running` (rsync active), `paused` (stopped on purpose, partial files kept, expected to resume), `completed`, `failed`, `cancelled` |
-| `queue_reason` | For `queued` rows: `path` (a colliding folder is being written) or `slot` (the concurrency cap). Stored at admission and rewritten when a slot wait is re-filed as a folder wait; added automatically to older databases at start-up |
+| `queue_reason` | For `queued` rows: `path` (a colliding folder is being written), `slot` (the concurrency cap) or `playback` (2.4.5: a file it replaces is being watched). Stored at admission and rewritten when a slot wait is re-filed as a folder wait; added automatically to older databases at start-up |
 | `progress` | The wait in words, e.g. `Waiting in queue...` or the `Queued: Waiting for …` line above |
 | `sync_run_id` | The sync whose Queue stage handed the transfer over |
 

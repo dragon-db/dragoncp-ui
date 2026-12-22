@@ -72,7 +72,7 @@ export interface Transfer {
   paused_at?: string | null;
   created_at?: string;
   /** Why a queued transfer is waiting: a free slot, or the destination path. */
-  queue_reason?: "slot" | "path" | string | null;
+  queue_reason?: "slot" | "path" | "playback" | string | null;
   /** True for transfers created by the simulation tool. */
   is_simulation?: boolean;
   /**
