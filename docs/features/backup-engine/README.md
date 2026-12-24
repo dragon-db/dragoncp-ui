@@ -354,7 +354,10 @@ Explore lists such a version under each of its episodes.
 A range counts for every episode in it: `S01E01-E03` and `S01E01-03` hold
 episodes 1, 2 and 3. A number without an E counts only when it follows the dash
 directly, is higher, and is at most 20 further. `S01E01 - 12 Examples` is one
-episode.
+episode. This is the one reader of episode numbers
+(`services/explore/identity.parse_episode_keys`); the Sync Engine, Explore and
+the media file index read a name the same way (see
+[Sync Engine](../sync-engine/README.md#which-episodes-a-file-holds)).
 
 **A version in use is never deleted.** While a restore or an Undo works on a
 version, auto-delete and manual delete leave it alone and report it in

@@ -1,6 +1,6 @@
 # Sync engine
 
-Last updated: 2026-12-24 (2.4.6: the Backup Engine moves every old file; six changes on the copy side)
+Last updated: 2026-12-24 (2.4.6: the Backup Engine moves every old file; six changes on the copy side; one stricter reader of episode numbers)
 
 Every sync DragonCP performs — a Sonarr or Radarr webhook, the auto-scanner, a
 press of Sync, an Explore plan, a restart, a restore, a simulation — goes
@@ -285,6 +285,44 @@ arrives has the very same name apart from its extension (`.mp4` replaced by
 list for the dry run's counts and for the plan. The stage shows the counts and the lists: files to copy, old versions
 to replace, files only here and kept, and the media files on each side. The
 plan is stored on the run (`options.replace_plan`).
+
+#### Which episodes a file holds
+
+Read from the name by one reader, `services/explore/identity.parse_episode_keys`,
+which the replace plan, Explore, repair, the rename webhook, the media file
+index and the Backup Engine all use. The first `SxxEyy` code leads. A further
+episode counts only when it touches the code:
+
+| Name | Holds |
+|---|---|
+| `S01E01E02`, `S01E01.S01E02`, `S01E01-02` | 1 and 2 |
+| `S01E01-E03`, `S01E01-03` (a dash right between two numbers means "up to") | 1, 2 and 3 |
+| `S01E01 - 12 Examples` (a title that starts with a number) | 1 |
+| `S02E01 - 025 - A Title` (the anime absolute number) | 1 |
+| `S01E01-02v2` (a release version behind a double) | 1 and 2 |
+| `S01E01 - S01E02 - Title` (a code after " - " that is the very next episode) | 1 and 2 |
+| `S01E05 - S01E12 Commentary`, `S01E01 - E10 Things` (a code the title quotes) | the first one only |
+| `S01E01-1080p`, `S01E05-03`, `S01E01-22`, `S01E01-7 Examples`, `S01E05-10-bit` | the first one only |
+
+A bare number behind the dash counts only when it is higher than the one
+before, at most 20 further, written at least as wide (`-07`, not `-7`), and
+not followed by a dash and a word.
+
+A retry that takes over the replacements an earlier try planned reads their
+names again (`replacements.inherit`): a line whose new files no longer hold
+every episode of the old one is dropped, so a plan written before a change of
+this rule is never carried out as it was.
+
+**Changed in 2.4.6 (DCP-69).** Until then a number after " - " was read as a
+second episode, so `S01E01 - 12 Examples` counted as episodes 1 and 12. A sync
+bringing that file would move the library's episode 12 to Backups as
+"replaced", and an old file with such a name was never replaced by a new
+episode 1, which left two files of one episode. A range was read as its two
+ends only (`S01E01-E03` as 1 and 3), so the episode in the middle stayed
+beside the new file. Six of the library's 5,522 series files were read wrongly;
+none is a range today. Rows of the media file index written with the old
+reading are put right at start-up (`DatabaseManager._align_episode_reading`),
+and so is a kept version that counted for an episode it does not hold.
 
 **What the check no longer does (2.4.2).** Until 2.4.2 the real copy mirrored
 the remote folder, and the check stopped a sync that would delete more files

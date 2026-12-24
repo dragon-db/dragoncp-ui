@@ -207,14 +207,34 @@ def inherit(new_plan: Optional[Dict[str, Any]],
     kept = list(new_plan.get('kept') or [])
     replaced = list(new_plan.get('replaced') or [])
     earlier_since = earlier_plan.get('planned_at')
+    dest_folder = os.path.basename((new_plan.get('dest_path') or '').rstrip('/'))
     for item in earlier_plan['replaced']:
         old = item.get('old')
         if old not in kept or not (item.get('since') or earlier_since):
             # Gone, back on the remote server, or planned afresh by this try.
             continue
+        if not _still_covers(item, dest_folder):
+            # Planned when names were read differently (before 2.4.6 a title
+            # that starts with a number counted as a second episode).
+            continue
         replaced.append(dict(item, since=item.get('since') or earlier_since))
         kept.remove(old)
     return dict(new_plan, replaced=replaced, kept=kept)
+
+
+def _still_covers(item: Dict[str, Any], dest_folder: str) -> bool:
+    """Whether the files a planned replacement names still hold every episode of the old one.
+
+    The rule `plan` goes by, asked again of a line an earlier try wrote. A
+    film's line names no episode and is taken as it is.
+    """
+    old = item.get('old') or ''
+    wanted = {(os.path.dirname(old), key) for key in _episodes(old, dest_folder)}
+    if not wanted:
+        return True
+    brought = {(os.path.dirname(name), key) for name in item.get('by') or ()
+               for key in _episodes(name, dest_folder)}
+    return wanted <= brought
 
 
 def is_empty(replace_plan: Optional[Dict[str, Any]]) -> bool:

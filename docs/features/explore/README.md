@@ -5,7 +5,7 @@ difference into a plan you review before anything is written. It replaces the
 old Browse Media page, which walked the remote server and guessed at sync state
 from transfer timestamps.
 
-Last updated: 2026-12-17
+Last updated: 2026-12-24
 
 ## The idea in one paragraph
 
@@ -103,7 +103,12 @@ own device is in [Uploads](../storage/uploads.md).
 2. **A directory walk** does the same locally (~65 ms for 7000 files).
 3. **Episode identity** comes from the `S01E23` anchor. This is what lets an
    upgrade be recognised: the same episode under a different filename is a
-   replacement, not a new file to sit alongside the old one.
+   replacement, not a new file to sit alongside the old one. Which episodes a
+   name holds is one rule for the whole app, see
+   [Sync Engine](../sync-engine/README.md#which-episodes-a-file-holds). A
+   local file that holds several episodes (a double, a range) is replaced only
+   when the plan brings every one of them; when it brings fewer, the new file
+   lands beside it and the plan says so (2.4.6).
 4. **Seasons pair by number, not by folder name** — the library contains both
    `Season 01` and `Season 1`, and `Specials` is season 0.
 5. **Roll-up**: a season with nothing missing and nothing upgraded is Synced;

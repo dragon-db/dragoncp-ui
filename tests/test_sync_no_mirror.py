@@ -37,7 +37,7 @@ from services import transfer_resume
 from services.notification_service import REPLACED_PREFIX
 from services.sync_engine import stages as S
 from services.sync_engine.engine import SETTLE_SECONDS, SyncRequest
-from services.sync_engine.replacements import plan
+from services.sync_engine.replacements import inherit, plan
 from services.sync_engine.units import Unit, settle_destination
 from services.transfer_coordinator import TransferCoordinator
 from services.transfer_service import SSH, TransferRoute, TransferService
@@ -96,6 +96,49 @@ class PlanTests(unittest.TestCase):
         double = 'Example Show - S01E01-E02 - Alpha + Bravo [Bluray-1080p].mkv'
         result = self.series([double], [OLD_E01, E02])
         self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01, E02])
+
+    def test_a_title_that_starts_with_a_number_is_one_episode(self):
+        # "S01E01 - 12 Examples" arriving is episode 1. The library's episode
+        # 12 is not replaced by it.
+        new = 'Example Show - S01E01 - 12 Examples [Bluray-1080p].mkv'
+        e12 = 'Example Show - S01E12 - Lima [WEBDL-1080p].mkv'
+        result = self.series([new], [OLD_E01, e12])
+        self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01])
+        self.assertEqual(result['kept'], [e12])
+
+    def test_an_old_file_whose_title_starts_with_a_number_is_replaced(self):
+        # Read as episodes 1 and 12, it was never covered by a new episode 1
+        # and stayed beside it: two files of one episode.
+        old = 'Example Show - S01E01 - 12 Examples [WEBDL-720p].mkv'
+        result = self.series([NEW_E01], [old])
+        self.assertEqual([item['old'] for item in result['replaced']], [old])
+        self.assertEqual(result['kept'], [])
+
+    def test_a_range_replaces_the_episode_in_its_middle(self):
+        triple = 'Example Show - S01E01-E03 - Alpha + Bravo + Charlie [Bluray-1080p].mkv'
+        e03 = 'Example Show - S01E03 - Charlie [WEBDL-1080p].mkv'
+        result = self.series([triple], [OLD_E01, E02, e03, E11])
+        self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01, E02, e03])
+        self.assertEqual(result['kept'], [E11])
+
+    def test_a_code_the_title_quotes_replaces_nothing_more(self):
+        new = 'Example Show - S01E02 - S01E11 Commentary [Bluray-1080p].mkv'
+        result = self.series([new], [E02, E11])
+        self.assertEqual([item['old'] for item in result['replaced']], [E02])
+        self.assertEqual(result['kept'], [E11])
+
+    def test_a_retry_drops_a_line_planned_when_names_were_read_differently(self):
+        # Before 2.4.6 "S01E01 - 11 Examples" counted as episode 11 too, and a
+        # failed sync may have that on record. Its retry reads the names again.
+        new = 'Example Show - S01E01 - 11 Examples [Bluray-1080p].mkv'
+        earlier = self.series([new], [OLD_E01])
+        earlier['replaced'].append({'old': E11, 'by': [new], 'sidecars': []})
+        retry = self.series([], [OLD_E01, E11])
+
+        result = inherit(retry, earlier)
+
+        self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01])
+        self.assertEqual(result['kept'], [E11])
 
     def test_one_half_arriving_does_not_replace_a_double_episode(self):
         double = 'Example Show - S01E01-E02 - Alpha + Bravo [WEBDL-1080p].mkv'

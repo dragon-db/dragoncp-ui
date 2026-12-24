@@ -1052,7 +1052,9 @@ CREATE TABLE backup_capture_key (
 Normally one row per capture. A double episode (`S01E01E02`) has two, so the one
 stored copy is reachable from both episodes rather than duplicated or findable
 from only the first. Auto-delete reads this too: such a version is only removed
-once it has fallen out of the rule in **every** slot it belongs to.
+once it has fallen out of the rule in **every** slot it belongs to. A row for
+an episode that no video name in the version holds is dropped at start-up
+(`DatabaseManager._align_episode_reading`).
 
 **Indexes:**
 - `idx_backup_capture_key_slot` on `slot_key`
@@ -2673,7 +2675,10 @@ CREATE TABLE media_file (
 - `slot_key` - the key Backups uses for the same episode or film
   (`shows|example_show|S01E01`, `movies|example_film_2024|Y2024`), so every
   old copy in Backups is one lookup; `season`, `episode`, `episode_last`
-  (a double episode's last), `absolute_episode` (anime, when the name has one)
+  (a double episode's or a range's last; rows written before 2.4.6 with a
+  number-first title read as a second episode are put right at start-up,
+  and the links kept versions made to such a row are cleared to be made again),
+  `absolute_episode` (anime, when the name has one)
 - `size`, `mtime` (whole seconds), `inode`, `device` - one `stat`
 - `quick_hash` - SHA-256 of the size and the first and last 1 MiB (the whole
   file under 2 MiB). Changes with every edit, by design.

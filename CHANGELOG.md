@@ -55,6 +55,12 @@ or deletes a kept version. Backups is the shelf; the engine does every move.
 - **A restore that a restart cut short is finished or put back at the next
   start.** If every file had moved, it is completed. If not, the files go back
   where they were, before any waiting sync copies into the folder.
+- **An episode title that starts with a number is one episode.** A file named
+  like "S01E01 - 12 Examples" used to count as episodes 1 and 12, so a sync
+  could set aside the wrong file or leave two files of one episode. Syncs,
+  Explore, renames and Backups now read a name the same way, and a range
+  ("S01E01-E03") counts for every episode in it.
+- **Backups sits under Library in the menu.**
 - **The test server only rehearses.** Every flow runs its checks and records
   what it would do. Nothing kept is moved or deleted there, and auto-delete
   does not run.

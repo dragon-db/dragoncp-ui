@@ -35,7 +35,7 @@ from services.backup_engine.engine import BackupEngine  # noqa: E402
 from services.backup_engine.intake import NOT_ARRIVED, WATCHED  # noqa: E402
 from services.backups import files as file_facts  # noqa: E402
 from services.backups.files import MANIFEST_NAME  # noqa: E402
-from services.backups.identity import certain_episodes  # noqa: E402
+from services.backups.identity import episodes_in_name  # noqa: E402
 from services.backups.layout import BackupPathNotConfigured  # noqa: E402
 from services.backups.service import BackupsService  # noqa: E402
 from services.jellyfin.playback import Verdict  # noqa: E402
@@ -2400,7 +2400,7 @@ class DoubleEpisodeTests(MidSwapCase):
                 ('S01E01-1080p', (1,)), ('S01E01-2024', (1,)), ('S01E01', (1,))):
             with self.subTest(name):
                 self.assertEqual({(key.season, key.episode) for key in
-                                  certain_episodes(f"{SHOW} - {name}.mkv", 1)},
+                                  episodes_in_name(f"{SHOW} - {name}.mkv", 1)},
                                  {(1, number) for number in held})
 
     def test_a_range_takes_the_place_of_the_episode_in_its_middle(self):

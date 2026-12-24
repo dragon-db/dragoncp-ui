@@ -144,14 +144,6 @@ the index. If the folder really was emptied by hand, press "Rebuild index" on
 the Backups page and confirm "Empty the list"; that is the only action that
 accepts an empty folder, and it asks first.
 
-### A file name numbered like "S01E01 - 12 Examples" is read as two episodes — open
-
-The shared episode reader takes a bare number after " - " as a second episode
-when it is higher and close. A handful of library files with an episode title
-that starts with a number are read as a range. The Backup Engine has its own
-stricter reading for kept versions; the Sync Engine's reader is unchanged and
-waits for an operator decision (Nexus `DCP-69`).
-
 ### "Sync again" on a refused Explore sync forgets its replacements — open
 
 An Explore sync whose start was refused keeps no list of the old files it meant

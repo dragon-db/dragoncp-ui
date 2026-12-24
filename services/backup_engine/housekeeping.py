@@ -30,7 +30,7 @@ from models.backup_run import ITEM_DONE
 from security import validate_relative_path
 from services import records
 from services.backups import files as file_facts
-from services.backups.identity import certain_episodes, is_media
+from services.backups.identity import episodes_in_name, is_media
 from services.backups.indexer import GONE, HOLDS, UNKNOWN
 from services.backups.layout import BackupPathNotConfigured, recently_touched, utc_now
 from services.backups.reporting import summarise, summary_line
@@ -1381,7 +1381,7 @@ class HousekeepingMixin:
                 inside = os.listdir(os.path.join(title_dir, below))
             except OSError:
                 continue
-            if any(is_media(n) and wanted in certain_episodes(n) for n in inside):
+            if any(is_media(n) and wanted in episodes_in_name(n) for n in inside):
                 return [below] if below else []
         return [usual]
 

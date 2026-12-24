@@ -689,6 +689,7 @@ class DatabaseManager:
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_placeholder '
                      'ON media_file (media_type) WHERE placeholder = 1')
         self._mark_placeholders(conn)
+        self._align_episode_reading(conn)
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_title '
                      'ON media_file (media_title_id, season, episode)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_slot ON media_file (slot_key)')
@@ -763,6 +764,54 @@ class DatabaseManager:
             flag = 1 if names_placeholder(row[1]) else 0
             if flag != row[2]:
                 conn.execute('UPDATE media_file SET placeholder = ? WHERE id = ?', (flag, row[0]))
+
+    @staticmethod
+    def _align_episode_reading(conn):
+        """Bring what was stored from a file's name in line with how names are read.
+
+        A number that starts an episode's title is no second episode (2.4.6).
+        Rows written before that may say otherwise, in two places:
+
+        - `media_file.episode_last`: a kept version of an episode in between
+          would be linked to the wrong library file. The links already made to
+          such a row are cleared, and the next index check makes them again.
+        - `backup_capture_key`: a kept version would count as a version of an
+          episode it does not hold, and "keep the newest N" would count it.
+
+        Only rows that name more than one episode are read.
+        """
+        from services.explore.identity import parse_episode_keys, season_number_from_folder
+        rows = conn.execute(
+            'SELECT id, rel_path, episode_last FROM media_file WHERE episode_last IS NOT NULL'
+        ).fetchall()
+        for row in rows:
+            parts = (row[1] or '').replace('\\', '/').split('/')
+            hint = season_number_from_folder(parts[1]) if len(parts) >= 3 else None
+            keys = parse_episode_keys(parts[-1], hint)
+            last = keys[-1].episode if len(keys) > 1 else None
+            if last != row[2]:
+                conn.execute('UPDATE media_file SET episode_last = ? WHERE id = ?', (last, row[0]))
+                conn.execute('UPDATE backup_capture_file SET media_file_id = NULL '
+                             'WHERE media_file_id = ?', (row[0],))
+
+        several = conn.execute(
+            'SELECT capture_id FROM backup_capture_key GROUP BY capture_id HAVING COUNT(*) > 1'
+        ).fetchall()
+        for (capture_id,) in several:
+            own = conn.execute('SELECT slot_key, season_number FROM backup_capture '
+                               'WHERE capture_id = ?', (capture_id,)).fetchone()
+            names = [(r[0] or '').replace('\\', '/').rsplit('/', 1)[-1] for r in conn.execute(
+                'SELECT relative_path FROM backup_capture_file '
+                'WHERE capture_id = ? AND is_media = 1', (capture_id,)).fetchall()]
+            if not own or not names:
+                continue
+            held = {str(key) for name in names for key in parse_episode_keys(name, own[1])}
+            for (slot_key,) in conn.execute(
+                    'SELECT slot_key FROM backup_capture_key WHERE capture_id = ?',
+                    (capture_id,)).fetchall():
+                if slot_key != own[0] and (slot_key or '').rsplit('|', 1)[-1] not in held:
+                    conn.execute('DELETE FROM backup_capture_key '
+                                 'WHERE capture_id = ? AND slot_key = ?', (capture_id, slot_key))
 
     def _create_title_tables(self, conn):
         """Renames from Explore (TASK-028): titles, where they came from, who ran what."""

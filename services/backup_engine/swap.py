@@ -37,7 +37,7 @@ from security import PathTraversalError, assert_path_within_bounds, validate_rel
 from services import records
 from services.backups import files as file_facts
 from services.backups.identity import (
-    certain_episodes, episodes_of_version, is_media, is_sidecar, parse_capture_id,
+    episodes_in_name, episodes_of_version, is_media, is_sidecar, parse_capture_id,
 )
 from services.backups.indexer import CARRIED_FIELDS, GONE, HOLDS, UNKNOWN
 from services.backups.layout import LIBRARIES, UNSORTED_DIR
@@ -407,7 +407,7 @@ class SwapMixin:
             if not media and not is_sidecar(name):
                 continue
             if library != 'movies':
-                if not wanted & certain_episodes(name, season):
+                if not wanted & episodes_in_name(name, season):
                     continue
             size, mtime = file_facts.stat_facts(path)
             found.append({'path': path, 'name': name, 'size': size, 'mtime': mtime,
@@ -558,12 +558,12 @@ class SwapMixin:
                     names = []
                 after[folder] = {key for name in names if is_media(name)
                                  and os.path.join(folder, name) not in leaving
-                                 for key in certain_episodes(name, season)}
+                                 for key in episodes_in_name(name, season)}
             after[folder] |= self._episodes_of(version.capture)
         for version in swaps:
             season = (version.capture or {}).get('season_number')
             mine = self._episodes_of(version.capture)
-            held = {entry['name']: certain_episodes(entry['name'], season)
+            held = {entry['name']: episodes_in_name(entry['name'], season)
                     for entry in version.displaced if is_media(entry['name'])}
             if len(mine) > 1 and any(episodes != mine for episodes in held.values()):
                 version.episode_notes.append(

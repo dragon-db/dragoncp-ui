@@ -208,6 +208,16 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(plan['action_count'], 1)
         self.assertEqual(plan['contested_count'], 0)
 
+    def test_a_title_that_starts_with_a_number_is_not_a_rival(self):
+        """ "S01E01 - 12 Examples" is episode 1. It does not stand in the way
+        of episode 12 moving up."""
+        self.placed('Season 01', 'Show - S01E01 - 12 Examples.mkv')
+        self.stranded('Season 01', 'Show - S01E12 - Title.mkv')
+
+        plan = self.repair_service().repair_plan('tvshows', self.SERIES)
+        self.assertEqual(plan['action_count'], 1)
+        self.assertEqual(plan['contested_count'], 0)
+
     # ---- deciding between two copies -------------------------------------
 
     def test_keeping_the_existing_copy_deletes_the_stranded_one_into_backups(self):
