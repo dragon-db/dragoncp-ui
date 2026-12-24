@@ -2,7 +2,7 @@
 """
 The Backups HTTP layer, end to end.
 
-Real service, real index, real files on a temp disk — only auth and the
+Real engine, real index, real files on a temp disk — only auth and the
 transfer queue are stood in for. Mounted on a bare Flask app so the test never
 touches the live database or starts the transfer pipeline.
 
@@ -28,8 +28,10 @@ sys.path.insert(0, str(REPO_ROOT))
 import auth
 import routes.backups as backup_routes
 from models.backup_capture import BackupCapture
+from models.backup_run import BackupRunStore
 from models.database import DatabaseManager
 from models.settings import AppSettings
+from services.backup_engine.engine import BackupEngine
 from services.backups.service import BackupsService
 from services.settings_service import SettingsService
 
@@ -59,11 +61,13 @@ class Config:
 
 
 class Queue:
-    def check_duplicate_destination(self, dest_path, transfer_id=None):
-        return (False, None)
+    """The folder lock a restore takes."""
 
-    def register_transfer(self, transfer_id, dest_path):
-        return (True, 'running')
+    def __init__(self):
+        self.busy = None
+
+    def hold_folder(self, hold_id, dest_path):
+        return (False, self.busy) if self.busy else (True, None)
 
     def unregister_transfer(self, transfer_id, dest_path=None):
         pass
@@ -113,15 +117,27 @@ class BackupRouteTests(unittest.TestCase):
         self.db = DatabaseManager(os.path.join(self.tmp.name, 'routes_test.db'))
         self.captures = BackupCapture(self.db)
         self.transfers = Transfers()
+        # Never the real thing: the engine only rehearses in test mode, and
+        # these tests are about what really happens.
+        env = patch.dict(os.environ, {'TEST_MODE': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
+        self.coordinator = Coordinator()
+        settings = SettingsService(self.config, AppSettings(self.db))
         self.service = BackupsService(
             self.config, self.db, self.captures, self.transfers,
-            coordinator=Coordinator(),
+            coordinator=self.coordinator,
             # The real resolver over a real table — a stand-in here previously
             # answered a method the resolver does not have and hid a crash.
-            settings=SettingsService(self.config, AppSettings(self.db)),
+            settings=settings,
         )
+        self.engine = BackupEngine(BackupRunStore(self.db), self.service, self.config,
+                                   coordinator=self.coordinator, settings=settings,
+                                   db_manager=self.db)
 
-        backup_routes.init_backup_routes(_CoordinatorShim(self.service, self.captures))
+        backup_routes.init_backup_routes(
+            _CoordinatorShim(self.service, self.engine, self.captures))
 
         app = Flask(__name__)
         app.register_blueprint(backup_routes.backups_bp, url_prefix='/api')
@@ -145,17 +161,18 @@ class BackupRouteTests(unittest.TestCase):
     # ---- fixtures ----
 
     def displace(self, filename, transfer_id='transfer_1', size=1024):  # noqa: D401
-        """Put a file where rsync would, then run the sort the same way the
+        """Put a file where rsync would, then settle the copy the way the
         transfer pipeline does."""
-        staging = self.service.staging_dir(transfer_id)
-        os.makedirs(staging, exist_ok=True)
-        with open(os.path.join(staging, filename), 'wb') as handle:
+        tray = self.engine.tray(transfer_id)
+        os.makedirs(tray, exist_ok=True)
+        with open(os.path.join(tray, filename), 'wb') as handle:
             handle.write(b'\0' * size)
         self.transfers.create({
             'transfer_id': transfer_id, 'media_type': 'tvshows',
-            'dest_path': self.season_dir,
+            'dest_path': self.season_dir, 'status': 'completed',
         })
-        self.service.sort_after_transfer(transfer_id)
+        result = self.engine.settle_transfer(transfer_id, 'completed')
+        self.assertEqual(result['versions'], 1, result)
         return self.captures.recent()[0]
 
     def library_file(self, filename, size=2048):
@@ -171,10 +188,15 @@ class BackupRouteTests(unittest.TestCase):
         for path in ('/api/backups/overview', '/api/backups/titles',
                      '/api/backups/slots', '/api/backups/unsorted'):
             self.assertEqual(self.client.get(path).status_code, 401, path)
-        self.assertEqual(self.client.post('/api/backups/rebuild').status_code, 401)
-        self.assertEqual(
-            self.client.post('/api/backups/captures/x/restore', json={}).status_code, 401
-        )
+        for path in ('/api/backups/runs', '/api/backups/runs/x', '/api/backups/engine',
+                     '/api/backups/engine/coverage', '/api/backups/retention',
+                     '/api/backups/for-media?media_type=tvshows&folder=x'):
+            self.assertEqual(self.client.get(path).status_code, 401, path)
+        for path in ('/api/backups/rebuild', '/api/backups/captures/x/restore',
+                     '/api/backups/restore', '/api/backups/restore/plan',
+                     '/api/backups/runs/x/undo', '/api/backups/delete',
+                     '/api/backups/retention/apply'):
+            self.assertEqual(self.client.post(path, json={}).status_code, 401, path)
 
     # ---- browsing ----
 
@@ -186,7 +208,11 @@ class BackupRouteTests(unittest.TestCase):
         self.assertTrue(body['configured'])
         self.assertEqual(body['totals']['capture_count'], 1)
         self.assertEqual(body['totals']['slot_count'], 1)
-        self.assertIn('retention', body)
+        self.assertEqual(body['retention']['keep'], 2)
+        self.assertTrue(body['retention']['in_words'])
+        self.assertEqual(body['breakdown']['by_library'][0]['library'], 'shows')
+        self.assertEqual(body['breakdown']['by_reason'][0]['reason'], 'sync_replace')
+        self.assertIn('sync_replace', body['reasons'])
 
     def test_the_old_addresses_are_gone(self):
         """The retired page's addresses answer 404, not a compatibility shape."""
@@ -263,39 +289,96 @@ class BackupRouteTests(unittest.TestCase):
         plan = self.client.post('/api/backups/captures/nope/plan', json={}).get_json()['plan']
         self.assertIsNotNone(plan['blocked'])
 
+    def test_a_plan_for_several_versions(self):
+        one = self.displace(f"{SHOW} - S01E01 - Old.mkv", 'transfer_1')
+        two = self.displace(f"{SHOW} - S01E02 - Old.mkv", 'transfer_2')
+        body = self.client.post('/api/backups/restore/plan', json={
+            'capture_ids': [one['capture_id'], two['capture_id']]}).get_json()
+        self.assertEqual(body['status'], 'success')
+        self.assertEqual(len(body['plan']['versions']), 2)
+        self.assertEqual(len(body['plan']['operations']), 2)
+        self.assertEqual(
+            self.client.post('/api/backups/restore/plan', json={}).status_code, 400)
+
     # ---- restoring ----
 
-    def test_restore_starts_and_reports_the_transfer(self):
+    def restore(self, capture, **body):
+        return self.client.post(
+            f"/api/backups/captures/{capture['capture_id']}/restore", json=body)
+
+    def test_a_restore_swaps_the_files_and_names_its_run(self):
         capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
-        response = self.client.post(
-            f"/api/backups/captures/{capture['capture_id']}/restore", json={}
-        )
+        self.library_file(f"{SHOW} - S01E01 - New.mkv")
+        response = self.restore(capture)
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
         self.assertEqual(body['status'], 'success')
-        self.assertIn('transfer_id', body)
-        self._settle()
+        self.assertEqual(body['state'], 'completed')
+        self.assertTrue(body['undo']['available'])
+        self.assertEqual(os.listdir(self.season_dir), [f"{SHOW} - S01E01 - Old.mkv"])
 
-        self.assertTrue(
-            os.path.isfile(os.path.join(self.season_dir, f"{SHOW} - S01E01 - Old.mkv"))
-        )
+        # The run is listed, with its seven stages and both files.
+        listed = self.client.get('/api/backups/runs?kind=restore').get_json()
+        self.assertEqual(listed['total'], 1)
+        self.assertEqual(listed['runs'][0]['run_id'], body['run_id'])
+        run = self.client.get(f"/api/backups/runs/{body['run_id']}").get_json()['run']
+        self.assertEqual(len(run['stages']), 7)
+        self.assertEqual(len(run['items']), 2)
+        self.assertEqual(run['events'][-1]['event'], 'run.closed')
+        self.assertEqual(self.client.get('/api/backups/runs/nope').status_code, 404)
+
+        # The version that was swapped out says which runs touched it.
+        detail = self.client.get(
+            f"/api/backups/captures/{body['swapped_into'][0]}").get_json()['capture']
+        self.assertEqual(detail['reason_label'], 'Swapped out by a restore')
+        self.assertEqual([entry['kind'] for entry in detail['runs']], ['restore'])
+
+    def test_an_undo_puts_the_newer_file_back(self):
+        capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
+        self.library_file(f"{SHOW} - S01E01 - New.mkv")
+        run_id = self.restore(capture).get_json()['run_id']
+
+        response = self.client.post(f"/api/backups/runs/{run_id}/undo", json={})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(os.listdir(self.season_dir), [f"{SHOW} - S01E01 - New.mkv"])
+        self.assertIsNotNone(self.captures.get(capture['capture_id']))
+
+        again = self.client.post(f"/api/backups/runs/{run_id}/undo", json={})
+        self.assertEqual(again.status_code, 400)
+        self.assertIn('already undone', again.get_json()['message'])
+        self.assertEqual(
+            self.client.post('/api/backups/runs/nope/undo', json={}).status_code, 400)
+
+    def test_several_versions_restore_as_one_run(self):
+        one = self.displace(f"{SHOW} - S01E01 - Old.mkv", 'transfer_1')
+        two = self.displace(f"{SHOW} - S01E02 - Old.mkv", 'transfer_2')
+        response = self.client.post('/api/backups/restore', json={
+            'capture_ids': [one['capture_id'], two['capture_id']]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(sorted(os.listdir(self.season_dir)),
+                         [f"{SHOW} - S01E01 - Old.mkv", f"{SHOW} - S01E02 - Old.mkv"])
+        self.assertEqual(self.client.get('/api/backups/runs?kind=restore').get_json()['total'], 1)
+        self.assertEqual(self.client.post('/api/backups/restore', json={}).status_code, 400)
+        self.assertEqual(self.client.post('/api/backups/restore',
+                                          json={'capture_ids': 'x'}).status_code, 400)
 
     def test_a_restore_refused_for_a_viewer_says_so_and_can_be_sent_again(self):
         capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
         url = f"/api/backups/captures/{capture['capture_id']}/restore"
         calls = []
 
-        def restore(capture_id, files, ignore_playback=False):
+        def restore(capture_ids, files, ignore_playback=False):
             calls.append(ignore_playback)
             if ignore_playback:
-                return True, 'Restoring', {'transfer_id': 'restore_1'}
+                return True, 'Restored', {'run_id': 'run_1'}
             return False, 'Not restored: it is being watched.', {
-                'playback': 'watched', 'watching': [{'user': 'alex'}]}
+                'run_id': 'run_0', 'playback': 'watched', 'watching': [{'user': 'alex'}]}
 
-        with patch.object(self.service, 'restore', side_effect=restore):
+        with patch.object(self.engine, 'restore', side_effect=restore):
             refused = self.client.post(url, json={})
             self.assertEqual(refused.status_code, 400)
             self.assertEqual(refused.get_json()['plan']['playback'], 'watched')
+            self.assertEqual(refused.get_json()['run_id'], 'run_0')
             # Only a plain `true` means "anyway": nothing else switches the check off.
             self.client.post(url, json={'ignore_playback': 'yes'})
             self.client.post(url, json={'ignore_playback': 1})
@@ -304,17 +387,84 @@ class BackupRouteTests(unittest.TestCase):
 
     def test_restoring_twice_at_once_is_refused(self):
         capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
-        with self.service._lock:
-            self.service._restores_running[capture['capture_id']] = 'busy'
-        try:
-            response = self.client.post(
-                f"/api/backups/captures/{capture['capture_id']}/restore", json={}
-            )
-            self.assertEqual(response.status_code, 400)
-            self.assertIn('already being restored', response.get_json()['message'])
-        finally:
-            with self.service._lock:
-                self.service._restores_running.clear()
+        self.engine._claim([capture['capture_id']], 'another-run')
+        response = self.restore(capture)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('already being restored', response.get_json()['message'])
+
+    def test_a_restore_into_a_busy_folder_is_refused(self):
+        capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
+        self.coordinator.queue_manager.busy = 'transfer_9'
+        response = self.restore(capture)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('transfer_9', response.get_json()['message'])
+        self.assertEqual(os.listdir(self.season_dir), [])
+
+    def test_test_mode_rehearses_a_restore_and_a_delete(self):
+        capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
+        with patch.dict(os.environ, {'TEST_MODE': '1'}):
+            restored = self.restore(capture).get_json()
+            deleted = self.client.post('/api/backups/delete', json={
+                'capture_ids': [capture['capture_id']]}).get_json()
+            single = self.client.post(
+                f"/api/backups/captures/{capture['capture_id']}/delete", json={}).get_json()
+        self.assertTrue(restored['rehearsed'])
+        self.assertEqual(os.listdir(self.season_dir), [])
+        for body in (deleted, single):
+            self.assertTrue(body['rehearsed'])
+            self.assertIn('nothing was deleted', body['message'])
+        self.assertIsNotNone(self.captures.get(capture['capture_id']))
+
+    def test_a_version_in_use_is_not_deleted_and_the_answer_says_why(self):
+        capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
+        capture_id = capture['capture_id']
+        self.engine._claim([capture_id], 'another-run')
+        many = self.client.post('/api/backups/delete', json={'capture_ids': [capture_id]})
+        self.assertEqual(many.status_code, 200)
+        self.assertEqual(many.get_json()['deleted'], [])
+        self.assertEqual(many.get_json()['held_back'][0]['capture_id'], capture_id)
+        self.assertIn('being restored', many.get_json()['message'])
+        single = self.client.post(f"/api/backups/captures/{capture_id}/delete", json={})
+        self.assertEqual(single.status_code, 400)
+        self.assertIn('being restored', single.get_json()['message'])
+        self.assertIsNotNone(self.captures.get(capture_id))
+
+    # ---- what Explore asks ----
+
+    def test_the_run_list_says_which_episode_a_restore_put_back(self):
+        capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
+        self.restore(capture)
+        run = self.client.get('/api/backups/runs?kind=restore').get_json()['runs'][0]
+        self.assertEqual([v['wheres'] for v in run['restored']], [['S01E01']])
+        self.assertNotIn('consumed', run['options'])
+
+    def test_the_kept_versions_of_one_title(self):
+        self.displace(f"{SHOW} - S01E01 - v1.mkv", 'transfer_1')
+        self.displace(f"{SHOW} - S01E01 - v2.mkv", 'transfer_2')
+        self.displace(f"{SHOW} - S01E02 - v1.mkv", 'transfer_3')
+        body = self.client.get(
+            f"/api/backups/for-media?media_type=tvshows&folder={SHOW}").get_json()
+        self.assertEqual(body['status'], 'success')
+        self.assertEqual(body['total'], 3)
+        self.assertEqual(body['episodes']['S01E01']['versions'], 2)
+        self.assertEqual(self.client.get(
+            f"/api/backups/for-media?media_type=tvshows&folder={SHOW}&season=3"
+        ).get_json()['total'], 0)
+        for bad in ('?media_type=tvshows', f"?folder={SHOW}",
+                    '?media_type=tvshows&folder=../x'):
+            self.assertEqual(self.client.get('/api/backups/for-media' + bad).status_code, 400)
+
+    def test_the_engine_describes_its_own_flow(self):
+        self.displace(f"{SHOW} - S01E01 - Old.mkv")
+        flow = self.client.get('/api/backups/engine').get_json()
+        self.assertEqual([s['id'] for s in flow['stages']],
+                         ['receive', 'identify', 'guard', 'move', 'file', 'verify', 'finish'])
+        coverage = self.client.get('/api/backups/engine/coverage').get_json()
+        self.assertEqual(coverage['status'], 'success')
+        self.assertTrue(any(e['name'] == 'run.closed' and e['runs'] for e in coverage['events']))
+        runs = self.client.get('/api/backups/runs?kind=sync&state=completed').get_json()
+        self.assertEqual(runs['total'], 1)
+        self.assertEqual(self.client.get('/api/backups/runs?kind=restore').get_json()['total'], 0)
 
     # ---- managing ----
 
@@ -363,7 +513,7 @@ class BackupRouteTests(unittest.TestCase):
         self.assertFalse(os.path.exists(where), 'the files went too')
         self.assertIsNone(self.captures.get(current['capture_id']))
 
-        self.assertEqual(self.service.rebuild_index()['indexed'], 0,
+        self.assertEqual(self.engine.rebuild_index()['indexed'], 0,
                          'nothing comes back at the next rebuild')
 
     # ---- reclaiming space ----
@@ -474,24 +624,67 @@ class BackupRouteTests(unittest.TestCase):
             '/api/backups/retention/preview', json={'keep': 1, 'grace_hours': 0}
         ).get_json()
         self.assertEqual(body['status'], 'success')
+        self.assertEqual(body['candidate_count'], 0)
         self.assertEqual(self.captures.totals()['capture_count'], 1)
+        self.assertEqual(self.client.post('/api/backups/retention/preview',
+                                          json={'keep': 'lots'}).status_code, 400)
 
-    def _settle(self, timeout=5.0):
-        import time
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            with self.service._lock:
-                if not self.service._restores_running:
-                    return
-            time.sleep(0.02)
-        self.fail('restore did not finish in time')
+    def test_running_the_rule_by_hand_removes_what_it_selects(self):
+        for index in range(3):
+            self.displace(f"{SHOW} - S01E01 - v{index}.mkv", f"transfer_{index}")
+        self.assertEqual(self.captures.totals()['capture_count'], 3)   # all inside the grace
+
+        preview = self.client.post('/api/backups/retention/preview',
+                                   json={'keep': 1, 'grace_hours': 0}).get_json()
+        self.assertEqual(preview['candidate_count'], 2)
+        self.assertEqual(self.captures.totals()['capture_count'], 3)
+
+        body = self.client.post('/api/backups/retention/apply',
+                                json={'keep': 1, 'grace_hours': 0}).get_json()
+        self.assertEqual(body['status'], 'success')
+        self.assertEqual(body['deleted_count'], 2)
+        self.assertEqual(self.captures.totals()['capture_count'], 1)
+        run = self.client.get(f"/api/backups/runs/{body['run_id']}").get_json()['run']
+        self.assertEqual((run['kind'], run['requested_by_kind']), ('auto_delete', 'admin'))
+
+        # Nothing left to remove is an answer, not an error.
+        again = self.client.post('/api/backups/retention/apply',
+                                 json={'keep': 1, 'grace_hours': 0})
+        self.assertEqual(again.status_code, 200)
+        self.assertIn('Nothing was removed', again.get_json()['message'])
+
+    def test_the_new_parts_of_the_rule_save_and_read_back(self):
+        body = self.client.post('/api/backups/retention', json={
+            'keep_movies': 3, 'max_age_days': 90, 'extras_days': 30,
+            'unidentified_days': 14, 'max_gb': 500, 'daily': True}).get_json()
+        self.assertEqual(body['status'], 'success')
+        rule = self.client.get('/api/backups/retention').get_json()['retention']
+        self.assertEqual((rule['keep_movies'], rule['max_age_days'], rule['extras_days'],
+                          rule['unidentified_days'], rule['max_gb'], rule['daily']),
+                         (3, 90, 30, 14, 500, True))
+        self.assertEqual((rule['keep'], rule['grace_hours'], rule['enabled']), (2, 24, True))
+
+    def test_clearing_the_unidentified_bucket(self):
+        tray = self.engine.tray('loose')
+        os.makedirs(tray)
+        with open(os.path.join(tray, 'mystery.bin'), 'wb') as handle:
+            handle.write(b'?' * 10)
+        self.transfers.create({'transfer_id': 'loose', 'media_type': 'tvshows',
+                               'dest_path': os.path.join(self.tmp.name, 'elsewhere'),
+                               'status': 'completed'})
+        self.engine.settle_transfer('loose', 'completed')
+        self.assertEqual(len(self.client.get('/api/backups/unsorted').get_json()['captures']), 1)
+        body = self.client.post('/api/backups/unsorted/delete', json={'confirm': True}).get_json()
+        self.assertEqual(body['deleted_count'], 1)
+        self.assertEqual(self.captures.totals()['capture_count'], 0)
 
 
 class _CoordinatorShim:
     """What routes/backups.py reaches for on the coordinator."""
 
-    def __init__(self, service, capture_model):
+    def __init__(self, service, engine, capture_model):
         self.backups = service
+        self.backup_engine = engine
         self.capture_model = capture_model
 
 if __name__ == '__main__':

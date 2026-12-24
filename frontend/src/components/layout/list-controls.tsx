@@ -65,6 +65,8 @@ export interface FilterChoice {
   label: string;
   /** How many records sit behind this filter, counted server-side. */
   count?: number;
+  /** A quiet second figure after the count, such as their size on disk. */
+  note?: string;
 }
 
 /**
@@ -90,6 +92,7 @@ export function FilterChips({
           <button
             key={choice.value}
             type="button"
+            aria-pressed={selected}
             onClick={() => onChange(choice.value)}
             className={cn(
               // 44px tall on a phone: a thumb, not a pointer, picks the filter.
@@ -108,6 +111,7 @@ export function FilterChips({
                 )}
               >
                 {choice.count}
+                {choice.note && ` · ${choice.note}`}
               </span>
             )}
           </button>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { IconArrowNarrowDown, IconCheck, IconCopy } from "@tabler/icons-react";
+import { IconCheck, IconCopy } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
@@ -113,100 +113,6 @@ export function FullPath({
         {copyable && <CopyButton value={value} />}
       </div>
       {meta && <div className="mt-0.5 text-[11px] text-muted-foreground">{meta}</div>}
-    </div>
-  );
-}
-
-/**
- * Two paths as one statement: what is being written, and what it displaces.
- *
- * A restore is a swap *inside one directory* — almost always the same folder,
- * with only the filename differing. Printing both paths in full buries that one
- * difference in a hundred identical characters, so where the directories match
- * the shared prefix is printed once, dimmed, and only the two filenames are
- * aligned beneath it. The thing that changes is the thing you read.
- *
- * Where the directories genuinely differ — a restore into a folder that has
- * since been reorganised — the fold would hide the very fact worth noticing, so
- * both paths are shown in full instead.
- */
-export function PathSwap({
-  incoming,
-  incomingLabel = "Putting back",
-  incomingMeta,
-  outgoing,
-  outgoingLabel = "Over the file now there",
-  outgoingMeta,
-  emptyNote = "Nothing to replace — this file will be re-added",
-  className,
-}: {
-  incoming: string;
-  incomingLabel?: string;
-  incomingMeta?: string;
-  /** The file being displaced, or null when the slot is empty. */
-  outgoing: string | null;
-  outgoingLabel?: string;
-  outgoingMeta?: string;
-  emptyNote?: string;
-  className?: string;
-}) {
-  const from = splitPath(incoming);
-  const to = outgoing ? splitPath(outgoing) : null;
-  const shared = to !== null && from.dir === to.dir && from.dir !== "";
-
-  if (!outgoing) {
-    return (
-      <div className={cn("min-w-0", className)}>
-        <FullPath label={incomingLabel} value={incoming} meta={incomingMeta} tone="ok" />
-        <p className="mt-1.5 text-[11.5px] text-muted-foreground">{emptyNote}</p>
-      </div>
-    );
-  }
-
-  if (!shared) {
-    return (
-      <div className={cn("min-w-0 space-y-2.5", className)}>
-        <FullPath label={incomingLabel} value={incoming} meta={incomingMeta} tone="ok" />
-        <FullPath label={outgoingLabel} value={outgoing} meta={outgoingMeta} tone="danger" />
-      </div>
-    );
-  }
-
-  return (
-    <div className={cn("min-w-0", className)}>
-      <div className="mb-1 flex items-start gap-1.5">
-        <code className="min-w-0 flex-1 font-mono text-[11px] leading-[1.5] break-all whitespace-pre-wrap text-muted-foreground/70">
-          {from.dir}
-        </code>
-        <CopyButton value={incoming} />
-      </div>
-
-      <div className="space-y-1.5 border-l border-border/70 pl-2.5">
-        <div className="min-w-0">
-          <div className="font-mono text-[9.5px] tracking-[0.14em] text-emerald-400/90 uppercase">
-            {incomingLabel}
-          </div>
-          <code className="font-mono text-[11.5px] leading-[1.5] font-semibold break-all whitespace-pre-wrap text-emerald-200">
-            {from.name}
-          </code>
-          {incomingMeta && <div className="text-[11px] text-muted-foreground">{incomingMeta}</div>}
-        </div>
-
-        <div className="flex items-center gap-1.5 text-muted-foreground/60">
-          <IconArrowNarrowDown className="size-3.5 flex-none" />
-          <span className="font-mono text-[9.5px] tracking-[0.14em] uppercase">writes over</span>
-        </div>
-
-        <div className="min-w-0">
-          <div className="font-mono text-[9.5px] tracking-[0.14em] text-rose-400/90 uppercase">
-            {outgoingLabel}
-          </div>
-          <code className="font-mono text-[11.5px] leading-[1.5] font-semibold break-all whitespace-pre-wrap text-rose-200">
-            {to!.name}
-          </code>
-          {outgoingMeta && <div className="text-[11px] text-muted-foreground">{outgoingMeta}</div>}
-        </div>
-      </div>
     </div>
   );
 }

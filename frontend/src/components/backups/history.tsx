@@ -41,14 +41,14 @@ import { dateTime } from "@/lib/time";
 
 const LENSES: { id: HistoryLens; label: string; hint: string }[] = [
   { id: "all", label: "Everything", hint: "Every backup action, newest first" },
-  { id: "removed", label: "Deleted", hint: "What was removed, by anyone or by the cleanup" },
+  { id: "removed", label: "Deleted", hint: "What was removed, by anyone or by auto-delete" },
   { id: "kept", label: "Kept", hint: "Versions created when a sync or repair replaced a file" },
   { id: "restored", label: "Restored", hint: "Versions put back into the library" },
 ];
 
 const PAGE_SIZE = 25;
 
-export function BackupHistory() {
+export function BackupHistory({ onOpenRun }: { onOpenRun?: (runId: string) => void }) {
   const [lens, setLens] = useState<HistoryLens>("all");
   const [page, setPage] = useState(0);
 
@@ -65,7 +65,7 @@ export function BackupHistory() {
   return (
     <SectionCard
       label="History"
-      description="Every version this system created, restored or deleted — including the ones the automatic cleanup took while nobody was watching."
+      description="Every version this system created, restored or deleted — including the ones auto-delete took while nobody was watching."
       toolbar={
         <div className="flex flex-wrap items-center gap-1">
           {LENSES.map((entry) => (
@@ -118,7 +118,7 @@ export function BackupHistory() {
         <>
           <ul className="divide-y divide-border/50">
             {entries.map((entry) => (
-              <HistoryRow key={entry.id} entry={entry} />
+              <HistoryRow key={entry.id} entry={entry} onOpenRun={onOpenRun} />
             ))}
           </ul>
           {lastPage > 0 && (
@@ -152,7 +152,13 @@ export function BackupHistory() {
   );
 }
 
-function HistoryRow({ entry }: { entry: ActivityEntry }) {
+function HistoryRow({
+  entry,
+  onOpenRun,
+}: {
+  entry: ActivityEntry;
+  onOpenRun?: (runId: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const detail = (entry.detail ?? {}) as HistoryDetail;
   const items = detail.items ?? [];
@@ -198,7 +204,7 @@ function HistoryRow({ entry }: { entry: ActivityEntry }) {
                 "rounded px-1.5 py-px font-mono text-[9.5px] font-bold tracking-[0.05em] uppercase",
                 destructive
                   ? "bg-rose-500/15 text-rose-300"
-                  : entry.action === "backup.restore"
+                  : entry.action === "backup.restore" || entry.action === "backup.undo"
                     ? "bg-emerald-500/15 text-emerald-300"
                     : "bg-muted/70 text-muted-foreground"
               )}
@@ -246,6 +252,19 @@ function HistoryRow({ entry }: { entry: ActivityEntry }) {
           )}
         </div>
       </button>
+
+      {/* Outside the row's own button: the stages and files of what did it. */}
+      {onOpenRun && typeof detail.backup_run === "string" && detail.backup_run && (
+        <div className="-mt-1.5 pb-2.5 pl-[2.625rem]">
+          <button
+            type="button"
+            onClick={() => onOpenRun(detail.backup_run!)}
+            className="text-[11.5px] text-brand-foreground/90 underline underline-offset-2 hover:text-brand-foreground max-sm:py-1.5"
+          >
+            See the run
+          </button>
+        </div>
+      )}
 
       {open && items.length > 0 && (
         <div className="space-y-2 border-t border-border/40 bg-background/40 px-4 py-3">

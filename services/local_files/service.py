@@ -124,8 +124,10 @@ class LocalFiles:
         self.store = store
         self.coordinator = coordinator
         self.media_titles = media_titles
-        #: The Backups service: where a delete puts what it removes.
+        #: The Backup Engine: where a delete puts what it removes.
         self.backups = backups
+        #: One keep run per file manager run that deletes: job id -> session.
+        self._keeps: Dict[str, Any] = {}
         #: Explore's saved comparisons: what the remote server held when it
         #: was last read. Read only, and never a reason to log in over SSH.
         self.snapshots = snapshots
@@ -880,13 +882,14 @@ class LocalFiles:
         aside = sum(step['kept']['aside'] for step in kept)
         if aside:
             plan['warnings'].append({
-                'kind': 'backups_aside', 'level': 'warn',
-                'title': 'Some files cannot be put back from the Backups page',
+                'kind': 'backups_aside', 'level': 'note',
+                'title': 'Some files are kept with the title, not with an episode',
                 'text': f"{_plural(aside, 'file')} that belong to no single episode or "
                         f"film (artwork, .nfo, anything not named like an episode) "
-                        f"{'is' if aside == 1 else 'are'} kept in the Backups folder, but "
-                        f"the Backups page has no button to restore "
-                        f"{'it' if aside == 1 else 'them'}."})
+                        f"{'is' if aside == 1 else 'are'} kept too. Put "
+                        f"{'it' if aside == 1 else 'them'} back from the title's kept "
+                        f"versions in Explore. A file that matches no title at all can "
+                        f"only be taken from the Backups folder by hand."})
         if keeping['keep']:
             plan['warnings'].append({
                 'kind': 'backups_keep', 'level': 'note', 'title': 'How long Backups keeps it',
@@ -924,7 +927,7 @@ class LocalFiles:
                                 'nothing can be kept. Fix that, or choose Delete for good.')
                 return state
             state.update(ready=True, why='', staging=folder)
-            rule = backups.retention.describe()
+            rule = backups.auto_delete_rule()
             if rule.get('enabled'):
                 state['keep'] = int(rule.get('keep') or 0)
         except Exception as error:  # noqa: BLE001 - cannot tell, so do not promise
@@ -1239,6 +1242,13 @@ class LocalFiles:
         except Exception:  # noqa: BLE001 - the run must still close
             log.exception('The file manager run stopped on an error')
         finally:
+            # Every delete of this run was one Backup Engine run: close it.
+            keeping = self._keeps.pop(job['job_id'], None)
+            if keeping is not None:
+                try:
+                    keeping.close()
+                except Exception:  # noqa: BLE001 - the files are kept either way
+                    log.exception('Could not close the Backup Engine run of a delete')
             if job['status'] == RUNNING:
                 job.update(status=DONE, finished_at=self.clock())
                 self._save(job)
@@ -1386,54 +1396,46 @@ class LocalFiles:
     def _do_backup(self, job: Dict[str, Any], step: Dict[str, Any], item: Dict[str, Any]) -> str:
         """Delete by moving into Backups, where it can be put back.
 
-        Each file goes to the Backups staging folder under the path it had in
-        the library, by a rename on the same disk or a checked copy to another
-        one. Backups then files them the way it files what a sync replaces.
-        If anything fails on the way, what was moved is put back.
+        The Backup Engine does the move: each file goes straight into the kept
+        version it belongs to (a rename on the same disk, a checked copy to
+        another one). A file it could not keep is still where it was. All the
+        deletes of one file manager run are one Backup Engine run.
         """
         from services.media_files import recorder
-        backups = self.backups
-        if backups is None or not backups.is_configured():
+        engine = self.backups
+        if engine is None or not engine.is_configured():
             raise Refused('Backups has no folder set any more.', 409)
-        library, src = step['_library'], step['_src']
-        root = self._root(library)
-        ref = backups.removal_ref(job['job_id'])
-        staging = backups.staging_dir(ref)
-        moved: List[Tuple[str, str]] = []
+        src = step['_src']
+        paths: List[str] = []
         links: List[str] = []
-        try:
-            for rel in disk.files_under(src):
-                here = os.path.join(src, rel) if rel else src
-                if os.path.islink(here):
-                    links.append(here)
-                    continue
-                kept_at = os.path.join(staging, os.path.relpath(here, root))
-                os.makedirs(os.path.dirname(kept_at), exist_ok=True)
-                disk.move(here, kept_at, lambda count: self._progress(job, count),
-                          self._stop.is_set)
-                moved.append((here, kept_at))
-        except BaseException:
-            self._put_back(moved)
-            raise
+        for rel in disk.files_under(src):
+            here = os.path.join(src, rel) if rel else src
+            (links if os.path.islink(here) else paths).append(here)
 
-        filed = backups.keep_removed(
-            ref, library, root,
-            f"“{step['label']}” was deleted in Explore; {_plural(len(moved), 'file')} "
-            f"kept and restorable")
-        # What Backups could not file is still in its staging folder: back it goes.
-        unfiled = [(here, kept_at) for here, kept_at in moved
-                   if os.path.lexists(kept_at)]
-        stuck = self._put_back(unfiled)
-        returned = {here for here, _ in unfiled} - set(stuck)
-        if unfiled and not stuck:
-            backups.discard_staging(ref)
-        gone = [here for here, _ in moved if here not in returned]
+        keeping = self._keeps.get(job['job_id'])
+        if keeping is None:
+            from services.backup_engine import stages as backup_stages
+            keeping = engine.keeping(
+                backup_stages.FILE_DELETE, label=f"Deleted in the file manager: {step['label']}",
+                source_ref=job['job_id'],
+                summary=f"“{step['label']}” was deleted in Explore; the files are kept "
+                        f"and restorable")
+            self._keeps[job['job_id']] = keeping
+        filed = keeping.keep(paths, self._stop.is_set)
+        kept = filed.get('kept') or {}
+        gone = [here for here in paths if os.path.normpath(here) in kept]
+        stayed = [here for here in paths if os.path.normpath(here) not in kept]
+        if not gone and stayed and self._stop.is_set():
+            raise disk.Stopped()
+        if filed.get('rehearsed'):
+            raise Refused('Test mode: nothing was moved.', 409)
 
-        for link in links:
-            try:
-                os.unlink(link)
-            except OSError:
-                pass
+        if not stayed:
+            for link in links:
+                try:
+                    os.unlink(link)
+                except OSError:
+                    pass
         if os.path.isdir(src):
             disk.prune_empty(src)
 
@@ -1446,36 +1448,24 @@ class LocalFiles:
                 try:
                     writer.removed(
                         here, actor=actor, summary='Deleted in Explore, kept in Backups',
-                        links={'backup_capture_id': filed['kept'].get(os.path.normpath(here))})
+                        links={'backup_capture_id': kept.get(os.path.normpath(here))})
                 except Exception:  # noqa: BLE001 - history never fails the delete
                     log.exception('Could not record a file manager delete in file history')
         if not os.path.lexists(src):
             self._title_gone(step)
-        item['kept'] = {'restorable': filed['kinds'].get('slot', 0),
-                        'aside': filed['kinds'].get('extras', 0)
-                        + filed['kinds'].get('unsorted', 0)}
-        if returned:
-            return (f"{_plural(len(gone), 'file')} kept in Backups. "
-                    f"{_plural(len(returned), 'file')} could not be filed there and "
-                    f"{'is' if len(returned) == 1 else 'are'} back where "
-                    f"{'it was' if len(returned) == 1 else 'they were'}.")
+        kinds = filed.get('kinds') or {}
+        item['kept'] = {'restorable': kinds.get('slot', 0),
+                        'aside': kinds.get('extras', 0) + kinds.get('unsorted', 0)}
+        if filed.get('run_id'):
+            item['backup_run_id'] = filed['run_id']
+        if stayed:
+            # Not a finished delete: say so, the way a move that left files does.
+            why = (filed.get('failed') or {}).get(os.path.normpath(stayed[0])) or 'not kept'
+            raise OSError(f"{_plural(len(gone), 'file')} kept in Backups, "
+                          f"{_plural(len(stayed), 'file')} could not be kept there and "
+                          f"{'is' if len(stayed) == 1 else 'are'} still where "
+                          f"{'it was' if len(stayed) == 1 else 'they were'}: {why}")
         return f"{_plural(len(gone), 'file')} kept in Backups."
-
-    def _put_back(self, moved: List[Tuple[str, str]]) -> List[str]:
-        """Return files from the Backups staging folder to the library.
-
-        Gives back the library paths that could NOT be returned; those files
-        are still in the staging folder, and the log says where.
-        """
-        stuck = []
-        for here, kept_at in reversed(moved):
-            try:
-                os.makedirs(os.path.dirname(here), exist_ok=True)
-                disk.move(kept_at, here)
-            except Exception:  # noqa: BLE001 - keep going: each file matters
-                log.exception('Could not put %s back; it is still at %s', here, kept_at)
-                stuck.append(here)
-        return stuck
 
     def _title_gone(self, step: Dict[str, Any]) -> None:
         """A title folder is no longer on the disk: the title table lets go of it."""
@@ -1556,7 +1546,10 @@ class LocalFiles:
             job['message'] = (f"Test mode: nothing was changed. "
                               f"{_plural(len(done), 'step')} would have run.")
         elif not done:
-            job['message'] = 'Nothing was changed.'
+            # A step that stopped on an error may have moved some of its files.
+            job['message'] = ('Nothing was changed.' if not failed else
+                              f"{_plural(len(failed), 'step')} stopped on an error and "
+                              f"may be partly done.")
         else:
             job['message'] = self._done_words(action, done)
             others = len(failed) + len(skipped)

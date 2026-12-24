@@ -10,12 +10,11 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from models.backup_capture import BackupCapture  # noqa: E402
 from models.database import DatabaseManager  # noqa: E402
 from models.local_files import DONE, INTERRUPTED, RUNNING, LocalFilesStore  # noqa: E402
-from services.backups.service import BackupsService  # noqa: E402
 from services.local_files import LocalFiles, Refused, disk  # noqa: E402
 from services.local_files.paths import BadPath, clean_name, split  # noqa: E402
+from tests.test_backup_engine import Stack  # noqa: E402
 
 
 class FakeConfig:
@@ -134,13 +133,20 @@ class Base(unittest.TestCase):
         self.config = FakeConfig({'TVSHOW_DEST_PATH': self.tv, 'ANIME_DEST_PATH': self.anime,
                                   'MOVIE_DEST_PATH': self.movies, 'BACKUP_PATH': self.backup})
         self.db = DatabaseManager(os.path.join(base, 'files.db'))
-        # The real Backups over a real folder and a real index: the point of a
-        # delete is that the file can be found there afterwards.
-        self.captures = BackupCapture(self.db)
-        self.backups = BackupsService(self.config, self.db, self.captures, mock.Mock())
+        self.queue = FakeQueue()
+        # The real Backup Engine over a real folder and a real index: the point
+        # of a delete is that the file can be found there afterwards. It reads
+        # test mode from the environment.
+        env = mock.patch.dict(os.environ, {'TEST_MODE': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+        holder = mock.Mock()
+        holder.queue_manager = self.queue
+        self.stack = Stack(base, libraries=self.config, coordinator=holder, db=self.db)
+        self.backups = self.stack.engine
+        self.captures = self.stack.captures
         self.snapshots = FakeSnapshots()
         self.store = LocalFilesStore(self.db)
-        self.queue = FakeQueue()
         self.titles = FakeTitles()
         self.history = FakeHistory()
         patcher = mock.patch('services.media_files.recorder', return_value=self.history)
@@ -162,8 +168,9 @@ class Base(unittest.TestCase):
             test_mode=rehearse, clock=lambda: '2026-12-17T06:00:00Z')
 
     def kept(self):
-        """Every file now in the Backups folder, by name."""
-        return sorted(name for _, _, names in os.walk(self.backup) for name in names)
+        """Every kept file now in the Backups folder, by name (not Backups' own notes)."""
+        return sorted(name for _, _, names in os.walk(self.backup) for name in names
+                      if not name.startswith('.dragoncp-'))
 
     def put(self, root, rel, text='x'):
         full = os.path.join(root, *rel.split('/'))
@@ -1021,7 +1028,7 @@ class DeleteTests(Base):
         self.assertEqual(step['kept'], {'restorable': 2, 'aside': 1, 'links': 0})
         kinds = {w['kind']: w['level'] for w in plan['warnings']}
         self.assertEqual(kinds['to_backups'], 'note')
-        self.assertEqual(kinds['backups_aside'], 'warn')
+        self.assertEqual(kinds['backups_aside'], 'note')
         self.assertEqual(kinds['backups_keep'], 'note')
         # A review looks; it changes nothing.
         self.assertEqual(os.listdir(self.backup), [])
@@ -1108,26 +1115,47 @@ class DeleteTests(Base):
         self.addCleanup(self.config.paths.__setitem__, 'BACKUP_PATH', self.backup)
         return self.service()
 
-    def test_a_file_that_cannot_be_moved_puts_the_others_back(self):
-        self.put(self.tv, 'Example Show/Season 01/Example Show - S01E01 - One.mkv', 'one')
-        self.put(self.tv, 'Example Show/Season 01/Example Show - S01E02 - Two.mkv', 'two')
-        real = disk.move
-        calls = []
+    def test_a_file_that_cannot_be_kept_stays_where_it_was(self):
+        one = 'Example Show - S01E01 - One.mkv'
+        two = 'Example Show - S01E02 - Two.mkv'
+        self.put(self.tv, f'Example Show/Season 01/{one}', 'one')
+        self.put(self.tv, f'Example Show/Season 01/{two}', 'two')
+        from services.backups import files as file_facts
+        real = file_facts.move_file
 
         def move(src, dst, *args, **kwargs):
-            calls.append(src)
-            if len(calls) == 2:
+            if src.endswith(two):
                 raise OSError(errno.EIO, 'Input/output error')
             return real(src, dst, *args, **kwargs)
 
-        with mock.patch('services.local_files.disk.move', side_effect=move):
+        with mock.patch('services.backup_engine.intake.file_facts.move_file', side_effect=move):
             job = self.run_it(self.service(), **self.body('Example Show'))
+        # Each file goes straight into its own kept version, so the one that
+        # moved is restorable and the one that could not is still in the library.
+        self.assertEqual(os.listdir(os.path.join(self.tv, 'Example Show', 'Season 01')), [two])
+        self.assertEqual(self.kept(), [one])
+        self.assertEqual(self.history.removed_files,
+                         [os.path.join(self.tv, 'Example Show', 'Season 01', one)])
+        # And the step is not reported as a finished delete.
         self.assertEqual(job['steps'][0]['status'], 'failed')
-        self.assertEqual(sorted(os.listdir(os.path.join(self.tv, 'Example Show', 'Season 01'))),
-                         ['Example Show - S01E01 - One.mkv', 'Example Show - S01E02 - Two.mkv'])
+        self.assertIn('1 file kept in Backups, 1 file could not be kept there and is '
+                      'still where it was', job['steps'][0]['message'])
+        self.assertEqual(job['message'], '1 step stopped on an error and may be partly done.')
+        version, = self.captures.recent()
+        self.assertEqual(version['reason'], 'file_manager_delete')
+        self.assertEqual(self.stack.store.get(job['steps'][0]['backup_run_id'])['state'],
+                         'partial')
+
+    def test_a_file_someone_is_watching_is_not_deleted(self):
+        path = self.put(self.tv, self.EPISODE + '.mkv')
+        self.stack.guard.watched.add(os.path.normpath(path))
+        job = self.run_it(self.service(), **self.body('Example Show'))
+        self.assertTrue(os.path.isfile(path))
         self.assertEqual(self.kept(), [])
-        self.assertEqual(self.captures.recent(), [])
         self.assertEqual(self.history.removed_files, [])
+        self.assertEqual(job['steps'][0]['status'], 'failed')
+        self.assertIn('someone', job['steps'][0]['message'])
+        self.assertIn('watch', job['steps'][0]['message'])
 
     def test_a_link_is_removed_not_followed_and_not_kept(self):
         keep = self.put(self.outside, 'keep.mkv')

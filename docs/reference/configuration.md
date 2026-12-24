@@ -141,9 +141,19 @@ rename, backup and restore must resolve inside one of them
 | `TVSHOW_DEST_PATH` | Local destination for TV. Also serves the `series` alias (`services/path_service.py:148`). | empty | As above. |
 | `ANIME_DEST_PATH` | Local destination for anime. | empty | As above. |
 | `BACKUP_PATH` | Root of the backup tree: every movie and episode a sync has replaced, grouped by what it is. | **None. Required.** | Unset, transfers refuse to start, resume or restart, and say so. There is deliberately no fallback anywhere — writing to a temporary directory that a restore then refuses to read is what made backups look like they worked and be unrecoverable. See [Backups](../features/backups/README.md). |
-| `BACKUP_RETENTION_KEEP` | How many previous versions of each movie or episode to keep. Older ones are removed once a new one is stored. | `2` (clamped to 1–50) | Pinned versions are never removed, and neither is anything newer than the grace period. |
+| `BACKUP_RETENTION_KEEP` | How many previous versions of each movie or episode to keep. Older ones are removed by auto-delete, which runs after a sync or an Explore download that kept something. | `2` (clamped to 1–50) | Pinned versions are never removed, and neither is anything newer than the grace period, nor a version an available Undo still needs. |
 | `BACKUP_RETENTION_GRACE_HOURS` | How long a newly stored version is protected from the rule above. | `24` | This is what stops an accidental sync immediately pushing the copy you wanted off the end of the list. |
-| `BACKUP_RETENTION_ENABLED` | Set falsey to keep every version forever. | `true` | The backup disk fills. Usage is shown on the Backups page but never acted on automatically. |
+| `BACKUP_RETENTION_ENABLED` | Set falsey to keep every version forever. | `true` | The backup disk fills. "Run now" on the Backups page still works with the rule off. |
+| `BACKUP_RETENTION_KEEP_MOVIES`, `BACKUP_RETENTION_KEEP_SHOWS`, `BACKUP_RETENTION_KEEP_ANIME` | A different "versions to keep" for one library. | `0` (uses `BACKUP_RETENTION_KEEP`) | — |
+| `BACKUP_RETENTION_MAX_AGE_DAYS` | Removes any version older than this, even the last one kept of a file. | `0` (off) | Pinned versions still stay. |
+| `BACKUP_RETENTION_EXTRAS_DAYS` | Removes kept artwork and info files older than this. | `0` (off) | — |
+| `BACKUP_RETENTION_UNSORTED_DAYS` | Removes unidentified files older than this. | `0` (off) | — |
+| `BACKUP_RETENTION_MAX_GB` | Keeps the Backups folder under this size. The oldest versions go first, never the newest one of a file. | `0` (off) | — |
+| `BACKUP_RETENTION_DAILY` | Also applies the rule once a day, not only after a sync. | `false` | — |
+
+All of these are the parts of one rule, the auto-delete rule. What it picks and
+when it runs is in [Backup Engine](../features/backup-engine/README.md#the-auto-delete-rule).
+It never runs in test mode.
 
 ## Authentication and web session
 
@@ -344,7 +354,7 @@ database settings, edited in the dashboard's Storage pop-up:
 
 | Key | What it does | Default when unset | If wrong or missing |
 |---|---|---|---|
-| `TEST_MODE` | Set to `1`, `true`, `yes` or `on` and rsync runs with `--dry-run`, rename webhooks report what they would rename without touching the file (`services/rename_service.py:342`), destination and backup directories are described rather than created, and config writes are skipped (`services/transfer_service.py:497`, `:555`, `:599`; `services/rename_service.py:342`; `services/backups/restore.py`; `config.py:124`). Simulations are exempt from the dry-run so they still move their own fixture bytes. Also turns on verbose Socket.IO logging and permits the unsafe Werkzeug server. | off | Left on in production, every transfer reports success while **no files are actually copied**. The startup log warns `Runtime is using development/test flags`. Path-by-path guarantees are in [test-mode.md](test-mode.md). Every reader goes through `env_flags.test_mode_enabled()`; until this was unified the banner accepted `true` while every safety gate demanded exactly `'1'`, so `TEST_MODE=true` announced test mode and copied and deleted for real. |
+| `TEST_MODE` | Set to `1`, `true`, `yes` or `on` and rsync runs with `--dry-run`, rename webhooks report what they would rename without touching the file (`services/rename_service.py:342`), destination and backup directories are described rather than created, and config writes are skipped (`services/transfer_service.py:497`, `:555`, `:599`; `services/rename_service.py:342`; `config.py:124`), and the Backup Engine rehearses every keep, restore and delete (`services/backup_engine/`). Simulations are exempt from the dry-run so they still move their own fixture bytes. Also turns on verbose Socket.IO logging and permits the unsafe Werkzeug server. | off | Left on in production, every transfer reports success while **no files are actually copied**. The startup log warns `Runtime is using development/test flags`. Path-by-path guarantees are in [test-mode.md](test-mode.md). Every reader goes through `env_flags.test_mode_enabled()`; until this was unified the banner accepted `true` while every safety gate demanded exactly `'1'`, so `TEST_MODE=true` announced test mode and copied and deleted for real. |
 | `FLASK_DEBUG` | Enables Flask debug mode on a direct `python app.py` start and permits the unsafe Werkzeug server (`app.py:510-512`). | off | Never appropriate in production; exposes the interactive debugger. Same startup warning as above. |
 
 These are read by tooling around the app rather than by the backend itself:
@@ -402,6 +412,10 @@ a connector now — rows in `connector`, `connector_secret` and `connector_targe
 | `BACKUP_RETENTION_ENABLED` | `true` | — |
 | `BACKUP_RETENTION_KEEP` | `2` | 1-50 |
 | `BACKUP_RETENTION_GRACE_HOURS` | `24` | 0-720 |
+| `BACKUP_RETENTION_KEEP_MOVIES`, `BACKUP_RETENTION_KEEP_SHOWS`, `BACKUP_RETENTION_KEEP_ANIME` | `0` (off) | 0-50 |
+| `BACKUP_RETENTION_MAX_AGE_DAYS`, `BACKUP_RETENTION_EXTRAS_DAYS`, `BACKUP_RETENTION_UNSORTED_DAYS` | `0` (off) | 0-3650 |
+| `BACKUP_RETENTION_MAX_GB` | `0` (off) | 0-1000000 |
+| `BACKUP_RETENTION_DAILY` | `false` | — |
 | `WEBSOCKET_TIMEOUT_MINUTES` | `30` | 5-60 |
 | `SSH_AUTO_CONNECT` | `true`; Explore opens the SSH session by itself when it needs it ([Explore → The SSH session](../features/explore/README.md#the-ssh-session)) | — |
 | `FAST_TRANSPORT_ENABLED` | `false` | — |

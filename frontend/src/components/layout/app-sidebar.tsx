@@ -82,7 +82,6 @@ const mediaItems: NavItem[] = [
 ];
 
 const systemItems: NavItem[] = [
-  { to: "/backups", label: "Backups", icon: IconArchive },
   { to: "/activity", label: "Activity", icon: IconHistory },
   { to: "/settings", label: "Settings", icon: IconSettings },
 ];
@@ -263,6 +262,19 @@ export function AppSidebar() {
                 >
                   <IconDatabase />
                   <span>Media index</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              {/* Kept old versions of library files: part of the library, so it
+                  sits with it and not under System. */}
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  render={<Link to="/backups" />}
+                  isActive={location.pathname === "/backups"}
+                  onClick={closeMobile}
+                  className={navButton}
+                >
+                  <IconArchive />
+                  <span>Backups</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>

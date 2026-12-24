@@ -19,10 +19,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from models.backup_capture import BackupCapture
 from models.database import DatabaseManager
-from models.transfer import Transfer
-from services.backups.service import BackupsService
 from services.explore.service import ExploreError, ExploreService
 from tests.test_explore_service import MB, FakeConfig, FakeCoordinator, FakeSSH
 
@@ -56,14 +53,10 @@ class RepairTests(unittest.TestCase):
         })
 
         self.db = DatabaseManager(os.path.join(self.tmp.name, 'explore_repair.db'))
-        self.coordinator = FakeCoordinator(self.backup_root)
-
-        # A real BackupsService over a real tree and a real index. The whole
+        # A real Backup Engine over a real tree and a real index. The whole
         # claim of the delete path is that the file is recoverable afterwards,
         # and a stub agreeing that it saved something would not test that.
-        self.coordinator.backups = BackupsService(
-            self.config, self.db, BackupCapture(self.db), Transfer(self.db),
-        )
+        self.coordinator = FakeCoordinator(self.backup_root, config=self.config)
 
     def backup_filenames(self):
         """Every file now sitting in the backup tree, by name."""
@@ -267,6 +260,37 @@ class RepairTests(unittest.TestCase):
         # ...but kept, so the swap can be undone.
         self.assertIn(existing_name, self.backup_filenames())
 
+    # ---- someone is watching ---------------------------------------------
+
+    def test_a_watched_stranded_copy_is_not_removed(self):
+        existing = self.placed('Season 01', 'Show - S01E01 - Title [Bluray-1080p].mkv')
+        stranded = self.stranded('Season 01', 'Show - S01E01 - Title [WEBDL-720p].mkv')
+        self.coordinator.stack.guard.watched.add(
+            os.path.normpath(os.path.join(self.local_root, stranded)))
+        result = self.repair_service().repair_apply(
+            'tvshows', self.SERIES,
+            decisions={stranded: {'choice': 'keep_existing', 'rival': existing}})
+        self.assertEqual(result['deleted_count'], 0)
+        self.assertTrue(self.exists(stranded))
+        self.assertTrue(self.exists(existing))
+        self.assertIn('someone', str(result), 'the reason names who is watching')
+        self.assertEqual(self.backup_filenames(), [])
+
+    def test_a_watched_rival_is_not_replaced(self):
+        existing = self.placed('Season 01', 'Show - S01E01 - Title [WEBDL-720p].mkv')
+        stranded = self.stranded('Season 01', 'Show - S01E01 - Title [Bluray-1080p].mkv')
+        self.coordinator.stack.guard.watched.add(
+            os.path.normpath(os.path.join(self.local_root, existing)))
+        result = self.repair_service().repair_apply(
+            'tvshows', self.SERIES,
+            decisions={stranded: {'choice': 'replace', 'rival': existing}})
+        self.assertEqual((result['moved_count'], result['replaced_count']), (0, 0))
+        # Both stay: the better copy waits where it is for another repair.
+        self.assertTrue(self.exists(existing))
+        self.assertTrue(self.exists(stranded))
+        self.assertIn('someone', str(result), 'the reason names who is watching')
+        self.assertEqual(self.backup_filenames(), [])
+
     def test_a_contested_file_with_no_choice_is_reported_not_guessed(self):
         self.placed('Season 01', 'Show - S01E01 - A [Bluray-1080p].mkv')
         contested = self.stranded('Season 01', 'Show - S01E01 - A [WEBDL-720p].mkv')
@@ -346,8 +370,8 @@ class RepairTests(unittest.TestCase):
         stranded = self.stranded('Season 01', 'Show - S01E01 - A [WEBDL-720p].mkv')
 
         service = self.repair_service()
-        # No backups service behind the coordinator: nowhere to preserve into.
-        del self.coordinator.backups
+        # No Backup Engine behind the coordinator: nowhere to keep it.
+        del self.coordinator.backup_engine
 
         result = service.repair_apply(
             'tvshows', self.SERIES,

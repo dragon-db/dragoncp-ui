@@ -1,31 +1,48 @@
+import { useEffect } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api, { activityApi } from "@/lib/api";
 import { HISTORY_LENS_ACTIONS } from "@/lib/backup-types";
 import type {
+  BackupCatalogue,
+  BackupCoverage,
+  BackupIndex,
   BackupLibrary,
+  BackupReview,
+  BackupRunDetail,
+  BackupRunList,
   BackupsOverview,
   Capture,
   DeletePreview,
   DeleteResult,
   HistoryDetail,
   HistoryLens,
+  IndexCheckResult,
+  LeftoversResult,
+  LinkGroup,
+  MediaVersions,
   RebuildResult,
-  RestorePlan,
-  RetentionResult,
+  RestoreAnswer,
+  RetentionInput,
+  RetentionPreview,
   RetentionRule,
+  RetentionRunResult,
   SeasonSummary,
   SlotDetail,
   SlotSort,
   SlotSummary,
   TitleSummary,
+  UndoAnswer,
+  WatchingStream,
+  VersionComparison,
 } from "@/lib/backup-types";
+import { getSocket } from "@/services/socket";
 import { nowIso } from "@/lib/time";
 
 /**
  * Data for the Backups page.
  *
  * Everything is keyed under `["backups", ...]` so one invalidation after a
- * restore, a prune or a rebuild refreshes the whole screen — these views are
+ * restore, a delete or a rebuild refreshes the whole screen — these views are
  * all projections of the same tree, and letting them drift apart is how a page
  * ends up showing a version that is no longer on disk.
  */
@@ -103,15 +120,44 @@ export function useBackupSlots(filters: {
   });
 }
 
+async function readSlot(slotKey: string) {
+  const params = new URLSearchParams({ slot_key: slotKey });
+  const response = await api.get<{ status: string } & SlotDetail>(`/backups/slot?${params}`);
+  return response.data;
+}
+
 export function useBackupSlot(slotKey: string | null) {
   return useQuery({
     queryKey: [KEY, "slot", slotKey],
-    queryFn: async () => {
-      const params = new URLSearchParams({ slot_key: slotKey! });
-      const response = await api.get<{ status: string } & SlotDetail>(`/backups/slot?${params}`);
-      return response.data;
-    },
+    queryFn: () => readSlot(slotKey!),
     enabled: Boolean(slotKey),
+  });
+}
+
+/**
+ * The newest kept version of each of several items, as ids.
+ *
+ * Only one version of an item can be in the library, so "restore these items"
+ * means the most recent version of each. Read fresh: the list a person ticked
+ * may be a minute old.
+ */
+export function useNewestVersions() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (slotKeys: string[]) => {
+      const slots = await Promise.all(
+        slotKeys.map((slotKey) =>
+          queryClient.fetchQuery({
+            queryKey: [KEY, "slot", slotKey],
+            queryFn: () => readSlot(slotKey),
+            staleTime: 0,
+          })
+        )
+      );
+      return slots
+        .map((slot) => slot.captures[0]?.capture_id)
+        .filter((id): id is string => Boolean(id));
+    },
   });
 }
 
@@ -126,56 +172,260 @@ export function useUnsortedBackups(enabled = false) {
   });
 }
 
-/** Preview only. Never writes — the same planner backs the restore itself. */
-export function usePlanRestore() {
+/**
+ * Everything a restore or an undo changes, in one place.
+ *
+ * Both swap files inside a library, which is what Explore compares and what
+ * the file manager lists, so every view of the library is told as well. A
+ * restore is not a transfer and never appears in Transfers.
+ */
+const TOUCHED_BY_A_SWAP = [KEY, "explore", "library", "local-files", "media-files", "storage"];
+
+function useSwapRefresh() {
+  const queryClient = useQueryClient();
+  return () => {
+    for (const key of TOUCHED_BY_A_SWAP) queryClient.invalidateQueries({ queryKey: [key] });
+  };
+}
+
+/** What a refused restore or undo said about who is watching, if that is why. */
+export function watchingFrom(error: unknown): WatchingStream[] | null {
+  const data = (
+    error as {
+      response?: {
+        data?: {
+          playback?: string;
+          watching?: WatchingStream[];
+          plan?: { playback?: string; watching?: WatchingStream[] };
+        };
+      };
+    }
+  )?.response?.data;
+  if (data?.plan?.playback === "watched") return data.plan.watching ?? [];
+  if (data?.playback === "watched") return data.watching ?? [];
+  return null;
+}
+
+/** Restore one or more versions as one Backup Engine run. */
+export function useRestore() {
+  const refresh = useSwapRefresh();
   return useMutation({
-    mutationFn: async ({ captureId, files }: { captureId: string; files?: string[] }) => {
-      const response = await api.post<{ status: string; plan: RestorePlan }>(
-        `/backups/captures/${captureId}/plan`,
-        files ? { files } : {}
-      );
-      return response.data.plan;
+    mutationFn: async ({
+      captureIds,
+      files,
+      ignorePlayback,
+    }: {
+      captureIds: string[];
+      files?: string[];
+      ignorePlayback?: boolean;
+    }) => {
+      const response = await api.post<RestoreAnswer>("/backups/restore", {
+        capture_ids: captureIds,
+        ...(files && captureIds.length === 1 ? { files } : {}),
+        ...(ignorePlayback ? { ignore_playback: true } : {}),
+      });
+      return response.data;
     },
+    // Refreshed on a refusal too: a refused restore is still a run in the list.
+    onSettled: refresh,
+  });
+}
+
+/** Undo a restore: every file goes back to where it was before it. */
+export function useUndoRestore() {
+  const refresh = useSwapRefresh();
+  return useMutation({
+    mutationFn: async ({ runId, ignorePlayback }: { runId: string; ignorePlayback?: boolean }) => {
+      const response = await api.post<UndoAnswer>(
+        `/backups/runs/${encodeURIComponent(runId)}/undo`,
+        ignorePlayback ? { ignore_playback: true } : {}
+      );
+      return response.data;
+    },
+    onSettled: refresh,
+  });
+}
+
+/* ===== The Backup Engine's runs ===== */
+
+/**
+ * Refresh the run views when the engine says a run changed.
+ *
+ * Realtime is opt-in, so the queries below also poll while something is live;
+ * the socket only makes the same refresh arrive sooner.
+ */
+export function useBackupRunEvents() {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const socket = getSocket();
+    if (!socket) return;
+    const refresh = (keys: string[][]) => {
+      for (const queryKey of keys) queryClient.invalidateQueries({ queryKey });
+    };
+    const runViews = [
+      [KEY, "runs"],
+      [KEY, "run"],
+      [KEY, "coverage"],
+    ];
+    const onRun = (payload?: { run?: { live?: boolean; kind?: string } }) => {
+      const run = payload?.run;
+      if (!run || run.live) return refresh(runViews);
+      // A run that ended changed what is kept. A restore or undo that ended
+      // also changed the library, so every list of it has to be read again.
+      const swap = run.kind === "restore" || run.kind === "undo";
+      refresh(swap ? TOUCHED_BY_A_SWAP.map((key) => [key]) : [[KEY]]);
+    };
+    const onRecord = () => refresh(runViews);
+    const everything = () => refresh([[KEY]]);
+    socket.on("backup_run", onRun);
+    socket.on("backup_run_event", onRecord);
+    socket.on("backup_retention", everything);
+    return () => {
+      socket.off("backup_run", onRun);
+      socket.off("backup_run_event", onRecord);
+      socket.off("backup_retention", everything);
+    };
+  }, [queryClient]);
+}
+
+export interface RunFilters {
+  kind?: string[];
+  state?: string[];
+  search?: string;
+  library?: string | null;
+  title?: string | null;
+  season?: number | null;
+  limit?: number;
+  offset?: number;
+}
+
+export function useBackupRuns(filters: RunFilters, enabled = true) {
+  const { kind, state, search, library, title, season, limit = 50, offset = 0 } = filters;
+  return useQuery({
+    queryKey: [KEY, "runs", kind, state, search, library, title, season, limit, offset],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (kind?.length) params.set("kind", kind.join(","));
+      if (state?.length) params.set("state", state.join(","));
+      if (search) params.set("search", search);
+      if (library) params.set("library", library);
+      if (title) params.set("title", title);
+      if (season !== null && season !== undefined) params.set("season", String(season));
+      params.set("limit", String(limit));
+      params.set("offset", String(offset));
+      const response = await api.get<{ status: string } & BackupRunList>(`/backups/runs?${params}`);
+      return response.data;
+    },
+    enabled,
+    placeholderData: keepPreviousData,
+    // A waiting or working run moves by itself: keep looking while one is shown.
+    refetchInterval: (query) => (query.state.data?.runs.some((run) => run.live) ? 4000 : false),
+  });
+}
+
+export function useBackupRun(runId: string | null) {
+  return useQuery({
+    queryKey: [KEY, "run", runId],
+    queryFn: async () => {
+      const response = await api.get<{ status: string; run: BackupRunDetail }>(
+        `/backups/runs/${encodeURIComponent(runId!)}`
+      );
+      return response.data.run;
+    },
+    enabled: Boolean(runId),
+    refetchInterval: (query) => (query.state.data?.live ? 3000 : false),
+  });
+}
+
+/** The flow as data: stages, kinds of run, states, record names. */
+export function useBackupCatalogue() {
+  return useQuery({
+    queryKey: [KEY, "engine"],
+    queryFn: async () => {
+      const response = await api.get<{ status: string } & BackupCatalogue>("/backups/engine");
+      return response.data;
+    },
+    staleTime: Infinity,
+  });
+}
+
+/** What has really run on this machine, counted from the records. */
+export function useBackupCoverage(enabled = true) {
+  return useQuery({
+    queryKey: [KEY, "coverage"],
+    queryFn: async () => {
+      const response = await api.get<{ status: string } & BackupCoverage>(
+        "/backups/engine/coverage"
+      );
+      return response.data;
+    },
+    enabled,
+    staleTime: 1000 * 30,
+  });
+}
+
+/** One version with its files and every run that touched it. */
+export function useBackupCapture(captureId: string | null) {
+  return useQuery({
+    queryKey: [KEY, "capture", captureId],
+    queryFn: async () => {
+      const response = await api.get<{ status: string; capture: Capture }>(
+        `/backups/captures/${encodeURIComponent(captureId!)}`
+      );
+      return response.data.capture;
+    },
+    enabled: Boolean(captureId),
   });
 }
 
 /**
- * True when a restore was refused because a file it replaces is being watched
- * in Jellyfin. The same request with `ignorePlayback` restores anyway.
+ * A kept file and the file the library holds now, read side by side: length
+ * and every video, audio and subtitle track. Asked only when the comparison
+ * is opened, and kept for the session: neither file changes while it is open.
  */
-export function refusedForPlayback(error: unknown): boolean {
-  const plan = (error as { response?: { data?: { plan?: { playback?: string } } } })?.response?.data
-    ?.plan;
-  return plan?.playback === "watched";
-}
-
-export function useRestoreCapture() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({
-      captureId,
-      files,
-      ignorePlayback,
-    }: {
-      captureId: string;
-      files?: string[];
-      ignorePlayback?: boolean;
-    }) => {
-      const response = await api.post<{ status: string; message: string } & RestorePlan>(
-        `/backups/captures/${captureId}/restore`,
-        { ...(files ? { files } : {}), ...(ignorePlayback ? { ignore_playback: true } : {}) }
+export function useCompareVersion(captureId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: [KEY, "compare", captureId],
+    queryFn: async () => {
+      const response = await api.post<VersionComparison & { status: string }>(
+        `/backups/captures/${encodeURIComponent(captureId!)}/compare`,
+        {}
       );
       return response.data;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [KEY] });
-      // The restore runs as a transfer, so the Transfers views want it too.
-      queryClient.invalidateQueries({ queryKey: ["transfers"] });
-      // A restore swaps a file in the library, which is exactly what Explore
-      // compares against the remote. Invalidated here rather than at the call
-      // site so a restore started from either page tells the same story.
-      queryClient.invalidateQueries({ queryKey: ["explore"] });
+    enabled: enabled && Boolean(captureId),
+    staleTime: 10 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/* ===== Kept versions of one title, for Explore ===== */
+
+/**
+ * Every kept version of one title, with a count per episode.
+ *
+ * One request per open title (or season), never one per row: the list of
+ * episodes reads its markers out of `episodes`.
+ */
+export function useBackupsForMedia(
+  mediaType: string | null | undefined,
+  folder: string | null | undefined,
+  season?: number | null
+) {
+  return useQuery({
+    queryKey: [KEY, "for-media", mediaType, folder, season ?? null],
+    queryFn: async () => {
+      const params = new URLSearchParams({ media_type: mediaType!, folder: folder! });
+      if (season !== null && season !== undefined) params.set("season", String(season));
+      const response = await api.get<{ status: string } & MediaVersions>(
+        `/backups/for-media?${params}`
+      );
+      return response.data;
     },
+    // A folder name with a slash is not one title: nothing to ask about.
+    enabled: Boolean(mediaType && folder && !folder.includes("/")),
+    staleTime: 1000 * 20,
   });
 }
 
@@ -206,6 +456,11 @@ export interface DeleteSelection {
   /** Leave the most recent N of each selected item. */
   keep_newest?: number;
   include_pinned?: boolean;
+  /**
+   * What the review list said about each version (`id → link state`). The
+   * server holds back any whose link has changed since.
+   */
+  seen_links?: Record<string, string>;
 }
 
 /** Reads only. Deleting a backup has no undo, so the numbers come first. */
@@ -240,11 +495,25 @@ export function useDeleteBackups() {
 // preview-then-confirm path (`useDeletePreview` + `useDeleteBackups`) rather
 // than firing a one-click endpoint that erased the whole bucket on a misclick.
 
-/** Persists to the database, so it survives a restart and background threads see it. */
+/** The auto-delete rule as saved, with each part in a sentence. */
+export function useRetentionRule(enabled = true) {
+  return useQuery({
+    queryKey: [KEY, "retention"],
+    queryFn: async () => {
+      const response = await api.get<{ status: string; retention: RetentionRule }>(
+        "/backups/retention"
+      );
+      return response.data.retention;
+    },
+    enabled,
+  });
+}
+
+/** Saved in the database, so it survives a restart and the background job sees it. */
 export function useSaveRetention() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { keep?: number; grace_hours?: number; enabled?: boolean }) => {
+    mutationFn: async (input: RetentionInput) => {
       const response = await api.post<{
         status: string;
         message: string;
@@ -252,25 +521,111 @@ export function useSaveRetention() {
       }>("/backups/retention", input);
       return response.data;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: [KEY] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [KEY] });
+      // The same values are listed under Settings.
+      queryClient.invalidateQueries({ queryKey: ["config"] });
+    },
   });
 }
 
 export function useRebuildIndex() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async () => {
-      const response = await api.post<{ status: string } & RebuildResult>("/backups/rebuild");
+    mutationFn: async (options?: { accept_empty?: boolean }) => {
+      const response = await api.post<{ status: string } & RebuildResult>(
+        "/backups/rebuild",
+        options ?? {}
+      );
       return response.data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: [KEY] }),
   });
 }
 
+/* ===== The index, its links, and what to look at ===== */
+
+export interface IndexFilters {
+  /** A library, or `none` for versions that belong to no library. */
+  library?: string;
+  group?: LinkGroup;
+  state?: string;
+  search?: string;
+}
+
+/**
+ * Every kept version, its files, and where each belongs in the library.
+ *
+ * Asks for the server's largest page: the list is grouped by title, and a page
+ * that ends inside a title would show it with too few versions.
+ */
+export function useBackupIndex(filters: IndexFilters) {
+  const { library, group, state, search } = filters;
+  return useQuery({
+    queryKey: [KEY, "index", library, group, state, search],
+    queryFn: async () => {
+      const params = new URLSearchParams({ limit: "2000" });
+      if (library) params.set("library", library);
+      if (group) params.set("group", group);
+      if (state) params.set("state", state);
+      if (search) params.set("search", search);
+      const response = await api.get<{ status: string } & BackupIndex>(`/backups/index?${params}`);
+      return response.data;
+    },
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Versions with no clean place to go back to, and what is no version at all. */
+export function useBackupReview(enabled = true) {
+  return useQuery({
+    queryKey: [KEY, "review"],
+    queryFn: async () => {
+      const response = await api.get<{ status: string } & BackupReview>("/backups/review");
+      return response.data;
+    },
+    enabled,
+  });
+}
+
+/** Compare the Backups folder with the index now. Moves and deletes no file. */
+export function useCheckBackupIndex() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const response = await api.post<IndexCheckResult>("/backups/check");
+      return response.data;
+    },
+    // Refreshed on a refusal too: the status line then says what went wrong.
+    // Not returned, so the answer shows at once and not after every list is read.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: [KEY] });
+    },
+  });
+}
+
+/** Remove chosen leftovers. The server reads each one again before it does. */
+export function useRemoveLeftovers() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (paths: string[]) => {
+      const response = await api.post<LeftoversResult>("/backups/leftovers/delete", {
+        paths,
+        confirm: true,
+      });
+      return response.data;
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: [KEY] });
+    },
+  });
+}
+
+/** What the rule (as saved, or with these values) would remove now. Reads only. */
 export function useRetentionPreview() {
   return useMutation({
-    mutationFn: async (input: { keep?: number; grace_hours?: number }) => {
-      const response = await api.post<{ status: string } & RetentionResult>(
+    mutationFn: async (input: RetentionInput) => {
+      const response = await api.post<{ status: string } & RetentionPreview>(
         "/backups/retention/preview",
         input
       );
@@ -279,14 +634,12 @@ export function useRetentionPreview() {
   });
 }
 
+/** Run the rule now, by hand. Works even when auto-delete is switched off. */
 export function useRetentionApply() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { keep?: number; grace_hours?: number }) => {
-      const response = await api.post<{ status: string; message: string } & RetentionResult>(
-        "/backups/retention/apply",
-        input
-      );
+    mutationFn: async (input: RetentionInput) => {
+      const response = await api.post<RetentionRunResult>("/backups/retention/apply", input);
       return response.data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: [KEY] }),

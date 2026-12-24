@@ -126,6 +126,48 @@ as an ordinary failure: "Sync failed" on Discord and a *Failed* alert, for a
 result nobody saw. It is now recorded with the same "Result unknown: …"
 sentence, and gets the *Result unknown* alert.
 
+## Backup Engine (2.4.6)
+
+### Production cannot go back to 2.4.5 once 2.4.6 has started
+
+The first start of 2.4.6 writes an info file into every version folder and
+reads each one into the new index. 2.4.5 does not know these files or the new
+columns. Both instances move forward together; there is no way back and none is
+kept.
+
+### A Backups folder emptied on purpose blocks new copies — by design
+
+When the Backups folder exists but holds none of its usual folders while the
+index still lists versions, DragonCP reads it as a disk that is not mounted. It
+refuses to start copies that would need to keep a file and it drops nothing from
+the index. If the folder really was emptied by hand, press "Rebuild index" on
+the Backups page and confirm "Empty the list"; that is the only action that
+accepts an empty folder, and it asks first.
+
+### A file name numbered like "S01E01 - 12 Examples" is read as two episodes — open
+
+The shared episode reader takes a bare number after " - " as a second episode
+when it is higher and close. A handful of library files with an episode title
+that starts with a number are read as a range. The Backup Engine has its own
+stricter reading for kept versions; the Sync Engine's reader is unchanged and
+waits for an operator decision (Nexus `DCP-69`).
+
+### "Sync again" on a refused Explore sync forgets its replacements — open
+
+An Explore sync whose start was refused keeps no list of the old files it meant
+to replace. Pressing "Sync again" copies the new files and leaves the old ones
+beside them. Start the plan again from Explore instead.
+
+### Smaller open points
+
+- A kept file whose name is not valid UTF-8 is restored under a name with a
+  replacement character.
+- Compare on a file that holds two episodes compares against the first match.
+- A version folder added by hand with no info file is listed with the reason
+  "replaced by a sync", the default.
+- After a failed same-name Replace, a retry may keep one extra version of the
+  same file. Nothing is lost; the extra one falls to the keep rule.
+
 ## Syncing
 
 Three entries here are open: the first two, and "A completion watcher can
@@ -531,7 +573,8 @@ What remains:
   empty string is that call's default, not the effective value: the registry
   default and the consuming code both supply a real one. `BACKUP_RETENTION_*`
   is the misleading case — the warning reads as though pruning is off, while
-  `services/backups/retention.py:100-103` treats an empty value as **enabled**.
+  `RetentionPolicy.enabled` in `services/backups/retention.py` treats an empty
+  value as **enabled**.
   `SSH_HOST_KEY_CHECKING`, `SSH_KEY_PATH`, `SSH_KNOWN_HOSTS_FILE`, `TEST_MODE`,
   `SERIES_ANIME_SYNC_WAIT_TIME` and `WEBSOCKET_TIMEOUT_MINUTES` do the same. The
   warnings should either report the resolved value or drop to debug.
@@ -542,12 +585,10 @@ What remains:
 
 ## Realtime
 
-- ~~**Backup restore does not reserve its destination.**~~ Fixed by the backups
-  rework. A restore now registers with `QueueManager` like any transfer, runs in
-  its own thread with progress and logs, and releases the destination on every
-  path out — success, failure and refusal. When the destination is busy or every
-  slot is taken it says so rather than queueing silently, because a restore is
-  watched and parking it invisibly is worse than refusing.
+- ~~**Backup restore does not reserve its destination.**~~ Fixed. From 2.4.6 a
+  restore is a Backup Engine run: it keeps syncs out of the folder while it
+  works and frees it on every way out. When a sync is writing to the folder it
+  says so and changes nothing.
 
 - ~~**`transfer_failed` has a listener and no emitter.**~~ Fixed by deleting the
   helper. Failures arrive as `transfer_complete` carrying `status: "failed"`,
@@ -682,8 +723,9 @@ What remains:
   transfer finishes, and the slot cap, are still exercised only by the
   untracked script.
 - **Three kinds of sync run have no tests** — **verified** 2026-10-05. Nothing
-  in `tests/` exercises a `simulation` run or its deletion at cleanup, a
-  restore's run (`SyncEngine.begin_restore`). Explore's removals-only record
+  in `tests/` exercises a `simulation` run or its deletion at cleanup. (A
+  restore is no longer a sync run from 2.4.6; its tests are in
+  `tests/test_backup_engine.py`.) Explore's removals-only record
   (`SyncEngine.record_finished_run`) had no caller left since 2.4.0, when
   Explore stopped removing files, and was deleted in 2.4.2. The backup and Explore suites run without
   the sync engine and take each service's no-engine path; the simulation suite's

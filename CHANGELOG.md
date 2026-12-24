@@ -11,6 +11,54 @@ Newest first.
 
 ---
 
+## 2.4.6
+
+The Backup Engine: one flow for everything that keeps a file, puts one back
+or deletes a kept version. Backups is the shelf; the engine does every move.
+
+- **One Backup Engine does every keep, restore and delete.** A sync, Explore,
+  a repair, Edit tracks, a delete in the file manager and the Backups page
+  all go through the same seven steps, with the same checks.
+- **Every kept file knows where it came from.** Its library, its full path,
+  its title, season and episode are stored with it, beside the file on disk
+  and in the database.
+- **The new file arrives first, the old one is kept after.** Explore now works
+  the way a sync does: nothing leaves the library until the download is in. A
+  copy that fails or is cancelled leaves every file where it was.
+- **Restore is an instant swap, with Undo.** The file in the library and the
+  kept version change places; nothing is copied through a transfer. Several
+  versions can be restored in one go, all or nothing. Undo swaps them back.
+- **Restores show on Backups and in Explore, not in Transfers.** A restore
+  takes no transfer slot and sends no message. It is refused, with the reason,
+  while a copy is writing to that folder or someone is watching the file.
+- **Auto-delete works as before, with new optional parts.** A keep count per
+  library, a maximum age, ages for artwork and for unidentified files, a size
+  limit and a daily run. All are off until you set them.
+- **Every run is on record.** Backups lists each keep, restore, undo and
+  delete with every step it took, what moved where, and who asked.
+- **The list of kept files always matches the Backups folder.** DragonCP
+  checks the folder at startup, every six hours and when the Backups page
+  opens. A version the list was missing is added; one whose folder is gone is
+  dropped. The live server and the test server now show the same versions.
+- **Every version says whether it can go back.** The new Index tab lists each
+  kept file with its library, path, season and episode, and what the library
+  holds for it now.
+- **A Review tab shows what is worth a look.** Versions with no clean place
+  to go back to, versions that are the very file the library already holds,
+  and leftovers in the Backups folder. Nothing there is removed unless you
+  choose it.
+- **A disk that cannot be read is never treated as empty.** If the Backups
+  folder or a library is offline, or one folder cannot be opened, nothing is
+  dropped from the list, auto-delete removes nothing for that movie or
+  episode, and a restore that a restart cut short waits until the disk is
+  back.
+- **A restore that a restart cut short is finished or put back at the next
+  start.** If every file had moved, it is completed. If not, the files go back
+  where they were, before any waiting sync copies into the folder.
+- **The test server only rehearses.** Every flow runs its checks and records
+  what it would do. Nothing kept is moved or deleted there, and auto-delete
+  does not run.
+
 ## 2.4.5
 
 The sync engine, round two: steadier copies, less waiting, and Jellyfin kept

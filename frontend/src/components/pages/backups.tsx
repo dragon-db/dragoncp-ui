@@ -1,26 +1,47 @@
 import { useMemo, useState } from "react";
+import { useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   IconAlertTriangle,
   IconArchive,
   IconArrowLeft,
+  IconChartBar,
+  IconChecklist,
   IconChevronRight,
   IconClockHour4,
   IconDeviceTv,
+  IconFlask,
   IconFolder,
   IconHistory,
   IconLayoutList,
+  IconListDetails,
+  IconListSearch,
   IconMovie,
   IconPinFilled,
   IconSearch,
   IconSortDescending2,
   IconTrash,
 } from "@tabler/icons-react";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { PageTabsList } from "@/components/layout/page-tabs";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -31,17 +52,17 @@ import { useTestMode } from "@/hooks/useConfig";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/explore-format";
 import {
+  useBackupReview,
+  useBackupRunEvents,
   useBackupSlot,
   useBackupSlots,
   useBackupTitles,
   useBackupsOverview,
   useDeleteBackups,
   useDeletePreview,
+  useNewestVersions,
   usePinCapture,
-  usePlanRestore,
   useRebuildIndex,
-  useRestoreCapture,
-  refusedForPlayback,
   useUnseenRetention,
   useUnsortedBackups,
   markRetentionSeen,
@@ -53,14 +74,22 @@ import {
   type BackupLibrary,
   type Capture,
   type DeletePreview,
-  type RestorePlan,
+  type IndexVersion,
   type SlotSort,
   type SlotSummary,
 } from "@/lib/backup-types";
 import { BackupHistory } from "@/components/backups/history";
+import { IndexView } from "@/components/backups/index-view";
+import { ReviewView } from "@/components/backups/review-view";
+import { VersionFactsPop, type PinTarget } from "@/components/backups/version-facts";
 import { FullPath } from "@/components/layout/full-path";
 import { VersionList } from "@/components/backups/version-list";
-import { RestoreDialog } from "@/components/backups/restore-dialog";
+import { RestorePop } from "@/components/backups/restore-dialog";
+import { RunPop } from "@/components/backups/run-pop";
+import { RunsView } from "@/components/backups/runs-view";
+import { StorageBreakdownCard } from "@/components/backups/storage-breakdown";
+import { AutoDeleteCard, AutoDeletePop } from "@/components/backups/auto-delete";
+import { POP } from "@/components/backups/pop-class";
 import {
   ClearUnsortedButton,
   DeleteDialog,
@@ -70,7 +99,6 @@ import {
   DiskBar,
   HousekeepingActions,
   HousekeepingNotices,
-  RetentionDialog,
 } from "@/components/backups/housekeeping";
 import { day } from "@/lib/time";
 
@@ -78,11 +106,16 @@ import { day } from "@/lib/time";
  * Backups.
  *
  * Shaped like Explore on purpose — titles on the left, contents on the right,
- * details in an inspector — because they are two views of the same library, and
+ * details in a pop-up — because they are two views of the same library, and
  * reading them the same way is most of what makes them one system.
  *
  * The unit here is a slot: one movie, or one episode. Versions stack inside it,
  * newest first, and the library holds the current one.
+ *
+ * Six tabs, six questions: what is kept (Library), where each kept file
+ * belongs (Index), what is worth a look (Review), what the backup engine did
+ * (Runs), where the space goes and what removes it (Storage), and what
+ * happened to versions that are gone (History).
  */
 
 const LIBRARIES = [
@@ -92,24 +125,29 @@ const LIBRARIES = [
 ] as const;
 
 type Pane = "titles" | "slots";
-type Tab = "library" | "history";
+type Tab = "library" | "index" | "review" | "runs" | "storage" | "history";
 
 export function BackupsPage() {
-  const [tab, setTab] = useState<Tab>("library");
+  // Where a link asked to land: a tab, or one run's pop-up on the Runs tab.
+  const asked = useSearch({ from: "/_authenticated/backups" });
+  const [tab, setTab] = useState<Tab>(asked.tab ?? (asked.run ? "runs" : "library"));
   const [library, setLibrary] = useState<BackupLibrary>("shows");
   const [title, setTitle] = useState<string | null>(null);
   const [slotKey, setSlotKey] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [pane, setPane] = useState<Pane>("titles");
-  const [showRetention, setShowRetention] = useState(false);
-  const [restoreTarget, setRestoreTarget] = useState<Capture | null>(null);
-  const [restorePlan, setRestorePlan] = useState<RestorePlan | null>(null);
+  const [showAutoDelete, setShowAutoDelete] = useState(false);
+  // The versions a restore pop-up is open for: one, or several as one run.
+  const [restoreIds, setRestoreIds] = useState<string[] | null>(null);
+  const [runId, setRunId] = useState<string | null>(asked.run ?? null);
+  // The version whose facts are open, from the Index or the Review tab.
+  const [facts, setFacts] = useState<IndexVersion | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sort, setSort] = useState<SlotSort>("recent");
 
   // Two selections, kept apart on purpose: ticking items in the list means
-  // "every version of these", while ticking rows in the inspector means "these
-  // specific versions". Merging them would make one checkbox mean two things.
+  // "these items" (delete every version, or restore the newest of each), while
+  // ticking rows in the pop-up means "these specific versions", to delete.
   const [pickedSlots, setPickedSlots] = useState<Set<string>>(new Set());
   const [pickedVersions, setPickedVersions] = useState<Set<string>>(new Set());
 
@@ -126,14 +164,30 @@ export function BackupsPage() {
   const titles = useBackupTitles(library);
   const slots = useBackupSlots({ library, title, search: search.trim() || undefined, sort });
   const slot = useBackupSlot(slotKey);
+  const review = useBackupReview(Boolean(overview.data?.configured));
   const unsorted = useUnsortedBackups((overview.data?.totals.unsorted_count ?? 0) > 0);
 
-  const planRestore = usePlanRestore();
-  const restore = useRestoreCapture();
+  // Runs move by themselves: a restore finishing changes every list here.
+  useBackupRunEvents();
   const pin = usePinCapture();
+  const newest = useNewestVersions();
   const previewDelete = useDeletePreview();
   const removeMany = useDeleteBackups();
   const rebuild = useRebuildIndex();
+  /** Set when a rebuild was held because the Backups folder looks unmounted. */
+  const [emptyFolder, setEmptyFolder] = useState<{ listed: number; message: string } | null>(null);
+  const runRebuild = (acceptEmpty: boolean) =>
+    rebuild.mutate(acceptEmpty ? { accept_empty: true } : undefined, {
+      onSuccess: (result) => {
+        if (result.status === "needs_confirm") {
+          setEmptyFolder({ listed: result.listed ?? 0, message: result.message });
+          return;
+        }
+        setEmptyFolder(null);
+        toast.success(result.message);
+      },
+      onError: () => toast.error("Could not rebuild the index"),
+    });
 
   /**
    * A title selected under one library means nothing under another, so
@@ -186,55 +240,38 @@ export function BackupsPage() {
     [totals]
   );
 
-  function openRestore(capture: Capture) {
-    setRestoreTarget(capture);
-    setRestorePlan(null);
-    planRestore.mutate(
-      { captureId: capture.capture_id },
-      {
-        onSuccess: setRestorePlan,
-        onError: () => {
-          toast.error("Could not work out what this restore would do");
-          setRestoreTarget(null);
-        },
-      }
-    );
+  /**
+   * Restore several items as one run: the newest version of each one ticked.
+   * Only one version of an item fits in the library, so "these items" can only
+   * mean that; the pop-up then shows every file before anything moves.
+   */
+  function restorePickedSlots() {
+    newest.mutate([...pickedSlots], {
+      onSuccess: (ids) => {
+        if (ids.length) setRestoreIds(ids);
+        else toast.error("None of the ticked items has a version left to restore.");
+      },
+      onError: () => toast.error("Could not read the ticked items."),
+    });
   }
 
-  function confirmRestore(ignorePlayback = false) {
-    if (!restoreTarget) return;
-    setBusyId(restoreTarget.capture_id);
-    restore.mutate(
-      { captureId: restoreTarget.capture_id, ignorePlayback },
-      {
-        onSuccess: (result) => {
-          // A rehearsal does not get a tick. The message says test mode, but a
-          // green success toast is what the eye reads first, and it was the
-          // reason a dry run looked exactly like a real restore.
-          if (result.dry_run) toast.warning(result.message);
-          else toast.success(result.message);
-          setRestoreTarget(null);
-          setRestorePlan(null);
-        },
-        onError: (error: unknown) => {
-          const message =
-            (error as { response?: { data?: { message?: string } } })?.response?.data?.message ??
-            "Restore could not be started";
-          // Someone is watching a file this replaces: the admin may still
-          // decide to go ahead.
-          if (refusedForPlayback(error)) {
-            toast.error(message, {
-              duration: 20000,
-              action: { label: "Restore anyway", onClick: () => confirmRestore(true) },
-            });
-          } else toast.error(message);
-        },
-        onSettled: () => setBusyId(null),
-      }
-    );
+  function closeSlot() {
+    setSlotKey(null);
+    setPickedVersions(new Set());
   }
 
-  function togglePin(capture: Capture) {
+  /** Jump from the storage numbers to one title's versions. */
+  function showTitle(nextLibrary: BackupLibrary, nextTitle: string) {
+    setLibrary(nextLibrary);
+    setTitle(nextTitle);
+    setSlotKey(null);
+    setSearch("");
+    setPane("slots");
+    clearSelection();
+    setTab("library");
+  }
+
+  function togglePin(capture: PinTarget) {
     setBusyId(capture.capture_id);
     pin.mutate(
       { captureId: capture.capture_id, pinned: !capture.pinned },
@@ -270,12 +307,16 @@ export function BackupsPage() {
     if (!pendingDelete) return;
     removeMany.mutate(pendingDelete, {
       onSuccess: (result) => {
-        toast.success(result.message);
+        // A rehearsal does not get a tick: nothing was deleted.
+        if (result.rehearsed) toast.warning(result.message);
+        else toast.success(result.message);
         setPendingDelete(null);
         setDeletePreview(null);
         clearSelection();
-        // The inspector is showing a slot that may no longer have versions.
-        if (slot.data && result.deleted_count >= slot.data.captures.length) setSlotKey(null);
+        if (facts && result.deleted.includes(facts.capture_id)) setFacts(null);
+        // The pop-up is showing a slot that may no longer have versions.
+        if (!result.rehearsed && slot.data && result.deleted_count >= slot.data.captures.length)
+          setSlotKey(null);
       },
       onError: () => toast.error("Could not delete"),
     });
@@ -285,7 +326,7 @@ export function BackupsPage() {
    * The two selections stay apart all the way to the confirmation.
    *
    * Ticking an item in the list means "every version of this"; ticking a row in
-   * the inspector means "this specific version". They used to be summed into
+   * the pop-up means "this specific version". They used to be summed into
    * one bar reading "5 selected" over a permanent deletion, which said neither
    * what would go nor how much. Each now has its own bar, in the place the
    * ticking happens, naming what it will delete.
@@ -306,13 +347,20 @@ export function BackupsPage() {
     );
   }
 
+  /** What the Review tab lists that a person could act on. */
+  const linked = overview.data?.links?.by_group;
+  const reviewCount =
+    (linked?.review?.versions ?? 0) +
+    (linked?.reclaim?.versions ?? 0) +
+    (review.data?.totals.removable_leftovers ?? 0);
+
   const notConfigured = overview.data && !overview.data.configured;
 
   /*
    * The in-app half of "an unattended deletion announces itself".
    *
-   * Retention runs on its own after a sync and takes versions nobody chose to
-   * lose. Discord carries that to wherever the operator is; this carries it to
+   * Auto-delete runs on its own after a sync and takes versions nobody chose
+   * to lose. Discord carries that to wherever the operator is; this carries it to
    * the page they land on when they come back, because the failure this exists
    * to prevent is finding out by noticing an absence weeks later.
    */
@@ -353,42 +401,34 @@ export function BackupsPage() {
         <div className="flex items-center justify-between gap-3">
           <h1 className="font-display text-xl font-semibold">Backups</h1>
           <HousekeepingActions
-            onOpenRetention={() => setShowRetention(true)}
+            onOpenAutoDelete={() => setShowAutoDelete(true)}
             rebuilding={rebuild.isPending}
-            onRebuild={() =>
-              rebuild.mutate(undefined, {
-                onSuccess: (result) => toast.success(result.message),
-                onError: () => toast.error("Could not rebuild the index"),
-              })
-            }
+            onRebuild={() => runRebuild(false)}
           />
         </div>
         <p className="text-[12.5px] text-muted-foreground">
-          Every movie and episode a sync has replaced, newest first. Restoring puts one back and
-          keeps what it replaced.
+          Every file that was replaced, edited or deleted is kept here. Restoring swaps one back in
+          and keeps what was there, and a restore can be undone.
         </p>
         <HousekeepingNotices unsortedCount={overview.data?.totals.unsorted_count ?? 0} />
       </header>
 
       {/*
-        Test mode's one gap, stated where it applies. Restore is rehearsed here
-        like a sync, but deleting and moving act on the backup folder itself —
-        which a test instance mirroring production shares with it. Each of
-        those buttons also asks for a tick before it runs.
+        Test mode on this page, said once: nothing here touches real files.
+        The Backups folder is shared with production, so restore, undo and
+        delete are rehearsed and auto-delete does not run at all.
       */}
       {testMode && (
         <div
           role="note"
-          className="flex items-start gap-3 rounded-xl border border-rose-500/40 bg-rose-500/[0.08] px-4 py-3"
+          className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/[0.08] px-4 py-3"
         >
-          <IconAlertTriangle className="mt-0.5 size-5 flex-none text-rose-400" />
+          <IconFlask className="mt-0.5 size-5 flex-none text-amber-400" />
           <div className="text-[13px]">
-            <div className="font-medium text-rose-300">
-              Test mode is on, but deleting here is real
-            </div>
-            <p className="text-muted-foreground">
-              Restore is only rehearsed. Delete, the retention clean-up and adopting old folders
-              change the real backup folder — production&apos;s too, when it uses the same one.
+            <div className="font-medium text-amber-300">Test mode is on: nothing here is real</div>
+            <p className="text-pretty text-muted-foreground">
+              Restore, undo and delete are only rehearsed, and each rehearsal is written down as a
+              run. Auto-delete does not run. No file in Backups or the library is changed.
             </p>
           </div>
         </div>
@@ -412,12 +452,12 @@ export function BackupsPage() {
           <IconTrash className="mt-0.5 size-5 flex-none text-amber-400" />
           <div className="min-w-0 flex-1 text-[13px]">
             <div className="font-medium text-amber-400">
-              The automatic cleanup deleted {unseenTruncated ? "at least " : ""}
+              Auto-delete removed {unseenTruncated ? "at least " : ""}
               {unseenCount} stored version{unseenCount === 1 ? "" : "s"}
             </div>
             <p className="text-muted-foreground">
-              Nobody asked for this — it ran on its own after a sync to keep the backup disk within
-              its retention rule. The History tab says exactly what went and where it lived.
+              Nobody asked for this. It ran by itself to keep Backups inside the auto-delete rule.
+              The History tab says exactly what went and where it lived.
             </p>
           </div>
           <div className="flex flex-none gap-2">
@@ -437,9 +477,9 @@ export function BackupsPage() {
       </div>
 
       {/*
-        Two questions, two tabs: what is stored right now, and what happened to
-        everything that is not. The second cannot be answered from the first —
-        by the time it is asked, the version is gone.
+        One question per tab: what is stored right now, where each file
+        belongs, what is worth a look, what the engine did, where the space
+        goes, and what happened to versions that are gone.
 
         Rendered through PageTabsList rather than a segmented pill, because the
         app already has exactly one idiom for a page-level switcher and a second
@@ -457,6 +497,15 @@ export function BackupsPage() {
         <PageTabsList
           items={[
             { value: "library", label: "Library", icon: IconArchive },
+            { value: "index", label: "Index", icon: IconListSearch },
+            {
+              value: "review",
+              label: "Review",
+              icon: IconChecklist,
+              count: reviewCount || undefined,
+            },
+            { value: "runs", label: "Runs", icon: IconListDetails },
+            { value: "storage", label: "Storage", icon: IconChartBar },
             {
               value: "history",
               label: "History",
@@ -467,7 +516,45 @@ export function BackupsPage() {
         />
 
         <TabsContent value="history">
-          <BackupHistory />
+          <BackupHistory onOpenRun={setRunId} />
+        </TabsContent>
+
+        <TabsContent value="index">
+          <IndexView overview={overview.data} onOpenVersion={setFacts} />
+        </TabsContent>
+
+        <TabsContent value="review">
+          <ReviewView
+            testMode={testMode}
+            onOpenVersion={setFacts}
+            onDeleteVersions={(ids, seen) =>
+              openDelete(
+                { capture_ids: ids, seen_links: seen },
+                ids.length === 1 ? "1 version" : `${ids.length} versions`
+              )
+            }
+            onOpenRun={setRunId}
+          />
+        </TabsContent>
+
+        <TabsContent value="runs">
+          <RunsView onOpenRun={setRunId} />
+        </TabsContent>
+
+        <TabsContent value="storage" className="flex flex-col gap-4">
+          {overview.data && (
+            <AutoDeleteCard
+              rule={overview.data.retention}
+              testMode={testMode}
+              onOpen={() => setShowAutoDelete(true)}
+            />
+          )}
+          <StorageBreakdownCard
+            breakdown={overview.data?.breakdown}
+            reasons={overview.data?.reasons}
+            total={totals?.total_size ?? 0}
+            onPickTitle={showTitle}
+          />
         </TabsContent>
 
         <TabsContent value="library" className="flex flex-col gap-4 lg:min-h-0 lg:flex-1">
@@ -660,6 +747,11 @@ export function BackupsPage() {
                 <SelectionBar
                   count={pickedSlots.size}
                   noun="item"
+                  onRestore={restorePickedSlots}
+                  restoreLabel={
+                    pickedSlots.size === 1 ? "Restore its newest" : "Restore the newest of each"
+                  }
+                  restoring={newest.isPending}
                   onDelete={deleteSlots}
                   onClear={() => setPickedSlots(new Set())}
                 />
@@ -670,7 +762,7 @@ export function BackupsPage() {
           {(overview.data?.totals.unsorted_count ?? 0) > 0 && unsorted.data && (
             <SectionCard
               label="Unidentified"
-              description="Kept but not recognised. Recoverable by hand today, and re-sortable once the parser improves."
+              description="Kept, but no title could be matched to them. They can still be recovered by hand."
               actions={
                 <ClearUnsortedButton
                   count={unsorted.data.length}
@@ -703,52 +795,53 @@ export function BackupsPage() {
         </TabsContent>
       </Tabs>
 
-      <Sheet open={Boolean(slotKey)} onOpenChange={(open) => !open && setSlotKey(null)}>
-        {/*
-          The width classes carry the same `data-[side=right]:` prefix the sheet's
-          own defaults use. Without it a plain `w-full` never applies: the base
-          sets `data-[side=right]:w-3/4`, which is the more specific selector AND
-          a different key to tailwind-merge, so the caller's width was dropped and
-          the inspector opened at three-quarter width with the page showing behind
-          it. Matching the prefix lets the merge see one width and keep this one.
-        */}
-        <SheetContent
-          side="right"
-          className="gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
-        >
+      <Dialog open={Boolean(slotKey)} onOpenChange={(open) => !open && closeSlot()}>
+        <DialogContent className={cn(POP, "sm:max-w-2xl")}>
           {/*
             The header carries the folder as well as the name. Everything below
-            it acts on files inside one directory, and the panel used to open
-            saying only "Show — S01E02", which is true of every copy of that
-            episode on the disk.
+            it acts on files inside one directory, and "Show — S01E02" alone is
+            true of every copy of that episode on the disk.
           */}
-          <SheetHeader className="gap-1.5 border-b border-border px-4 py-3 pr-12">
-            <SheetTitle className="text-[13.5px] break-all">
+          <DialogHeader className="gap-1.5 border-b border-border px-5 pt-5 pr-12 pb-3">
+            <DialogTitle className="text-[13.5px] break-all">
               {slot.data?.display || "Versions"}
-            </SheetTitle>
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              What the library holds now, and every earlier version kept for it.
+            </DialogDescription>
             {slot.data?.current?.directory && (
               <FullPath label="Library folder" value={slot.data.current.directory} />
             )}
-          </SheetHeader>
+          </DialogHeader>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <VersionList
-              captures={slot.data?.captures ?? []}
-              current={slot.data?.current ?? null}
-              loading={slot.isLoading}
-              busyId={busyId}
-              selected={pickedVersions}
-              onToggle={toggleVersion}
-              onRestore={openRestore}
-              onPin={togglePin}
-              onDelete={(capture) =>
-                openDelete({ capture_ids: [capture.capture_id] }, "this version")
-              }
-            />
+            {slot.isError ? (
+              <SectionEmpty
+                icon={IconArchive}
+                title="No versions left here"
+                hint="They were restored or deleted. The Runs tab says which."
+              />
+            ) : (
+              <VersionList
+                captures={slot.data?.captures ?? []}
+                current={slot.data?.current ?? null}
+                loading={slot.isLoading}
+                busyId={busyId}
+                selected={pickedVersions}
+                onToggle={toggleVersion}
+                onRestore={(capture) => setRestoreIds([capture.capture_id])}
+                onPin={togglePin}
+                onDelete={(capture) =>
+                  openDelete({ capture_ids: [capture.capture_id] }, "this version")
+                }
+                onOpenRun={setRunId}
+              />
+            )}
           </div>
           {/*
-            Docked inside the sheet, not to the viewport: this selection belongs
-            to the item the panel is showing, and a bar floating over the page
-            behind it is what made the two selections look like one.
+            Docked inside the pop-up, not to the viewport: this selection
+            belongs to the item being shown. It deletes only. Two versions of
+            one item cannot both be in the library, so restoring several at
+            once is offered on the list of items instead.
           */}
           <SelectionBar
             count={pickedVersions.size}
@@ -757,22 +850,58 @@ export function BackupsPage() {
             onDelete={deleteVersions}
             onClear={() => setPickedVersions(new Set())}
           />
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
-      <RestoreDialog
-        open={Boolean(restoreTarget)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setRestoreTarget(null);
-            setRestorePlan(null);
-          }
-        }}
-        plan={restorePlan}
-        loading={planRestore.isPending}
-        submitting={restore.isPending}
-        onConfirm={() => confirmRestore()}
+      <VersionFactsPop
+        version={facts}
+        busy={Boolean(facts) && busyId === facts?.capture_id}
+        onClose={() => setFacts(null)}
+        onRestore={(id) => setRestoreIds([id])}
+        onPin={togglePin}
+        onDelete={(id) => openDelete({ capture_ids: [id] }, "this version")}
+        onOpenRun={setRunId}
       />
+
+      <RestorePop
+        captureIds={restoreIds}
+        onClose={() => setRestoreIds(null)}
+        onOpenRun={(id) => {
+          setRestoreIds(null);
+          setRunId(id);
+        }}
+      />
+
+      <RunPop runId={runId} onClose={() => setRunId(null)} onOpenRun={setRunId} />
+
+      <AlertDialog
+        open={emptyFolder !== null}
+        onOpenChange={(open) => !open && !rebuild.isPending && setEmptyFolder(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>The Backups folder looks empty</AlertDialogTitle>
+            <AlertDialogDescription render={<div />} className="space-y-2">
+              <p>{emptyFolder?.message}</p>
+              <p>
+                If the disk is only not mounted, cancel and mount it. Nothing is lost. If you
+                emptied the folder on purpose, the list can be emptied to match: all{" "}
+                {emptyFolder?.listed} entries, with their pins, are removed from the list.
+              </p>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={rebuild.isPending}>Cancel</AlertDialogCancel>
+            <Button
+              variant="destructive"
+              disabled={rebuild.isPending}
+              onClick={() => runRebuild(true)}
+            >
+              Empty the list
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <DeleteDialog
         open={Boolean(pendingDelete)}
@@ -791,11 +920,12 @@ export function BackupsPage() {
       />
 
       {overview.data && (
-        <RetentionDialog
-          open={showRetention}
-          onOpenChange={setShowRetention}
+        <AutoDeletePop
+          open={showAutoDelete}
+          onOpenChange={setShowAutoDelete}
           rule={overview.data.retention}
           testMode={testMode}
+          onOpenRun={setRunId}
         />
       )}
     </div>
@@ -810,7 +940,7 @@ function SlotRow({
   onSelect,
 }: {
   slot: SlotSummary;
-  /** Currently open in the inspector. */
+  /** Currently open in the pop-up. */
   active: boolean;
   /** Ticked for deletion. */
   picked: boolean;

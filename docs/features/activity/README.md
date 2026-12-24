@@ -18,7 +18,7 @@ Primary files: `activity_log.py`, `actor.py`, `models/activity.py`, `routes/acti
 | The Activity screen | `frontend/src/components/pages/activity.tsx` |
 | The person-versus-automation badge | `frontend/src/components/activity/actor-badge.tsx` |
 | Ownership stamped on a run | `models/transfer.py` |
-| Ownership stamped on a restore | `services/backups/service.py` |
+| Ownership stamped on a restore, an undo or any other Backup Engine run | `models/backup_run.py` (`backup_run.requested_by_*`), written by `BackupEngine._open` |
 
 ## How it works
 
@@ -63,7 +63,7 @@ The webhook receivers are a special case: they run inside a request but nobody i
 
 `Transfer.create()` resolves the actor itself. Every path that starts a run funnels through it — the manual one, the webhook receivers, the scheduler, Explore, simulation — so all of them are stamped without each having to remember. A caller that knows better can pass `started_by` explicitly.
 
-Restore is stamped where `restored_at` is written, for the same reason: "who put this back" is asked while looking at the version history, and restore is the one action that overwrites the live library.
+A restore is stamped on its Backup Engine run (`backup_run.requested_by_*`), for the same reason: "who put this back" is asked while looking at a file's history, and a restore changes the live library. Every other engine run is stamped the same way: an undo, a delete, a keep, an auto-delete (as the automation it is).
 
 Both store three columns rather than one. `*_account_id` is the stable identity that survives a rename; `*_name` is the name as it read at the time; `*_kind` separates a person from automation without having to recognise names. A rename therefore does not rewrite history, and old entries stay traceable to the person they belong to.
 
@@ -97,14 +97,14 @@ For the same reason, the store being unset (tests, any context without a databas
 | **Activity** | The whole trail, filterable by person, action family and outcome, with search and paging |
 | **Transfers list** | "by <name>" on each row, as text — this line is for scanning, and a coloured pill per row would compete with the status |
 | **Transfer detail** | "Started by" as a badge, placed first, because when something has gone wrong in the library that is the question being asked |
-| **Backups version list** | Who restored a version, beside the Restored mark |
+| **Backups runs** | Who asked for a restore, an undo or a delete, on the run |
 
 Rows that predate attribution show "not recorded" on the detail, and simply omit
 the fact in the list — better a missing fact than an invented one.
 
 ## Data
 
-One table, `activity`, documented column by column in [../../reference/database-schema.md](../../reference/database-schema.md). Plus three columns on `transfers` (`started_by_*`) and three on `backup_capture` (`restored_by_*`).
+One table, `activity`, documented column by column in [../../reference/database-schema.md](../../reference/database-schema.md). Plus three columns on `transfers` (`started_by_*`) and three on `backup_run` (`requested_by_*`).
 
 ## API
 

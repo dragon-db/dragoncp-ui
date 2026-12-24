@@ -255,50 +255,20 @@ class FakeQueue:
         self.released.append(hold_id)
 
 
-class FakeLayout:
-    def __init__(self, root):
-        self.root = root
+class Config(dict):
+    """The settings as a plain mapping, with the one extra call the Backup Engine makes."""
 
-    def absolute(self, rel):
-        return os.path.join(self.root, rel)
-
-
-class FakeCaptures:
-    def __init__(self):
-        self.rows = {}
-
-    def get(self, capture_id):
-        return self.rows.get(capture_id)
-
-
-class FakeBackups:
-    """Keeps a file the way Backups does: a second name for the same data."""
-
-    def __init__(self, root):
-        self.root = root
-        self.layout = FakeLayout(root)
-        self.captures = FakeCaptures()
-        self.discarded = []
-
-    def capture_library_file(self, library, rel, full, reason):
-        capture_id = f'cap{len(self.captures.rows) + 1}__{reason}'
-        folder = os.path.join(self.root, capture_id)
-        os.makedirs(folder)
-        os.link(full, os.path.join(folder, os.path.basename(full)))
-        self.captures.rows[capture_id] = {'capture_path': capture_id, 'library': library}
-        return True, 'kept', capture_id
-
-    def discard_capture(self, capture_id, because=''):
-        shutil.rmtree(os.path.join(self.root, capture_id), ignore_errors=True)
-        self.captures.rows.pop(capture_id, None)
-        self.discarded.append(capture_id)
-        return True
+    def get_destination_paths(self):
+        return [value for key, value in self.items() if key.endswith('_DEST_PATH') and value]
 
 
 class FakeCoordinator:
-    def __init__(self, backup_root):
+    """The queue's folder lock, and a real Backup Engine over the test's folders."""
+
+    def __init__(self, tmp, config):
+        from tests.test_backup_engine import Stack
         self.queue_manager = FakeQueue()
-        self.backups = FakeBackups(backup_root)
+        self.stack = Stack(tmp, libraries=config, coordinator=self).attach(self)
 
 
 def _srt(path, text):
@@ -336,10 +306,14 @@ class TrackEditFileTests(unittest.TestCase):
                 '--track-name', '0:Forced@GROUP', os.path.join(subs, 'de.srt'),
             ], check=True)
             self.files.append(f'{SHOW}/Season 01/{name}')
-        self.config = {'TVSHOW_DEST_PATH': self.library, 'BACKUP_PATH': self.backup}
+        self.config = Config({'TVSHOW_DEST_PATH': self.library, 'BACKUP_PATH': self.backup})
         self.db = DatabaseManager(os.path.join(self.tmp, 'test.db'))
-        self.coordinator = FakeCoordinator(os.path.join(self.backup, 'kept'))
-        os.makedirs(os.path.join(self.backup, 'kept'))
+        # The engine reads test mode from the environment; the service is told
+        # separately, below.
+        env = patch.dict(os.environ, {'TEST_MODE': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+        self.coordinator = FakeCoordinator(self.tmp, self.config)
         self.test_mode = False
         self.service = TrackEditService(
             self.config, self.db, MediaToolsService(self.config),
@@ -349,6 +323,12 @@ class TrackEditFileTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # ---------------------------------------------------------------- helpers
+
+    def kept_path(self, version, full):
+        """Where Backups holds this version's copy of the file."""
+        return os.path.join(
+            self.coordinator.stack.service.layout.absolute(version['capture_path']),
+            os.path.basename(full))
 
     def recipe(self, **changes):
         base = {'names': {'video': 'clear', 'audio': 'clean', 'subtitles': 'clean'},
@@ -580,8 +560,10 @@ class TrackEditFileTests(unittest.TestCase):
         self.assertEqual(tracks, [('eng', 'English'), ('ger', 'Forced')])
         self.assertIsNone(title)
         self.assertEqual(os.stat(full).st_nlink, 1)
-        kept = os.path.join(self.backup, 'kept', 'cap1__tracks', os.path.basename(full))
-        self.assertEqual(os.path.getsize(kept), size)
+        original, = self.coordinator.stack.versions()
+        self.assertEqual(original['reason'], 'track_edit')
+        self.assertEqual(self.coordinator.stack.kept_files(), [rel])
+        self.assertEqual(os.path.getsize(self.kept_path(original, full)), size)
         self.assertEqual(os.listdir(os.path.join(self.backup, '.track-edits')), [])
 
         st = os.stat(full)
@@ -592,11 +574,30 @@ class TrackEditFileTests(unittest.TestCase):
         self.assertEqual(undo['status'], 'done', undo)
         self.assertEqual(os.path.getsize(full), size)
         self.assertEqual(self.tracks(rel)[1][1], ('fre', 'French'))
-        self.assertEqual(self.coordinator.backups.discarded, ['cap1__tracks'])
+        # The undo is a swap: the original is back, and the edited file is the
+        # version kept now. Nothing was thrown away.
+        edited, = self.coordinator.stack.versions()
+        self.assertEqual(edited['reason'], 'restore_swap')
+        self.assertEqual(edited['swap']['for'], original['capture_id'])
+        self.assertEqual(self.coordinator.stack.kept_files(), [rel])
+        self.assertEqual([(run['kind'], run['state']) for run in self.coordinator.stack.runs()],
+                         [('restore', 'completed'), ('track_edit', 'completed')])
         self.assertEqual(os.stat(full).st_nlink, 1)
         st = os.stat(full)
         self.assertEqual(self.service.edited_sizes('tvshows', [(rel, st.st_size, int(st.st_mtime))]),
                          {})
+
+    def test_a_file_someone_is_watching_is_not_edited(self):
+        watched, other = self.files[0], self.files[1]
+        full = os.path.join(self.library, watched)
+        self.coordinator.stack.guard.watched.add(os.path.normpath(full))
+        before = Path(full).read_bytes()
+        job = self.edit_all(remove=['French|full'])
+        self.assertEqual(Path(full).read_bytes(), before)
+        self.assertIn('someone', json.dumps(job), 'the reason names who is watching')
+        # The other file is edited as asked, and only its original is kept.
+        self.assertEqual(self.coordinator.stack.kept_files(), [other])
+        self.assertEqual(job['done'], 1, job)
 
     # -- a file renamed after its edit (2.4.5) ---------------------------------
     # An edit is recorded against the path the file had then. The file history
@@ -709,7 +710,7 @@ class TrackEditFileTests(unittest.TestCase):
         self.assertEqual({f['status'] for f in job['files']}, {'rehearsed'})
         self.assertFalse(job['can_undo'])
         self.assertEqual([self.tracks(rel) for rel in self.files], before)
-        self.assertEqual(self.coordinator.backups.captures.rows, {})
+        self.assertEqual(self.coordinator.stack.versions(), [])
         with self.db.get_connection() as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM media_edit').fetchone()[0], 0)
 

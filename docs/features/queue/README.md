@@ -1,6 +1,6 @@
 # Queue
 
-Last updated: 2026-10-05
+Last updated: 2026-12-24 (2.4.6: a restore holds its folder; a cut-short restore goes ahead of queued syncs)
 
 Every sync DragonCP runs waits its turn here before rsync starts. The queue
 makes two promises: no two transfers it starts write into the same folder — or
@@ -11,8 +11,8 @@ or is cancelled, the queue starts the next one by itself, the one waiting on
 that folder first. The queue is the Queue stage of the
 [sync engine](../sync-engine/README.md): the engine decides when a transfer is
 handed over, and nothing — a webhook, a press of Sync, a restart or a resume —
-goes around it. A restore never waits: it refuses when its folder is busy or
-every slot is taken.
+goes around it. A restore is not a transfer and takes no slot, but it holds
+its folder while it works and refuses when a transfer is writing there.
 
 ## Where it lives
 
@@ -22,7 +22,7 @@ every slot is taken.
 | Admission (`start_transfer`), re-queueing a restarted row (`requeue_transfer`), starting a promoted transfer (`start_queued_transfer`), pause and resume, the completion watcher | `services/transfer_coordinator.py` |
 | Handing a sync's transfer to the queue, and what each wait says on the sync | `services/sync_engine/engine.py` (`_queue_step`, `before_transfer_start`, `on_transfer_waiting`) |
 | A sync's queued transfer after a DragonCP restart | `services/sync_engine/recovery.py` |
-| A restore taking its folder, or refusing | `services/backups/service.py` (`_reserve`) |
+| A restore, undo or keep holding its folder, or refusing | `services/backup_engine/engine.py` (`_hold`, `_release`), through `QueueManager.hold_folder` |
 | Starting rsync; reattaching to live rsync after a restart | `services/transfer_service.py` |
 | Notification statuses that mirror the queue | `services/sync_engine/engine.py`, `models/webhook.py` |
 | `transfers` rows and the `queue_reason` column | `models/transfer.py`, `models/database.py` |
@@ -225,7 +225,7 @@ an untracked promotion from bypassing the folder rules.
 A pause is not an outcome, so it is handled differently from the rest. The slot
 and the folder belong to the copy until its rsync has really gone: the watcher
 of that run (`_post_transfer_completion`, woken by the run ending) releases
-them then, and deliberately leaves notification status and backup sorting alone
+them then, and deliberately leaves notification status and the Backup Engine's settle alone
 because the transfer is expected to resume. `pause_transfer()` waits for that,
 normally under a second, so a transfer can read `paused` for a moment while it
 still holds its slot. Until 2.4.5 the slot was released the moment rsync was
@@ -248,9 +248,21 @@ check exactly as a new transfer would — `queued` with `path` or `slot`, or
 started with a fresh watcher. Until 2.3.0 a restart started rsync directly,
 outside both checks. See [../transfers/README.md](../transfers/README.md).
 
-A restore (`BackupsService._reserve`) runs the same two checks but never waits:
-when a colliding folder is busy, or every slot is taken, it refuses with a
-message saying which, because someone is watching it.
+A restore is a [Backup Engine](../backup-engine/README.md) run, not a transfer
+(2.4.6). It takes no transfer slot. It holds the folders it changes
+(`QueueManager.hold_folder`), so a sync for them waits and starts by itself
+afterwards, and it never waits itself: when a transfer is writing to one of
+them it refuses with a message naming it, and changes nothing. Undo, an
+Explore repair and a file-manager delete hold their folders the same way.
+
+One hold goes ahead of the queue (2.4.6): putting back a restore or an Undo
+that a restart cut short part-way. A sync that is only **queued** for that
+folder has written nothing, so its reservation is dropped
+(`hold_folder(..., before_queued=True)`, `_drop_waiting_reservations`), the
+files are put back, and the sync starts by itself when the hold is released,
+like any sync behind a hold. A copy that is already running, or another hold,
+is never jumped: then the put-back waits and is tried again at the next pickup.
+No ordinary restore, undo or delete uses this.
 
 ### 5. Start-up and restart recovery
 

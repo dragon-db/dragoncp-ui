@@ -467,6 +467,33 @@ class MediaToolsService:
         finally:
             self._read_locks[side].release()
 
+    def probe_kept(self, full: str) -> Dict[str, Any]:
+        """
+        The same reading for a file kept in Backups, so it can be compared
+        with the file in the library.
+
+        `full` comes from the Backup Engine, which found it in its index; no
+        path from a request reaches this. Read only, on the media server. The
+        reading is not kept in the file table: that table is about library
+        files.
+        """
+        tools, helpers = self._readers_on('local')
+        available = [t for t in tools if t['state'] == 'ok' and t['role'] == 'read']
+        entry = _pick_reader(available, full, None)
+        if entry is None:
+            raise MediaToolsError('No reader is installed on the media server.', 409)
+        if not os.path.isfile(full):
+            raise MediaToolsError('That file is no longer in Backups.', 404)
+        if not self._read_locks['local'].acquire(timeout=REMOTE_READ_TIMEOUT + 10):
+            raise MediaToolsError('Another file is being read on that server. Try again in a '
+                                  'moment.', 429)
+        try:
+            read = self._read_local(entry, self._local_prefix(helpers), full)
+        finally:
+            self._read_locks['local'].release()
+        return {'side': 'local', 'path': os.path.basename(full),
+                'size': os.stat(full).st_size, **read}
+
     def _readers_on(self, side: str) -> Tuple[List[Dict], List[Dict]]:
         """
         The tools on one server: from the last check, else found just now.

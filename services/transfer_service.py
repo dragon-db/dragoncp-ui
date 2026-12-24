@@ -1248,9 +1248,10 @@ class TransferService:
 
             # An Explore run carries an explicit file list. It is a different
             # command shape entirely — no --delete (the plan already decided
-            # what goes, and those files were moved to backup before rsync
-            # started), and no --update/--size-only, which would silently skip
-            # an upgrade whose local copy is newer or the same size.
+            # what goes, and the Backup Engine moves those files once their
+            # replacements have landed), and no --update/--size-only, which
+            # would silently skip an upgrade whose local copy is newer or the
+            # same size.
             explore_files_from = transfer_row.get('explore_files_from')
             if explore_files_from:
                 return self._start_explore_rsync(
@@ -1342,7 +1343,7 @@ class TransferService:
             
             # Start transfer in background
             process = subprocess.Popen(
-                rsync_cmd,
+                transfer_resume.guard_tray(rsync_cmd),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 universal_newlines=True,
@@ -1466,6 +1467,13 @@ class TransferService:
         if route is None:
             route = self.resolve_route(source_path, trailing_slash=True)
 
+        # Files fetched again over a file of the same name (2.4.6). The old
+        # file now stays in the library until the new one lands, and rsync
+        # skips a file whose size and time already match: without this a
+        # "fetch again" of an unchanged file would copy nothing. Explore writes
+        # the marker beside the approved list (`executor.REFETCH_LIST`).
+        refetch = os.path.isfile(os.path.join(os.path.dirname(files_from), 'refetch.txt'))
+
         source = route.source
         if route.is_daemon:
             source, within = split_daemon_source(route.source)
@@ -1496,6 +1504,8 @@ class TransferService:
 
         if mode == 'download':
             rsync_cmd.append("--ignore-existing")
+        elif refetch:
+            rsync_cmd.append("--ignore-times")
 
         rsync_cmd.extend(route.args)
         # With --files-from the source is the ROOT the list is relative to.
@@ -1643,7 +1653,7 @@ class TransferService:
             print(f"🔄 Starting Explore rsync ({mode}): {' '.join(rsync_cmd)}")
 
             process = subprocess.Popen(
-                rsync_cmd,
+                transfer_resume.guard_tray(rsync_cmd),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 universal_newlines=True,
@@ -1697,7 +1707,7 @@ class TransferService:
             print(f"🔄 Starting rsync over SSH: {' '.join(command)}")
             try:
                 process = subprocess.Popen(
-                    command,
+                    transfer_resume.guard_tray(command),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     universal_newlines=True,
@@ -1776,7 +1786,7 @@ class TransferService:
                 print(f"⚠️  Could not log the second pass for {transfer_id}: {error}")
             print(f"🔄 Starting rsync: {' '.join(command)}")
             process = subprocess.Popen(
-                command,
+                transfer_resume.guard_tray(command),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 universal_newlines=True,

@@ -163,19 +163,6 @@ def api_history(media_type, folder):
     })
 
 
-@explore_bp.route('/explore/backups/<media_type>/<path:folder>')
-@require_auth
-@handled
-def api_backups(media_type, folder):
-    """Backed-up copies for this series or season. Restoring one goes through
-    the Backups endpoints, which own the destination matching and the preview."""
-    season = request.args.get('season') or None
-    return jsonify({
-        'status': 'success',
-        'backups': explore_service.backups(media_type, folder, season),
-    })
-
-
 # --- repair ----------------------------------------------------------------
 
 @explore_bp.route('/explore/repair/<media_type>/<path:folder>')

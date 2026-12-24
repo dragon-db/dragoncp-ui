@@ -51,7 +51,8 @@ name before it will run.
 #### Backups
 - The actions panel lists what earlier syncs moved aside for whatever you are
   looking at, so you can see a replaced episode is still recoverable
-- Read-only here; restoring is done on the Backups page
+- Restore works here too: an instant swap, with Undo. The Backups page shows
+  the same versions
 
 ### 5. Monitor Transfers
 - Real-time progress updates via WebSocket

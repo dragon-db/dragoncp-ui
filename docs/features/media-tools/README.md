@@ -97,8 +97,8 @@ An empty library is not a tool problem. Its row says "No video file found"
 and the card can still be green.
 
 On the media server each sample also says whether DragonCP could write to the
-file, and whether a backup shares its data through a hard link. Track edits
-will need both answers. Nothing writes yet.
+file, and whether the file has another hard link on the disk. Track edits
+use both answers.
 
 ### 3. When a check runs
 
@@ -227,8 +227,8 @@ red, and per file what will happen:
 
 | Per file | When | How |
 | --- | --- | --- |
-| **Names only** | Names or the title change | `mkvpropedit` in place, by track UID. Seconds per season. The size normally stays the same (files made by mkvmerge reserve room in the header) |
-| **Rewrite** | A track is removed, or a backup shares the file's data (link count above 1) | `mkvmerge` writes a new file (removed subtitles left out, new names and title set in the same pass), on the backup disk's work folder `BACKUP_PATH/.track-edits/<job>/` when that is the same disk, else beside the file. It is checked (the kept tracks in order, same types and languages, the new names, length within 1.5 s), the original is kept in Backups, then the new file takes the original's place in one rename |
+| **Names only** | Names or the title change | `mkvpropedit` in place, by track UID. Seconds per season. The size normally stays the same (files made by mkvmerge reserve room in the header). Nothing goes to Backups, but the edit is written down as a Backup Engine run of kind `track_rename` (`note_in_place_edit`), so the file's story has no gap |
+| **Rewrite** | A track is removed, or the file has another hard link on the disk (link count above 1) | `mkvmerge` writes a new file (removed subtitles left out, new names and title set in the same pass), on the backup disk's work folder `BACKUP_PATH/.track-edits/<job>/` when that is the same disk, else beside the file. It is checked (the kept tracks in order, same types and languages, the new names, length within 1.5 s), then the Backup Engine swaps them in one step (`replace_file`, a run of kind `track_edit`): the original is kept in Backups as a version that knows its library path and episode, and the new file takes its place |
 | **Can't edit** | Not MKV, outside the library, a link, not writable, or a removal of every track | Left alone, with the reason |
 
 Apply starts a background job and answers at once; the window polls it every
@@ -249,8 +249,8 @@ Before anything is written:
   busy, no thread to run it) gives the folder back at once and leaves no
   job behind.
 - **Room on the disk.** A rewrite needs the new file's size plus 1 GB free.
-  The originals stay in Backups (labelled *Kept before a track edit*) until
-  retention removes them, so a season's rewrite adds about the season's size.
+  The originals stay in Backups (labelled *Original of an edited file*) until
+  auto-delete removes them, so a season's rewrite adds about the season's size.
 - **Fonts, chapters, attachments and tags are always kept.** Only subtitle
   tracks are ever removed.
 - **A file a backup shares is never edited in place**: the backup would
@@ -264,9 +264,11 @@ time after, the Backups copy). **Undo** (in the finished job, or in the "Last
 edit of this title" strip when Edit tracks opens again) works backwards:
 
 - names: `mkvpropedit` puts the old names and title back;
-- a rewrite: the original comes back from Backups (linked, else copied) and
-  takes the edited file's place, then that kept copy is removed, so the
-  library file has no second name left in Backups.
+- a rewrite: the original comes back from Backups as a Backup Engine restore,
+  which is a swap. The original takes the edited file's place, and the edited
+  file is kept in Backups as a version ("Swapped out by a restore"). So
+  undoing a rewrite does not free space by itself; auto-delete or a manual
+  delete removes the edited copy later.
 
 A file that changed since the edit (another edit, a sync, a restore) is left
 alone and reported. A rehearsal has nothing to undo.

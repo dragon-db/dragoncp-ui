@@ -4,27 +4,32 @@ Execution — carry out an approved plan.
 
 Order matters and is deliberate:
 
-  1. work out, and check, which local files the arriving files replace. They
-     will go into this transfer's backup directory (so an upgrade whose
-     filename changed cannot leave two copies). Nothing else is moved: a file
-     the remote does not hold stays,
+  1. work out, and check, which local files the arriving files replace (so an
+     upgrade whose filename changed cannot leave two copies). Nothing else is
+     touched: a file the remote does not hold stays,
   2. write the file list rsync will be held to,
-  3. hand the run to the sync engine, with that list of moves. The engine asks
-     Jellyfin whether any of those files, or any file an arrival writes over,
-     is being watched, and waits if one is. Only when the queue takes the sync
-     does it call back here (`carry_out_moves`) and the files move.
+  3. hand the run to the sync engine, with that list. The engine asks Jellyfin
+     whether any of those files, or any file an arrival writes over, is being
+     watched, and waits if one is. When the queue takes the sync it calls back
+     here (`carry_out_moves`), and the list goes to the Backup Engine
+     (`BackupEngine.expect`).
 
-Until 2.4.5 the files were moved first, in step 1. A file someone was watching
-was then already in Backups when Jellyfin was asked; and the sync that waited
-for them was reported as "could not start" and its moves put back, while the
-engine still ran it later, without them.
+Download first, keep after (2.4.6). The old files stay in the library while
+the copy runs. When it has ended, the Backup Engine moves each old file to
+Backups only if the file replacing it is proven on disk
+(`BackupEngine.settle_transfer`). A copy that fails, is cancelled, or is only
+rehearsed therefore leaves every episode with its file. Until 2.4.6 the old
+files were moved out as the copy started, so a failed download left the
+episode with no file until someone restored it by hand.
 
-If the queue refuses the transfer, the moves are rolled back: the library is
-left exactly as it was found. A sync cancelled while it waits has moved nothing.
+One kind of old file cannot wait: a file inside a folder that has the very
+name of the file arriving. The Backup Engine sets that one aside before the
+copy and puts it back if its replacement does not come.
 
-The backup directory is the same one the existing backup finaliser scans after
-a transfer completes, so everything moved here is registered and restorable
-from the Backups page without any new machinery.
+A file that is fetched again under the same name is replaced by rsync itself,
+which moves the old one into the transfer's tray as the new one lands. rsync
+skips a file whose size and time already match, so for those the transfer is
+told to copy regardless (`refetch.txt` beside the file list).
 
 SECURITY: every path is re-derived from the stored plan and re-checked against
 the configured local base before anything is moved. The client supplies a plan
@@ -32,20 +37,22 @@ id and nothing else.
 """
 
 import os
-import shutil
 import uuid
 from typing import Dict, List, Optional, Tuple
 
-from env_flags import test_mode_enabled
 from security import PathTraversalError, assert_path_within_bounds, validate_relative_path
 from services.backups.layout import BackupPathNotConfigured
 
 #: The state of a run the engine accepted and is holding before the queue.
 WAITING = 'waiting'
 
+#: Beside the file list: the files fetched again over a file of the same name.
+#: Its presence tells the transfer to copy them even when size and time match.
+REFETCH_LIST = 'refetch.txt'
+
 
 class Moves:
-    """What `carry_out_moves` did, for the engine to keep or put back."""
+    """What `carry_out_moves` arranged, for the engine to keep or take back."""
 
     def __init__(self, ok: bool, message: str = '', commit=None, undo=None):
         self.ok = ok
@@ -76,11 +83,11 @@ class ExploreExecutor:
 
     def _backup_dir(self, transfer_id: str) -> str:
         """
-        Staging for this run — the same folder rsync's --backup-dir uses, so
-        files moved aside here and files rsync displaces later are sorted into
-        the backup tree together, as one version of each slot.
+        This run's tray: the folder rsync's --backup-dir uses, and where the
+        Backup Engine collects the old files when the copy has ended, so they
+        are filed together, as one version of each movie or episode.
         """
-        return self.coordinator.backups.staging_dir(transfer_id)
+        return self.coordinator.backup_engine.tray(transfer_id)
 
     def _work_dir(self, transfer_id: str) -> str:
         """
@@ -92,7 +99,7 @@ class ExploreExecutor:
         OS may clear, and rsync reading a missing --files-from is what turns a
         reviewed transfer into a whole-directory mirror.
         """
-        path = self.coordinator.backups.layout.plans_dir(transfer_id)
+        path = self.coordinator.backup_engine.plans_dir(transfer_id)
         os.makedirs(path, exist_ok=True)
         return path
 
@@ -194,6 +201,10 @@ class ExploreExecutor:
                     if not validate_relative_path(rel):
                         raise PathTraversalError(f"Unsafe remote path in plan: {rel!r}")
                     handle.write(rel + '\n')
+            again = [move['by'] for move in moves if move.get('by') == move['rel_path']]
+            if again:
+                with open(os.path.join(work_dir, REFETCH_LIST), 'w', encoding='utf-8') as handle:
+                    handle.write('\n'.join(again) + '\n')
         except (OSError, PathTraversalError) as error:
             return False, f"Could not prepare the file list: {error}", None
 
@@ -230,7 +241,9 @@ class ExploreExecutor:
             }
 
         # No engine: the moves are made here, around the start.
-        done = self._move(dest_root, transfer_id, moves, fetch)
+        done = self._move(dest_root, transfer_id, moves, fetch,
+                          {'media_type': media_type, 'title': series,
+                           'season_name': season_name})
         if not done.ok:
             return False, done.message, None
         started, state = self.coordinator.start_transfer(
@@ -262,8 +275,9 @@ class ExploreExecutor:
         The local files this season's arrivals replace, checked and not moved.
 
         Only the copy of something arriving: anything else stays where it is.
-        Raises PathTraversalError for a path that is not safely inside the
-        library.
+        Each one names the file that replaces it (`by`), which is what the
+        Backup Engine proves is on disk before the old file leaves. Raises
+        PathTraversalError for a path that is not safely inside the library.
         """
         moves: List[Dict] = []
         for item in unit.get('backups', []):
@@ -276,6 +290,7 @@ class ExploreExecutor:
             moves.append({
                 'action': item['action'],
                 'rel_path': rel,
+                'by': item['rel'],
                 'size': item.get('local_size', 0),
                 'code': item.get('code'),
                 'season_label': item.get('season_label'),
@@ -303,59 +318,42 @@ class ExploreExecutor:
 
     def carry_out_moves(self, run: Dict, transfer_id: str) -> Moves:
         """
-        Move an Explore sync's old files to Backups. Called by the sync engine
-        as the queue takes the sync, with the list the plan was approved with.
+        Tell the Backup Engine which old files an Explore sync replaces. Called
+        by the sync engine as the queue takes the sync, with the list the plan
+        was approved with. Nothing leaves the library here: the old files move
+        when the copy has ended and their replacements are on disk.
         """
         options = run.get('options') or {}
         return self._move(run.get('dest_path') or '', transfer_id,
                           options.get('explore_moves') or [],
-                          options.get('explore_fetch') or [])
+                          options.get('explore_fetch') or [], run)
 
     def _move(self, dest_root: str, transfer_id: str, moves: List[Dict],
-              fetch: List[Dict]) -> Moves:
+              fetch: List[Dict], run: Optional[Dict] = None) -> Moves:
         """
-        Make the moves. Every path is checked again, against the library as
-        it is configured now: the list may have waited a while.
+        Hand the list to the Backup Engine. Every path is checked again there,
+        against the library as it is configured now: the list may have waited
+        a while.
         """
-        allowed_local = self.config.get_destination_paths()
-        # TEST_MODE puts rsync into --dry-run, so nothing arrives. Moving the
-        # local files anyway would strand them: the old copy gone, the new one
-        # never fetched. Test mode has to skip the moves as well, or it is not
-        # a rehearsal — it is a deletion with no download.
-        dry_run = test_mode_enabled()
-        moved: List[Tuple[str, str]] = []
-        records: List[Dict] = []
+        run = run or {}
+        engine = self.coordinator.backup_engine
+        label = ' '.join(part for part in (
+            run.get('title') or run.get('folder_name'), run.get('season_name')) if part)
         try:
-            assert_path_within_bounds(dest_root, allowed_local)
-            backup_dir = self._backup_dir(transfer_id)
-            for move in moves:
-                rel = move.get('rel_path') or ''
-                if not validate_relative_path(rel):
-                    raise PathTraversalError(f"Unsafe local path in plan: {rel!r}")
-                source = os.path.join(dest_root, rel)
-                assert_path_within_bounds(source, allowed_local)
-                if not os.path.isfile(source):
-                    # Already gone; nothing to preserve, and not a failure.
-                    continue
-                target = os.path.join(backup_dir, rel)
-                if dry_run:
-                    print(f"🧪 TEST_MODE: would move to backup: {source}")
-                else:
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    shutil.move(source, target)
-                    moved.append((source, target))
-                records.append(dict(move, backup_path=target))
-        except (OSError, PathTraversalError, BackupPathNotConfigured) as error:
-            self._rollback(moved)
+            tray = self._backup_dir(transfer_id)
+        except (PathTraversalError, BackupPathNotConfigured) as error:
             return Moves(False, f"Could not move files to backup: {error}")
-
-        # Before anything is copied: the file arriving usually has the very
-        # name of the wrapper folder it is replacing.
-        self._clear_emptied_folders(moved, dest_root)
+        expected = engine.expect(
+            transfer_id, dest_root, run.get('media_type') or '', moves,
+            label=label or transfer_id, sync_run_id=run.get('run_id'))
+        if not expected.ok:
+            return Moves(False, expected.message)
+        records = [dict(move, backup_path=os.path.join(tray, move.get('rel_path') or ''))
+                   for move in moves]
         records.extend(dict(item) for item in fetch)
         return Moves(True,
                      commit=lambda: self.store.record_files(transfer_id, records),
-                     undo=lambda: self._rollback(moved))
+                     undo=expected.undo)
 
     def _sync_request(self, record: Dict, unit: Dict, transfer_id: str, mode: str,
                       files_from: str, moves: List[Dict], fetch_records: List[Dict]):
@@ -370,7 +368,8 @@ class ExploreExecutor:
                    "typing its name")
         fetch = f"{fetch_count} file{'' if fetch_count == 1 else 's'} to download"
         moved = (f"{moved_count} local file{'' if moved_count == 1 else 's'} moved to "
-                 f"backups as it starts" if moved_count else 'nothing moved to backups')
+                 f"Backups once the new one has arrived" if moved_count
+                 else 'nothing moved to Backups')
         return SyncRequest(
             kind='explore',
             media_type=record['media_type'],
@@ -395,37 +394,6 @@ class ExploreExecutor:
                          unit['dest_root'], mode, unit.get('transfers', []), moves)},
             safety_summary=f"{checked}: {fetch}, {moved}.",
         )
-
-    @staticmethod
-    def _clear_emptied_folders(moved: List[Tuple[str, str]], dest_root: str) -> None:
-        """
-        Remove folders a move to backup left empty, below the season folder.
-
-        A file stranded in a nested folder (`Season 01/ep.mkv/ep.mkv`) that a
-        sync supersedes leaves its wrapper behind, and an empty
-        folder named like an episode is not a clean library. Only empty
-        folders go (`rmdir` refuses anything else), and never the season
-        folder itself or anything above it. A rollback recreates them: it
-        makes each file's folder again before moving the file back.
-        """
-        root = os.path.realpath(dest_root)
-        for source, _target in moved:
-            folder = os.path.realpath(os.path.dirname(source))
-            while folder != root and folder.startswith(root + os.sep):
-                try:
-                    os.rmdir(folder)
-                except OSError:
-                    break
-                folder = os.path.dirname(folder)
-
-    def _rollback(self, moved: List[Tuple[str, str]]) -> None:
-        """Put back anything we moved, so a failed start changes nothing."""
-        for source, target in reversed(moved):
-            try:
-                os.makedirs(os.path.dirname(source), exist_ok=True)
-                shutil.move(target, source)
-            except OSError as error:
-                print(f"⚠️  Explore rollback failed for {target}: {error}")
 
 
 MODES = {

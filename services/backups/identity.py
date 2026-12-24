@@ -22,7 +22,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 from services.explore.identity import (
     EpisodeKey,
@@ -196,6 +196,80 @@ class SlotIdentity:
             return self.title
         code = self.slot_folder
         return f"{self.title} — {code}" if code else self.title
+
+
+def episodes_in_slots(slot_keys) -> Set[EpisodeKey]:
+    """The episodes a version's slot keys name. Empty for a movie."""
+    return {episode for key in slot_keys or ()
+            for episode in parse_episode_keys((key or '').rsplit('|', 1)[-1])}
+
+
+#: Where a file name starts naming its episodes, and a further episode that
+#: follows without doubt: a whole code again ("S01E01.S01E02"), an E and a
+#: number ("S01E01E02", "S01E01-E03"), or a bare number right behind a dash
+#: ("S01E01-03").
+_FIRST_CODE_RE = re.compile(r'[Ss](\d{1,4})[\s._-]?[Ee](\d{1,4})')
+_NEXT_CODE_RE = re.compile(
+    r'(?P<gap>[\s._-]*)(?:[Ss](?P<season>\d{1,4})[\s._-]?)?[Ee](?P<coded>\d{1,4})'
+    r'|-(?P<bare>\d{1,3})(?![0-9A-Za-z])')
+
+#: A bare number further away than this is part of the title, not a last episode.
+_LONGEST_BARE_RANGE = 20
+
+
+def certain_episodes(filename: str, season_hint: Optional[int] = None) -> Set[EpisodeKey]:
+    """
+    The episodes a file holds without doubt.
+
+    `parse_episode_keys` also reads a number at the start of an episode's
+    title as a second episode: "S01E01 - 12 Examples" comes back as episodes 1
+    and 12. That is harmless when a file is only looked up. Here a shared
+    episode decides which library file leaves, so a guess is not enough.
+
+    A dash right between two numbers means "up to": "S01E01-E03" and
+    "S01E01-03" hold episodes 1, 2 and 3, which is how Sonarr names a range.
+    """
+    keys = parse_episode_keys(filename, season_hint)
+    stem = os.path.splitext(filename)[0]
+    code = _FIRST_CODE_RE.search(stem)
+    if not keys or not code:
+        return set(keys[:1])
+    last = EpisodeKey(int(code.group(1)), int(code.group(2)))
+    sure = {last}
+    position = code.end()
+    while True:
+        more = _NEXT_CODE_RE.match(stem, position)
+        if not more:
+            return sure
+        if more.group('bare'):
+            season, episode, up_to = last.season, int(more.group('bare')), True
+            if not last.episode < episode <= last.episode + _LONGEST_BARE_RANGE:
+                return sure
+        else:
+            season = int(more.group('season') or last.season)
+            episode, up_to = int(more.group('coded')), more.group('gap') == '-'
+        if up_to and season == last.season:
+            sure.update(EpisodeKey(season, number) for number in range(last.episode + 1, episode))
+        last = EpisodeKey(season, episode)
+        sure.add(last)
+        position = more.end()
+
+
+def episodes_of_version(row: Dict, files) -> Set[EpisodeKey]:
+    """
+    Every episode a kept version holds: the one it is filed under, and the
+    others its video names. Empty for a movie, artwork or unidentified files.
+    """
+    season, episode = row.get('season_number'), row.get('episode_number')
+    if (row.get('kind') or 'slot') != 'slot' or row.get('library') == 'movies' \
+            or season is None or episode is None:
+        return set()
+    names = [os.path.basename(f.get('relative_path') or '') for f in files or ()]
+    names = [name for name in names if is_media(name)] or names
+    found = {EpisodeKey(season, episode)}
+    for name in names:
+        found |= certain_episodes(name, season)
+    return found
 
 
 @dataclass(frozen=True)

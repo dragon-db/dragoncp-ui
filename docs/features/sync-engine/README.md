@@ -1,6 +1,6 @@
 # Sync engine
 
-Last updated: 2026-12-15 (2.4.2: a folder sync adds and upgrades, and no longer mirrors)
+Last updated: 2026-12-24 (2.4.6: the Backup Engine moves every old file; six changes on the copy side)
 
 Every sync DragonCP performs — a Sonarr or Radarr webhook, the auto-scanner, a
 press of Sync, an Explore plan, a restart, a restore, a simulation — goes
@@ -441,8 +441,9 @@ remote file writes over still counts, and so does every edited file when rsync
 could not say which side is newer. An Explore plan
 brings its own list: the files it moves to Backups and each arriving file
 whose name is already here (see [Explore](../explore/README.md)). A single-file
-sync asks about that one file. A restore asks before it starts and is refused
-while one of its files is being watched (see [backups](../backups/README.md)).
+sync asks about that one file. A restore is not a sync: the
+[Backup Engine](../backup-engine/README.md) asks the same question before it
+moves anything.
 A sync that knows none of this counts anything playing from its destination.
 
 While it waits (`ready_mode` `playback`, state Waiting, stage Safety check):
@@ -507,14 +508,17 @@ rsync copies the folder **without `--delete`** (2.4.2): it adds files and
 overwrites a file of the same name (the overwritten copy goes to the backup
 area, see [backups](../backups/README.md)), and removes nothing.
 
-**Then the old versions are replaced** (`TransferCoordinator._replace_old_versions`,
-`replacements.carry_out`). Once the copy has completed, and before Backups
-sorts and the folder is given to the next transfer, each replacement the
-safety check planned is checked against the disk: the old file is moved only
-when every file that replaces it is at its final name and got there after the
-plan was made (rsync renames a finished file into place, so a file at its
-final name is whole). It goes into the same staging folder rsync's
-`--backup-dir` fills, so Backups files it like any replaced file and the file
+**Then the old versions are replaced, by the Backup Engine (2.4.6).** The Sync
+Engine only decides *which* old file each new file replaces
+(`replacements.plan`, at the safety check). It moves no file. Once the copy
+has ended, in any way, and before the folder is given to the next transfer,
+the coordinator hands the plan and the transfer's final status to the
+[Backup Engine](../backup-engine/README.md) (`TransferCoordinator._settle_backups`,
+`BackupEngine.settle_transfer`). Each planned replacement is checked against
+the disk: the old file is moved only when every file that replaces it is at
+its final name and got there after the plan was made (rsync renames a finished
+file into place, so a file at its final name is whole). The old file becomes a
+kept version that knows its library, its path and its episode, and the file
 history records the upgrade. Each move is a line in the transfer's log ("Old
 version moved to Backups: …") and on the stage, and the Discord message marks
 the episode as an upgrade. The transfer's last message, which becomes the
@@ -542,8 +546,8 @@ which Explore can tidy.
 
 **A file someone started watching during the copy stays (2.4.5).** The copy
 can take long enough for someone to press play on an old version after the
-sync was let through. So Jellyfin is asked once more just before old versions
-are moved, about exactly those files. One being watched is left where it is
+sync was let through. So the Backup Engine asks Jellyfin once more just before
+old versions are moved, about exactly those files. One being watched is left where it is
 ("Left in place, it is being watched: …"), the others are moved, and the copy
 ends "Transfer completed. 1 old version moved to Backups, 1 old version left
 in place." The sync writes down what it left (`options.left_watched`) and,
@@ -555,11 +559,35 @@ comes first does the same, and the note is dropped once the file has gone. No
 answer from Jellyfin at this moment counts as nobody watching: the copy is
 done and is not held up.
 
-**An Explore plan moves its files here, not when it is approved (2.4.5).** The
-files an Explore plan supersedes are moved to Backups by the engine just
-before its transfer is handed to the queue (`SyncEngine.explore_moves`, set by
-the Explore executor), after the playback question. A plan that waits for a
-viewer has moved nothing; a plan the queue refuses puts its files back.
+**An Explore plan downloads first and keeps after (2.4.6).** Just before its
+transfer is handed to the queue, after the playback question, the engine gives
+the plan's list to the Backup Engine (`SyncEngine.explore_moves`, set by the
+Explore executor, which calls `BackupEngine.expect`). Nothing is moved then:
+the files the plan supersedes stay in the library until the copy has ended and
+their replacements are proven on disk, exactly like a folder sync. The one
+exception is a file sitting where a folder of the new name has to be created;
+it is set aside first and put back if the copy does not finish. A plan the
+queue refuses changes nothing. When a plan fetches a file again under the name
+it already has here, the copy runs with `--ignore-times`, so that file is
+copied even when its size and time match (the executor writes `refetch.txt`
+beside the plan's file list to say so), because the old file is still in the
+library when the copy starts.
+
+**What changed on the copy side for the Backup Engine (2.4.6).** The Sync
+Engine's stages, order and decisions are the same. Six things around the copy
+changed so that no old file can be lost between the two engines:
+
+| Change | Where | Why |
+|---|---|---|
+| A second rsync pass never writes over an old file the first pass set aside. Before every pass starts, each file whose original is already in the transfer's tray and whose new copy is in the library is left out of that pass (`--exclude` for exactly that path). | `services/transfer_resume.py` (`guard_tray`), called from `TransferService.start_rsync_process`, `_start_explore_rsync`, `_fall_back_to_ssh` and `_start_the_rest` | One transfer is often several passes into the same tray: the half-copied files and then the rest, the fast route and then SSH, a run before a pause and one after. In a second pass rsync would move the *new* file into the tray on top of the only copy of the original. A dry run is never changed. |
+| A copy refused because the Backups folder is offline says so. | `TransferCoordinator._why_no_staging` | It used to say `BACKUP_PATH` was not set, which was wrong and sent the admin to Settings. |
+| A copy that finished while DragonCP was stopping still has its old files kept. Startup recovery asks the Backup Engine to settle it before it closes the sync. | `services/sync_engine/recovery.py` (`_keep_what_it_replaced`), `TransferCoordinator.settle_backups_again` | Once the sync was closed, nothing would ever have filed what that copy replaced. |
+| A retried Explore copy sets the blocking file aside again. | `SyncEngine._queue_step` (calls `BackupEngine.expect_again`) | When the first try failed, the file standing where a folder had to be made was put back. The retry needs it out of the way again, or it fails the same way. If it cannot be set aside the sync fails at the queue stage with the reason. |
+| A cancel of a queued or paused copy, and a copy the queue never started, are handed to the Backup Engine like any other ending. | `TransferCoordinator` (cancel and "could not start" paths call `_settle_backups`) | A paused copy has a tray and an Explore download waits with files set aside. Nothing else would ever settle them: a file set aside goes back to the library, and what a pass already replaced is filed as a kept version. |
+| Putting back a restore that a restart cut short goes ahead of syncs that are only queued for that folder. | `QueueManager.hold_folder(before_queued=True)`, `_drop_waiting_reservations` | The half-moved files must be put right before a sync copies into the folder. The queued sync has written nothing; it loses only its reservation and starts by itself when the folder is free. A running copy is never jumped. See the [queue](../queue/README.md). |
+
+None of these changes what a sync copies or what it decides to replace. The
+last row can make a queued sync start a few seconds later after a restart.
 
 The stage records how the copy reaches
 the media server — over SSH or over the fast transfer server — and the rsync
@@ -614,6 +642,13 @@ Discord as a warning: it replaced 1 edited file …"). See
 [media tools](../media-tools/README.md#when-a-sync-replaces-an-edited-file-245).
 
 ## Kinds of sync
+
+> **Restores are not syncs any more (2.4.6).** A restore is a run of the
+> [Backup Engine](../backup-engine/README.md): it is a swap on the media
+> server, it copies nothing from the remote server, and it is listed on the
+> Backups page and in Explore, not in Transfers. The `restore` kind below is
+> kept only so that restores made before 2.4.6 still read correctly in the
+> history.
 
 `run` = the standard stage; `diff` = runs differently (reason in the stage);
 `skip` = skipped (reason in the stage). `GET /api/sync/catalogue` serves this

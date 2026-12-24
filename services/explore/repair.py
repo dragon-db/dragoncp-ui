@@ -35,7 +35,7 @@ first and shows up on the Backups page — so "keep what I already have" and
 
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from security import PathTraversalError, assert_path_within_bounds
 
@@ -384,10 +384,10 @@ def _with_rival_note(error: str, pending_replacement: Optional[Dict]) -> str:
     """
     Add what the operator has to know when a replace fails half way.
 
-    By this point the copy that was in the library has been captured and
-    deleted, so the episode is in the backup area and nowhere else. That is
-    recoverable, but only by someone who knows to go and do it — so the failure
-    has to say it rather than reporting a bare rename error.
+    Only reached when the copy that was in the library could not be put back
+    (`give_back` below tries that first). The episode is then in Backups and
+    nowhere else. That is recoverable, but only by someone who knows to go and
+    do it, so the failure has to say it and not report a bare rename error.
     """
     if not pending_replacement:
         return error
@@ -435,14 +435,13 @@ def apply_repair(local_root: str, plan: RepairPlan, allowed_paths: List[str],
 
     def preserve(relative_path: str, absolute_path: str):
         """
-        Keep a copy, and hand back the way to withdraw it.
+        Hand the file to Backups, and get back the way to return it.
 
-        Always returns (ok, message, undo). `undo` matters because a file is
-        kept by giving it a SECOND NAME when the backup area shares a disk with
-        the media — safe only while the caller really does remove the original
-        immediately after. A caller whose removal fails has to call `undo`, or
-        the library file stays welded to an indexed backup and any later
-        in-place edit rewrites both.
+        Always returns (ok, message, undo). The Backup Engine MOVES the file
+        out of the library and into Backups as one step, so after an `ok` the
+        file is no longer at `absolute_path`. `undo` puts it back there, for
+        when the step this made room for does not happen; it answers True when
+        the file is back.
         """
         def nothing_to_undo(because: str = '') -> None:
             return None
@@ -485,6 +484,21 @@ def apply_repair(local_root: str, plan: RepairPlan, allowed_paths: List[str],
         # which is the point after which a failure leaves the library holding
         # neither copy.
         pending_replacement: Optional[Dict] = None
+        undo_rival = None
+
+        def give_back(error: str) -> str:
+            """
+            The move a replace made room for failed: return the copy that was
+            in place, so the episode is never left with no file. Until 2.4.6
+            it stayed in Backups and had to be restored by hand.
+            """
+            if pending_replacement and undo_rival is not None:
+                try:
+                    if undo_rival('the copy that should replace it could not be moved'):
+                        return f"{error}. The copy that was in place has been put back."
+                except Exception:  # noqa: BLE001 - fall through to the honest note
+                    pass
+            return _with_rival_note(error, pending_replacement)
 
         source_rel = action.relative_path
         source = os.path.join(local_root, action.relative_path)
@@ -539,11 +553,11 @@ def apply_repair(local_root: str, plan: RepairPlan, allowed_paths: List[str],
                 })
                 continue
             try:
-                os.remove(source)
+                # The Backup Engine moved it, so it is normally gone already.
+                # Still here only when no keeper was given.
+                if os.path.lexists(source):
+                    os.remove(source)
             except OSError as error:
-                # The copy was kept by giving this file a second name, and it is
-                # still here. Withdraw the keep, or the live file stays welded to
-                # an indexed backup.
                 undo_keep('the file it was kept from could not be removed')
                 failed.append({'relative_path': action.relative_path, 'error': str(error)})
                 continue
@@ -574,13 +588,13 @@ def apply_repair(local_root: str, plan: RepairPlan, allowed_paths: List[str],
                 })
                 continue
             try:
-                os.remove(rival_abs)
+                if os.path.lexists(rival_abs):
+                    os.remove(rival_abs)
             except OSError as error:
-                # Same as above: the keep gave this file a second name and it is
-                # still here, so the keep has to be withdrawn.
                 undo_keep('the copy it was kept from could not be removed')
                 failed.append({'relative_path': action.relative_path, 'error': str(error)})
                 continue
+            undo_rival = undo_keep
             # Recorded only once the move it makes room for has succeeded.
             # Until then the library has neither copy, and saying "replaced"
             # for a swap that never completed would be the wrong half of the
@@ -600,8 +614,7 @@ def apply_repair(local_root: str, plan: RepairPlan, allowed_paths: List[str],
         if not wraps and os.path.lexists(destination):
             failed.append({
                 'relative_path': action.relative_path,
-                'error': _with_rival_note('something now occupies the destination',
-                                          pending_replacement),
+                'error': give_back('something now occupies the destination'),
             })
             continue
 
@@ -618,8 +631,7 @@ def apply_repair(local_root: str, plan: RepairPlan, allowed_paths: List[str],
                     os.rename(staged, source)
                     failed.append({
                         'relative_path': action.relative_path,
-                        'error': _with_rival_note('the folder holding it could not be cleared',
-                                                  pending_replacement),
+                        'error': give_back('the folder holding it could not be cleared'),
                     })
                     continue
                 os.rename(staged, destination)
@@ -631,7 +643,7 @@ def apply_repair(local_root: str, plan: RepairPlan, allowed_paths: List[str],
         except OSError as error:
             failed.append({
                 'relative_path': action.relative_path,
-                'error': _with_rival_note(str(error), pending_replacement),
+                'error': give_back(str(error)),
             })
             continue
 

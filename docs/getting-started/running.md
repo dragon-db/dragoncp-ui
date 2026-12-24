@@ -142,12 +142,11 @@ created. Building the browser app is unaffected; it writes only under
 what it would have written to `dragoncp_env.env` instead of writing it. The
 in-memory config is still updated.
 
-**Backup restore is printed, not performed.** `BackupService` adds `--dry-run`,
-prints the files it would delete instead of deleting them, and prints the
-temporary file-list creation instead of writing the file. Because it does not
-write the list, rsync then exits non-zero and the restore reports failure - so
-`TEST_MODE` is not a usable dry run for restore. This is documented in
-[../features/backups/README.md](../features/backups/README.md).
+**Backups only rehearses.** Every keep, restore, Undo and delete goes through
+the Backup Engine, which runs all its checks, records every step and moves
+nothing. Auto-delete does not run at all, even by hand. A restore is a usable
+rehearsal: its run says what it would have swapped. This is documented in
+[../features/backup-engine/README.md](../features/backup-engine/README.md#test-mode).
 
 **Startup becomes development-shaped.** `TEST_MODE` turns on verbose Socket.IO
 and engine.io logging, allows the unsafe Werkzeug development server on direct

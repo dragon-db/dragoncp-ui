@@ -3,10 +3,29 @@ import { stageAnchor, stageStatusInfo, TONE_TEXT } from "@/lib/pipeline";
 import type { StageDetail } from "@/lib/sync-types";
 import { StageNode } from "@/components/pipeline/pipeline-bits";
 
+/** What the flow needs to know about a stage to draw its card. */
+export type FlowStage = Pick<StageDetail, "id" | "label" | "status" | "summary">;
+
 /**
- * The nine stages side by side — the pipeline as a flow you can read left to
- * right. Each card says how its stage ended in one word; picking one opens
- * that stage's details below it, and picking it again closes them.
+ * The grid for each length of pipeline: the sync engine's nine stages, the
+ * backup engine's seven. Written out whole so the classes exist at build time.
+ */
+const LAYOUT = {
+  9: {
+    grid: "grid-cols-3 @lg:grid-cols-5 @4xl:grid-cols-9 @4xl:gap-3",
+    rule: "@4xl:block",
+  },
+  7: {
+    grid: "grid-cols-4 @2xl:grid-cols-7 @2xl:gap-3",
+    rule: "@2xl:block",
+  },
+} as const;
+
+/**
+ * The stages side by side — the pipeline as a flow you can read left to
+ * right. Nine for a sync, seven for a backup run: one design for both. Each
+ * card says how its stage ended in one word; picking one opens that stage's
+ * details below it, and picking it again closes them.
  *
  * Sized by the space it is given rather than by the screen: it sits inside a
  * transfer's row and inside the side panel, which are different widths on the
@@ -23,19 +42,23 @@ export function StageFlow({
   live,
   selected,
   onPick,
+  length = 9,
 }: {
   runId: string;
-  stages: StageDetail[];
+  stages: FlowStage[];
   currentStage: string | null;
   /** Whether the run can still move: the stage it is on gets the live mark. */
   live: boolean;
   /** The stage whose details are open below, if any. */
   selected: string | null;
   onPick: (stageId: string) => void;
+  /** How many stages the pipeline has, which decides how the cards wrap. */
+  length?: keyof typeof LAYOUT;
 }) {
+  const layout = LAYOUT[length];
   return (
     <div className="@container">
-      <ol className="grid grid-cols-3 gap-2 @lg:grid-cols-5 @4xl:grid-cols-9 @4xl:gap-3">
+      <ol className={cn("grid gap-2", layout.grid)}>
         {stages.map((stage, index) => {
           const info = stageStatusInfo(stage.status);
           const here = live && stage.id === currentStage;
@@ -95,7 +118,8 @@ export function StageFlow({
                 <span
                   aria-hidden
                   className={cn(
-                    "absolute top-1/2 -right-3 hidden h-px w-3 @4xl:block",
+                    "absolute top-1/2 -right-3 hidden h-px w-3",
+                    layout.rule,
                     stage.status === "passed" ? "bg-emerald-500/50" : "bg-border"
                   )}
                 />

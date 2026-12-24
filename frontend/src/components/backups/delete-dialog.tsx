@@ -1,5 +1,10 @@
-import { useState } from "react";
-import { IconAlertTriangle, IconPinFilled, IconTrash } from "@tabler/icons-react";
+import {
+  IconAlertTriangle,
+  IconFlask,
+  IconPinFilled,
+  IconRestore,
+  IconTrash,
+} from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -13,7 +18,6 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatBytes } from "@/lib/explore-format";
 import { FullPath } from "@/components/layout/full-path";
-import { RealDataWarning } from "@/components/backups/real-data-warning";
 import type { DeleteCandidate, DeletePreview } from "@/lib/backup-types";
 import { dateTime } from "@/lib/time";
 
@@ -22,7 +26,8 @@ import { dateTime } from "@/lib/time";
  *
  * Deleting a version is the one action on this page with no undo — those files
  * are the last copy of it — so it leads with the count and the size, and never
- * quietly takes a pinned version.
+ * quietly takes a pinned version. In test mode the delete is only rehearsed,
+ * and the dialog says that instead.
  *
  * It also names the files. This dialog used to show a friendly label and a
  * number, which asked an operator to authorise a permanent deletion without
@@ -113,7 +118,7 @@ type DeleteDialogProps = {
   submitting: boolean;
   /** What was selected, in words: "3 versions", "everything in 2 items". */
   scope: string;
-  /** Test mode is on — the one state in which this dialog needs to say it is real. */
+  /** Test mode is on: the delete is only rehearsed, and the dialog says so. */
   testMode: boolean;
   onConfirm: () => void;
 };
@@ -137,13 +142,6 @@ export function DeleteDialog({ open, onOpenChange, ...body }: DeleteDialogProps)
   );
 }
 
-/**
- * Everything inside the dialog, as its own component so the test-mode tick
- * starts unticked every time. The content unmounts when the dialog closes, and
- * the page closes it by clearing its selection rather than through the
- * dialog — state held one level up would carry yesterday's tick into today's
- * deletion.
- */
 function DeleteDialogBody({
   preview,
   loading,
@@ -152,7 +150,6 @@ function DeleteDialogBody({
   testMode,
   onConfirm,
 }: Omit<DeleteDialogProps, "open" | "onOpenChange">) {
-  const [acknowledged, setAcknowledged] = useState(false);
   // No preview counts as nothing to do, not as something to do. The optional
   // chain made a failed or absent preview leave the button enabled, so a
   // permanent deletion could be confirmed against numbers that never arrived.
@@ -160,7 +157,6 @@ function DeleteDialogBody({
   const shown = (preview?.captures ?? []).slice(0, LISTED);
   const beyondListed = (preview?.count ?? 0) - shown.length;
   const beyondDetailed = shown.length - (preview?.detailed ?? shown.length);
-  const blockedByTestMode = testMode && !acknowledged;
 
   return (
     <>
@@ -171,17 +167,20 @@ function DeleteDialogBody({
             ? "Working out what this would remove…"
             : nothingToDo
               ? "Nothing would be removed."
-              : `This permanently removes ${preview?.count ?? 0} stored version(s) from the backup disk, freeing ${formatBytes(preview?.total_size)}. Your media library is not touched, and this cannot be undone.`}
+              : testMode
+                ? `Test mode: this only rehearses removing ${preview?.count ?? 0} stored version(s) (${formatBytes(preview?.total_size)}). Nothing is deleted.`
+                : `This permanently removes ${preview?.count ?? 0} stored version(s) from the backup disk, freeing ${formatBytes(preview?.total_size)}. Your media library is not touched, and this cannot be undone.`}
         </AlertDialogDescription>
       </AlertDialogHeader>
 
-      {testMode && !nothingToDo && (
-        <RealDataWarning
-          consequence="delete real backups"
-          acknowledgement="I understand these backups are deleted for real"
-          acknowledged={acknowledged}
-          onAcknowledge={setAcknowledged}
-        />
+      {testMode && !nothingToDo && !loading && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-3 py-2 text-[12px] text-amber-300">
+          <IconFlask className="mt-px size-3.5 flex-none" />
+          <span className="text-pretty">
+            The versions below stay in Backups. The rehearsal is written down as a run, so you can
+            read what a real delete would have done.
+          </span>
+        </div>
       )}
 
       {loading ? (
@@ -228,12 +227,18 @@ function DeleteDialogBody({
       <AlertDialogFooter className="gap-2">
         <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
         <Button
-          variant="destructive"
-          disabled={loading || submitting || nothingToDo || blockedByTestMode}
+          variant={testMode ? "default" : "destructive"}
+          disabled={loading || submitting || nothingToDo}
           onClick={onConfirm}
         >
           <IconTrash className="size-4" />
-          {submitting ? "Deleting…" : `Delete ${formatBytes(preview?.total_size)}`}
+          {submitting
+            ? testMode
+              ? "Rehearsing…"
+              : "Deleting…"
+            : testMode
+              ? "Rehearse the delete"
+              : `Delete ${formatBytes(preview?.total_size)}`}
         </Button>
       </AlertDialogFooter>
     </>
@@ -253,6 +258,9 @@ export function SelectionBar({
   noun,
   onDelete,
   onClear,
+  onRestore,
+  restoreLabel,
+  restoring = false,
   docked = true,
 }: {
   count: number;
@@ -260,6 +268,10 @@ export function SelectionBar({
   noun: string;
   onDelete: () => void;
   onClear: () => void;
+  /** Put what is ticked back into the library, as one run. */
+  onRestore?: () => void;
+  restoreLabel?: string;
+  restoring?: boolean;
   /**
    * Fixed above the mobile navigation. False inside a sheet, which scrolls in
    * its own right and where a viewport-docked bar would float over the page
@@ -292,10 +304,20 @@ export function SelectionBar({
         <Button variant="ghost" size="sm" onClick={onClear}>
           Clear
         </Button>
+        {onRestore && (
+          <Button size="sm" onClick={onRestore} disabled={restoring}>
+            <IconRestore className="size-4" />
+            {restoreLabel ?? `Restore ${count}`}
+          </Button>
+        )}
         <Button variant="destructive" size="sm" onClick={onDelete}>
           <IconTrash className="size-4" />
-          Delete {count} {noun}
-          {count === 1 ? "" : "s"}
+          Delete {count}
+          <span className="max-sm:hidden">
+            {" "}
+            {noun}
+            {count === 1 ? "" : "s"}
+          </span>
         </Button>
       </div>
     </div>

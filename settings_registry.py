@@ -206,6 +206,33 @@ _DB_SETTINGS: List[Setting] = [
     Setting('BACKUP_RETENTION_GRACE_HOURS', DB, 'backups', 'Grace period (hours)',
             'How long a new version is protected from the rule above.',
             kind='number', default='24', minimum=0, maximum=720),
+    # The rest of the auto-delete rule (2.4.6). 0 is "off" for each of them,
+    # which is how they start: the rule behaves as it did before.
+    Setting('BACKUP_RETENTION_KEEP_MOVIES', DB, 'backups', 'Versions to keep (movies)',
+            'A different number for movies. 0 uses the number above.',
+            kind='number', default='0', minimum=0, maximum=50),
+    Setting('BACKUP_RETENTION_KEEP_SHOWS', DB, 'backups', 'Versions to keep (TV shows)',
+            'A different number for TV shows. 0 uses the number above.',
+            kind='number', default='0', minimum=0, maximum=50),
+    Setting('BACKUP_RETENTION_KEEP_ANIME', DB, 'backups', 'Versions to keep (anime)',
+            'A different number for anime. 0 uses the number above.',
+            kind='number', default='0', minimum=0, maximum=50),
+    Setting('BACKUP_RETENTION_MAX_AGE_DAYS', DB, 'backups', 'Oldest version (days)',
+            'Remove any version older than this, even the last one kept. 0: off.',
+            kind='number', default='0', minimum=0, maximum=3650),
+    Setting('BACKUP_RETENTION_EXTRAS_DAYS', DB, 'backups', 'Artwork and info files (days)',
+            'Remove kept artwork and info files older than this. 0: off.',
+            kind='number', default='0', minimum=0, maximum=3650),
+    Setting('BACKUP_RETENTION_UNSORTED_DAYS', DB, 'backups', 'Unidentified files (days)',
+            'Remove unidentified files older than this. 0: off.',
+            kind='number', default='0', minimum=0, maximum=3650),
+    Setting('BACKUP_RETENTION_MAX_GB', DB, 'backups', 'Size limit (GB)',
+            'Keep the Backups folder under this size. Oldest versions go first, never '
+            'the newest one of a file. 0: off.',
+            kind='number', default='0', minimum=0, maximum=1000000),
+    Setting('BACKUP_RETENTION_DAILY', DB, 'backups', 'Also run once a day',
+            'Apply the rule once a day as well as after a sync.',
+            kind='boolean', default='false'),
 
     # ---- the storage monitor (2.4.0) --------------------------------------
     # Where the messages go and who they ping is on the Discord page, like

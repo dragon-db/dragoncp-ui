@@ -1,5 +1,8 @@
+import { useState } from "react";
 import {
   IconArchive,
+  IconChevronDown,
+  IconChevronRight,
   IconInbox,
   IconPin,
   IconPinFilled,
@@ -11,20 +14,21 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/explore-format";
-import { REASON_LABELS, type Capture, type CurrentOccupant } from "@/lib/backup-types";
+import { reasonLabel, type Capture, type CurrentOccupant } from "@/lib/backup-types";
 import { SectionEmpty } from "@/components/layout/section-card";
-import { ActorBadge } from "@/components/activity/actor-badge";
 import { FullPath } from "@/components/layout/full-path";
-import { dateTime } from "@/lib/time";
+import { BackupKindBadge, BackupStateBadge } from "@/components/backups/run-bits";
+import { useBackupCapture } from "@/hooks/useBackups";
+import { dateTime, stamp } from "@/lib/time";
 
 /**
  * One item's version history.
  *
  * Read top to bottom it answers three questions in order: what is in the
- * library right now, what could go back in its place, and what each of those
- * would cost. The library's copy is stated first and set apart, because it is
- * the thing every button below would overwrite — listing it among the versions
- * made the one file you cannot restore look like one you could.
+ * library right now, what could go back in its place, and why each of those
+ * exists. The library's copy is stated first and set apart, because it is the
+ * file every restore below would swap out — listing it among the versions made
+ * the one file you cannot restore look like one you could.
  *
  * Versions are a sequence in time, so they are labelled by recency rather than
  * numbered: "Most recent" and then dates. `v1` for the newest read backwards to
@@ -65,8 +69,8 @@ function directoryOf(path: string | null | undefined): string {
  * What the library holds right now.
  *
  * Given its own block at the head of the panel rather than a row in the list:
- * it is the subject of the whole screen, and it is what every button below
- * would overwrite.
+ * it is the subject of the whole screen, and it is what a restore below swaps
+ * out and keeps as a new version.
  *
  * Shows the filename, not the full path: the panel header directly above it
  * already states the folder, and printing the same directory twice in adjacent
@@ -82,7 +86,7 @@ export function CurrentRow({ current }: { current: CurrentOccupant | null }) {
         <div className="flex items-start gap-2 text-[12.5px] text-muted-foreground">
           <IconInbox className="mt-px size-4 flex-none" />
           <p className="text-pretty">
-            Nothing. Restoring a version here puts the file back rather than replacing anything.
+            Nothing. Restoring a version here puts the file back, and swaps nothing out.
           </p>
         </div>
       </div>
@@ -157,6 +161,7 @@ export function VersionRow({
   onRestore,
   onPin,
   onDelete,
+  onOpenRun,
 }: {
   capture: Capture;
   index: number;
@@ -168,12 +173,14 @@ export function VersionRow({
   onRestore: (capture: Capture) => void;
   onPin: (capture: Capture) => void;
   onDelete: (capture: Capture) => void;
+  onOpenRun?: (runId: string) => void;
 }) {
   const files = capture.files ?? [];
   const media = files.filter((file) => file.is_media);
   const sidecars = files.filter((file) => !file.is_media);
-  const reason = REASON_LABELS[capture.reason ?? ""] ?? "Displaced by a sync";
+  const reason = reasonLabel(capture);
   const newest = index === 0;
+  const swappedOut = capture.reason === "restore_swap";
 
   return (
     <li
@@ -218,33 +225,32 @@ export function VersionRow({
                 Pinned
               </span>
             )}
-            {capture.restored_at && (
-              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-px text-[9.5px] font-bold tracking-[0.05em] text-emerald-300 uppercase">
-                Restored
-              </span>
-            )}
-            {capture.restored_at && capture.restored_by_name && (
-              <ActorBadge
-                kind={capture.restored_by_kind}
-                name={capture.restored_by_name}
-                size="sm"
-              />
-            )}
           </div>
-          <p className="mt-0.5 text-[11.5px] text-muted-foreground">{reason}</p>
+          <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+            {reason}
+            {capture.origin_label && capture.origin_label !== reason
+              ? ` · ${capture.origin_label}`
+              : ""}
+          </p>
           {/*
-            The way back from a restore.
-
-            There is no separate undo, and there does not need to be one: a
-            restore keeps whatever it replaced as a new version of this same
-            item, so restoring THAT is the undo. Nothing said so, though —
-            somebody who had just restored the wrong version went looking for an
-            Undo button and found a list that described their previous copy as
-            an ordinary sync backup. Saying it on the row is the whole fix.
+            The way back from a restore is its Undo, on the restore's run. This
+            version is what that restore swapped out, so the row says so and
+            leads there instead of leaving the operator to guess.
           */}
-          {capture.reason === "restore_swap" && (
-            <p className="mt-0.5 text-[11.5px] text-amber-300/90">
-              This is the copy a restore replaced — restore it to undo that restore.
+          {swappedOut && (
+            <p className="mt-0.5 text-[11.5px] text-pretty text-amber-300/90">
+              This is the file a restore swapped out.{" "}
+              {capture.run_id && onOpenRun ? (
+                <button
+                  type="button"
+                  className="underline underline-offset-2 hover:text-amber-200"
+                  onClick={() => onOpenRun(capture.run_id!)}
+                >
+                  Open that restore to undo it
+                </button>
+              ) : (
+                "Undo that restore from its run, or restore this version."
+              )}
             </p>
           )}
         </div>
@@ -273,11 +279,13 @@ export function VersionRow({
         ))}
       </div>
 
+      <VersionRuns captureId={capture.capture_id} onOpenRun={onOpenRun} />
+
       {/*
         Labelled, not icon-only. These three do very different things — one
-        overwrites the library, one is permanent, one only sets a flag — and
-        three unlabelled glyphs in a row asked the operator to remember which
-        was which directly above a control with no undo.
+        swaps a file in the library, one is permanent, one only sets a flag —
+        and three unlabelled glyphs in a row asked the operator to remember
+        which was which.
       */}
       <div className="mt-3 flex flex-wrap items-center gap-2 pl-7">
         <Button size="sm" className="h-8" disabled={busy} onClick={() => onRestore(capture)}>
@@ -309,6 +317,77 @@ export function VersionRow({
   );
 }
 
+/**
+ * The runs that touched one version: the one that kept it, and any restore or
+ * undo since. Asked for only when opened, so a long list of versions does not
+ * fetch a history nobody reads.
+ */
+function VersionRuns({
+  captureId,
+  onOpenRun,
+}: {
+  captureId: string;
+  onOpenRun?: (runId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const detail = useBackupCapture(open ? captureId : null);
+  const runs = detail.data?.runs ?? [];
+  const Chevron = open ? IconChevronDown : IconChevronRight;
+
+  return (
+    <div className="mt-2 pl-7">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex items-center gap-1 text-[11.5px] text-muted-foreground hover:text-foreground max-sm:min-h-9"
+      >
+        <Chevron className="size-3.5" />
+        What happened to this version
+      </button>
+      {open && (
+        <div className="mt-1.5">
+          {detail.isLoading ? (
+            <Skeleton className="h-10 w-full" />
+          ) : detail.isError ? (
+            <p className="text-[11.5px] text-rose-300">Could not load its runs.</p>
+          ) : runs.length === 0 ? (
+            <p className="text-[11.5px] text-pretty text-muted-foreground">
+              No run is on record. It was kept before runs were recorded.
+            </p>
+          ) : (
+            <ul className="divide-y divide-border/50 rounded-lg border border-border/70">
+              {runs.map((run) => (
+                <li key={run.run_id}>
+                  <button
+                    type="button"
+                    disabled={!onOpenRun}
+                    onClick={() => onOpenRun?.(run.run_id)}
+                    className="flex w-full flex-col gap-1 px-2.5 py-2 text-left enabled:hover:bg-muted/40"
+                  >
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <BackupKindBadge kind={run.kind} label={run.kind_label} />
+                      <BackupStateBadge state={run.state} label={run.state_label} />
+                      <span className="ml-auto font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                        {stamp(run.created_at)}
+                      </span>
+                    </span>
+                    {(run.message || run.label) && (
+                      <span className="line-clamp-2 text-[11.5px] text-pretty text-muted-foreground">
+                        {run.message || run.label}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function VersionList({
   captures,
   current,
@@ -319,6 +398,7 @@ export function VersionList({
   onRestore,
   onPin,
   onDelete,
+  onOpenRun,
 }: {
   captures: Capture[];
   current: CurrentOccupant | null;
@@ -329,6 +409,7 @@ export function VersionList({
   onRestore: (capture: Capture) => void;
   onPin: (capture: Capture) => void;
   onDelete: (capture: Capture) => void;
+  onOpenRun?: (runId: string) => void;
 }) {
   // Stated once at the head of the panel; every file below shows its name only,
   // unless it sits somewhere else, which is the case worth reading.
@@ -378,6 +459,7 @@ export function VersionList({
                 onRestore={onRestore}
                 onPin={onPin}
                 onDelete={onDelete}
+                onOpenRun={onOpenRun}
               />
             ))}
           </ul>

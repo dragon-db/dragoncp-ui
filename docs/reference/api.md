@@ -838,7 +838,9 @@ What it does: retries a `failed`, `cancelled` or `completed` transfer as a new
 first, then the queue. The transfer keeps its id, and rsync picks up its
 partial files. The safety check's dry run is skipped, with the reason on the
 run, when the transfer is a simulation's, a single file, or an Explore plan's
-(which copies its own file list and deletes nothing). A restore is refused.
+(which copies its own file list and deletes nothing). A restore made before
+2.4.6 is refused (it was a transfer then; from 2.4.6 a restore is a Backup
+Engine run and has no transfer row).
 When the transfer belonged to an earlier run, the webhooks linked to it move
 to the new run, which names it as its parent (`parent_relation: "retry"`).
 
@@ -2561,7 +2563,7 @@ The last check on each machine. Runs nothing.
 ```
 
 `writable` and `links` are on media-server samples only. `links` above 1 means
-a backup shares the file's data through a hard link.
+the file has another hard link on the disk. Backups makes none (2.4.6).
 
 ### POST `/media-tools/check`
 `{"side": "local" | "remote", "auto": false}`. Finds the tools and reads one
@@ -3037,13 +3039,21 @@ title's TMDB link. The row's columns and the event kinds:
 
 ## 8) Backup Endpoints
 
-Backups are organised by **slot** — one movie, or one episode — with a version
-history inside each. A **capture** is one stored version. See
-`../features/backups/README.md` for the model.
+Backups are organised by **slot** (one movie, or one episode) with a version
+history inside each. A **capture** is one kept version. See
+`../features/backups/README.md` for the folder and the index.
+
+Reading goes to the index. Everything that changes a file, in Backups or in a
+library, goes through the Backup Engine and leaves a **run** behind. See
+`../features/backup-engine/README.md` for the flow.
+
+In test mode every changing call below only rehearses: it answers
+`"rehearsed": true` (and the run's `state` is `rehearsed`) and moves or
+deletes nothing.
 
 ### GET `/backups/overview`
-What it does: totals, backup-disk pressure, the retention rule, and
-per-library counts.
+What it does: totals, how full the Backups disk is, the auto-delete rule,
+where the space goes, and per-library counts.
 
 Auth: required.
 
@@ -3055,16 +3065,25 @@ Output JSON:
   "totals": {"capture_count": 0, "total_size": 0, "file_count": 0,
              "pinned_count": 0, "unsorted_count": 0, "slot_count": 0},
   "disk": {"total": 0, "used": 0, "free": 0, "percent_used": 0},
-  "retention": {"enabled": true, "keep": 2, "grace_hours": 24},
+  "retention": {"enabled": true, "keep": 2, "grace_hours": 24, "...": "the full rule, see GET /backups/retention"},
+  "breakdown": {
+    "by_library": [{"library": "shows", "versions": 0, "size": 0, "titles": 0}],
+    "by_reason": [{"reason": "sync_replace", "versions": 0, "size": 0}],
+    "by_kind": [{"kind": "slot", "versions": 0, "size": 0, "pinned": 0}],
+    "largest_titles": [{"library": "shows", "title": "Example Show (2024)", "versions": 0, "size": 0}]
+  },
+  "reasons": {"sync_replace": "Replaced by a sync", "restore_swap": "Swapped out by a restore"},
   "libraries": []
 }
 ```
 
-`configured` is false when `BACKUP_PATH` is unset — in which case transfers
-refuse to start, because there is nowhere safe to put displaced files.
+`configured` is false when `BACKUP_PATH` is unset, in which case transfers
+refuse to start, because there is nowhere safe to keep a replaced file.
+`reasons` maps every reason a version can carry to its label.
+`largest_titles` is the ten titles holding the most space.
 
 ### GET `/backups/titles`
-What it does: titles holding stored versions.
+What it does: titles holding kept versions.
 
 Auth: required. Query params: `library` (`movies|shows|anime`, optional).
 
@@ -3074,13 +3093,13 @@ What it does: seasons within one title.
 Auth: required. Query params: `library`, `title` (both required; `400` without).
 
 ### GET `/backups/slots`
-What it does: one row per movie or episode with stored versions, with the
+What it does: one row per movie or episode with kept versions, with the
 version count and total size.
 
 Auth: required.
 
 Query params: `library`, `title`, `season`, `search`, `limit` (max `1000`),
-`offset`, `sort` (`recent` — default — or `size`, biggest first, which is the
+`offset`, `sort` (`recent`, the default, or `size`, biggest first, which is the
 order you want when the question is what to delete to get space back).
 
 Output JSON:
@@ -3097,32 +3116,103 @@ Output JSON:
 ```
 
 ### GET `/backups/slot`
-What it does: one slot's versions, newest first, plus what the library holds for
-it right now.
+What it does: one slot's versions, newest first, plus the file the library
+holds for it right now (`current`: `path`, `name`, `size`, `mtime`,
+`directory`, `library_path`; `null` when the slot is empty).
+
+Each version carries its `files`, `slot_keys`, `display`, `reason`,
+`reason_label` (the reason in words), `origin` and `origin_label` (which kind
+of engine run made it), `run_id`, `pinned`, and `swap` (only on a version a
+restore swapped out).
 
 Auth: required. Query params: `slot_key` (required; `400` without, `404` when
 the slot has no versions).
 
 ### GET `/backups/captures/{capture_id}`
 What it does: one version with its files and the slots it belongs to (more than
-one for a double episode). `404` when unknown.
+one for a file holding two episodes). `404` when unknown.
+
+Each file carries `relative_path`, `file_size`, `modified_time`, `is_media`,
+and what the engine knows about it: `library_path` (its exact path inside the
+library), `role`, `season_number`, `episode_number`.
+
+`runs` lists every engine run that touched the version, newest first:
+`run_id`, `kind`, `kind_label`, `state`, `state_label`, `label`, `message`,
+`files`, `actions`, `created_at`, `finished_at`.
 
 Auth: required.
 
 ### GET `/backups/unsorted`
-What it does: files kept but not identified. They cannot be restored — there is
-nowhere to put them back — but they are listed so they can be recovered by hand.
+What it does: files kept but not identified. They cannot be restored, because
+there is nowhere to put them back, but they are listed so they can be taken
+out by hand.
 
 Auth: required.
 
-### POST `/backups/captures/{capture_id}/plan`
-What it does: previews a restore. Reads only; the same planner runs it.
+### POST `/backups/captures/{capture_id}/compare`
+What it does: reads one kept file and the file the library holds now, side by
+side, with the media tools on the media server: container, length and every
+video, audio and subtitle track. Reads only; nothing moves and no run is
+opened.
+
+Body: `{ "file": "<path inside the version>" }`, optional. Without it the
+version's video is read. The path must be one of the version's own files.
+
+Answer: `capture_id`, `file`, `kept` (the reading of the kept file),
+`current_file` and `current` (the reading of the library's file; both null
+when nothing is in the library in its place). A reading has the same shape as
+`POST /media-tools/probe`: `tool`, `ok`, `error`, `size`, `info`.
+
+Errors: 404 the version or the file is not in Backups; 409 no reader is
+installed; 429 another file is being read.
 
 Auth: required.
 
-Input JSON: `files` (optional list of paths inside the capture). Omit it to mean
-every file. An **empty list is rejected** with `400` — ticking nothing is not a
-request to restore everything.
+### GET `/backups/for-media`
+What it does: every kept version of one title, or one season of it, grouped
+the way Explore lists it. A title whose folder was renamed is still found,
+through the title table.
+
+Auth: required.
+
+Query params: `media_type` (`movies|tvshows|anime`) or `library`
+(`movies|shows|anime`), `folder` (the title's folder name), `season`
+(optional). `400` without a library and a folder.
+
+Output JSON:
+```json
+{
+  "status": "success",
+  "library": "shows", "folder": "Example Show (2024)", "season": 1,
+  "media_title_id": 12,
+  "episodes": {
+    "S01E01": {"key": "S01E01", "versions": 2, "size": 0,
+               "newest": "2026-07-30T14:22:05.311Z", "season": 1, "episode": 1,
+               "slot_key": "shows|example_show|S01E01"}
+  },
+  "versions": [{"capture_id": "...", "where": "S01E01", "wheres": ["S01E01"],
+                "display": "...",
+                "reason": "sync_replace", "reason_label": "Replaced by a sync",
+                "slot_keys": ["..."], "files": [], "pinned": 0, "total_size": 0}],
+  "total": 2, "total_size": 0
+}
+```
+
+`episodes` is keyed `S01E02`, `movie` for a film, or `extras` for artwork and
+info files, so a list of episodes can show a count without loading every
+version. `versions` is the full list, newest first. `wheres` names every group
+a version belongs to: both episodes of a double episode, where `where` is only
+the first.
+
+### POST `/backups/restore/plan`
+What it does: previews a restore of one or more versions. Reads only. The same
+plan backs the preview and the run, so what is approved is what happens.
+
+Auth: required.
+
+Input JSON: `capture_ids` (list, 1 to 200). With exactly one id, `files`
+(optional list of paths inside the version) narrows it; omit it to mean every
+file. An **empty `files` list is rejected** with `400`.
 
 Output JSON:
 ```json
@@ -3131,68 +3221,173 @@ Output JSON:
   "plan": {
     "capture_id": "20260730T142205.311Z__t1a2b3",
     "slot_display": "Example Show (2024) — S01E01",
+    "library": "shows",
     "target_dir": "/library/tv/Example Show (2024)/Season 01",
-    "operations": [{"relative_path": "...mkv", "target": "/library/...mkv",
+    "operations": [{"capture_id": "...", "relative_path": "...mkv",
+                    "target": "/library/...mkv",
+                    "library_path": "Example Show (2024)/Season 01/...mkv",
                     "replaces": "/library/...New.mkv", "replaces_size": 0,
-                    "file_size": 0, "is_media": true, "display": "..."}],
-    "warnings": [], "blocked": null, "total_size": 0, "replaces_count": 1
+                    "file_size": 0, "is_media": true, "role": "video",
+                    "display": "..."}],
+    "versions": [{"capture_id": "...", "display": "...", "operations": [],
+                  "displaced": [], "warnings": [], "blocked": null}],
+    "displaced": [],
+    "warnings": [], "blocked": null, "total_size": 0, "replaces_count": 1,
+    "instant": true, "method": "rename"
   }
 }
 ```
 
-`replaces` is `null` when the slot is empty — the restore re-adds the file
-rather than replacing anything. `blocked` is set, with the reason, when the
-restore cannot run at all.
+`replaces` is `null` when the slot is empty: the restore adds the file and
+replaces nothing. `displaced` lists the library files that will be swapped out
+and kept as a new version. `blocked` is set, with the reason, when the restore
+cannot run at all (for example two versions of the same episode were chosen).
+`instant` is true when every move is a rename on one disk; `method` is
+`rename` or `copy`. The top-level `capture_id`, `slot_display`, `library` and
+`target_dir` repeat the first version's.
 
-### POST `/backups/captures/{capture_id}/restore`
-What it does: starts a restore. Returns as soon as it is accepted; it runs as a
-queued transfer with progress and logs, and is also recorded as a `restore`
-run in the sync engine (section 13). That record is bookkeeping: a restore
-does not fail because it could not be written.
+### POST `/backups/restore`
+What it does: restores one or more versions, as one Backup Engine run. Each
+kept version and the file the library holds now **swap places**: the library
+file becomes a new version (reason `restore_swap`), and the chosen version's
+files move back to the path each had. The restored version leaves Backups.
 
-Auth: required. Input: same `files` rule as `/plan`, and optional
+A restore of several versions is all or nothing. If one move fails, what
+already moved is put back and the run ends `failed`.
+
+A restore is not a transfer: it takes no transfer slot and is not listed in
+Transfers.
+
+Auth: required. Input: as `/backups/restore/plan`, plus optional
 `ignore_playback` (only the JSON value `true` counts).
 
-Refuses with `400` when the destination is busy, when every transfer slot is
-taken, or when the same version is already being restored. It does not queue
-silently.
+Output JSON: the plan's fields, plus:
+- `run_id`: the engine run. Read it at `/backups/runs/{run_id}`.
+- `state`: `completed`, `partial`, `running` or `rehearsed`.
+- `running: true` when the two folders are on different disks: the copy
+  carries on in the background and the run reports the result.
+- `swapped_into`: the ids of the new versions holding what was swapped out.
+- `undo`: whether it can be undone (`available`, and `reason` when not).
+- `rehearsed: true` in test mode: nothing was moved.
 
-Refuses with `400` as well when a library file it would replace is being
-watched in Jellyfin (2.4.5). The answer then carries the plan with
-`"playback": "watched"` and `watching`, the streams that hold it (`path`,
-`title`, `user`, `device`, `paused`), and `message` names the file and the
-viewer. Nothing was reserved, kept or written. Sending the same request with
-`"ignore_playback": true` restores anyway.
+Refuses with `400` (`status: "error"`, `message`, `plan`, `run_id`) when the
+plan is blocked, when a target is outside the library folders, when a sync is
+writing to the folder, or when a file it would replace is being watched in
+Jellyfin. In that last case `plan.playback` is `"watched"` and `plan.watching`
+lists the streams (`path`, `title`, `user`, `device`, `paused`). Nothing was
+moved. Sending the same request with `"ignore_playback": true` restores
+anyway.
 
-The file each restored file replaces is stored as a new version of the same slot
-first, so the restore can itself be undone.
+### POST `/backups/captures/{capture_id}/plan`
+What it does: `/backups/restore/plan` for one version.
+
+Auth: required. Input JSON: `files` (optional; an empty list is rejected).
+
+### POST `/backups/captures/{capture_id}/restore`
+What it does: `/backups/restore` for one version.
+
+Auth: required. Input JSON: `files` (optional), `ignore_playback` (optional).
+
+### POST `/backups/runs/{run_id}/undo`
+What it does: undoes a restore. Every file goes back to where it was before
+it: the restored version returns to Backups, and what was swapped out returns
+to the library. It is a run of its own (kind `undo`).
+
+Offered only while the library still holds exactly what the restore put there
+and the swapped-out version is still in Backups. Otherwise it answers `400`
+with the reason as `message`.
+
+Auth: required. Input JSON: `ignore_playback` (optional).
+
+Output JSON: `status`, `message`, `run_id` (the undo run), `restore_run`,
+`state`.
+
+### GET `/backups/engine`
+What it does: the flow the engine runs, as data: `stages` (the seven, in
+order), `kinds` (each kind of run, with how each stage applies to it),
+`stage_statuses`, `states`, `reasons`, and `events` (every record name, with
+its stage and what it means).
+
+Auth: required.
+
+### GET `/backups/engine/coverage`
+What it does: what has really run on this machine, counted from the records.
+`events` lists every record name with how often it was written and how each
+time ended, including the names never written. `runs` counts runs per kind.
+
+Auth: required.
+
+### GET `/backups/runs`
+What it does: the engine's runs, newest first.
+
+Auth: required.
+
+Query params: `limit` (default `50`, max `200`), `offset`, `kind` and `state`
+(each one value or several separated by commas), `search`, `library`,
+`title`, `season`.
+
+Output JSON:
+```json
+{
+  "status": "success",
+  "runs": [{"run_id": "...", "kind": "restore", "kind_label": "Restore",
+            "state": "completed", "state_label": "Done", "live": false,
+            "label": "Example Show (2024) — S01E01", "library": "shows",
+            "title": "Example Show (2024)", "season_number": 1,
+            "expected_files": 2, "actual_files": 2, "failed_files": 0,
+            "skipped_files": 0, "bytes_moved": 0, "rehearsal": 0,
+            "requested_by_name": "admin", "created_at": "...", "finished_at": "...",
+            "stages": {"receive": "passed", "identify": "passed"},
+            "undo": {"available": true, "reason": null}}],
+  "total": 1, "limit": 50, "offset": 0
+}
+```
+
+`undo` and `restored` are present on `restore` runs only. `restored` lists what
+the restore put back, for matching a run to a file in Explore:
+`[{"capture_id": "...", "slot_keys": ["..."], "wheres": ["S01E01"]}]`.
+
+### GET `/backups/runs/{run_id}`
+What it does: one run in full. As a row of `/backups/runs`, with `stages` as
+a list of the seven (each with `status`, `summary`, `detail`, `started_at`,
+`finished_at`, and `mode` and `note` saying how the stage applies to this
+kind), `events` (the records: `event`, `stage`, `outcome`, `reason`, `level`,
+`message`, `data`, `created_at`) and `items` (one line per file: `action`,
+`state`, `reason`, `library`, `library_path`, `title`, `season_number`,
+`episode_number`, `role`, `size`, `from_path`, `to_path`, `capture_id`,
+`method`). `404` when unknown.
+
+Auth: required.
 
 ### POST `/backups/captures/{capture_id}/pin`
-What it does: pinned versions are never removed by retention.
+What it does: pins or unpins a version. A pinned version is never removed by
+auto-delete. The pin is written to the index and to the version's manifest.
 
 Auth: required. Input JSON: `pinned` (bool, default `true`). `404` when unknown.
 
 ### POST `/backups/captures/{capture_id}/delete`
-What it does: removes a version's files and its index entry, always together. The
-library is not touched.
+What it does: removes a version's files and its index entry, always together.
+The library is not touched. Naming one version is choosing it, pinned or not.
 
-There is no record-only option. The index is derived from the backup tree, so removing
-a row on its own frees no space and the entry returns at the next rebuild. Any
-`delete_files` or `delete_record` flag in the body is ignored.
+There is no record-only option. The index comes from the Backups tree, so
+removing a row alone frees no space and the entry returns at the next rebuild.
 
 Auth: required. Input: none.
 
+Output JSON: `status`, `message`, `run_id`. In test mode: `rehearsed: true`
+and nothing is deleted.
+
 ### POST `/backups/delete/preview`
-What it does: previews a deletion — the versions it would remove and the space
-it would free. Reads only.
+What it does: previews a delete: the versions it would remove and the space it
+would free. Reads only.
 
 Auth: required.
 
 Input JSON (at least one of):
-- `capture_ids` — specific versions
-- `slot_keys` — every version of those movies/episodes
-- `keep_newest` — with `slot_keys`, leave the most recent N of each
-- `include_pinned` — default false
+- `capture_ids`: specific versions
+- `slot_keys`: every version of those movies/episodes
+- `keep_newest`: with `slot_keys`, leave the most recent N of each
+- `include_pinned`: default false
 
 Output JSON:
 ```json
@@ -3201,91 +3396,281 @@ Output JSON:
   "captures": [{"capture_id": "...", "display": "...", "captured_at": "...",
                 "total_size": 0, "file_count": 1, "pinned": false,
                 "capture_path": "shows/<title>/<slot>/<capture id>",
-                "capture_dir": "/mnt/backup/shows/<title>/<slot>/<capture id>",
+                "capture_dir": "/backups/shows/<title>/<slot>/<capture id>",
                 "files": [{"name": "...", "relative_path": "...",
-                           "original_path": "/mnt/media/... (null for versions
-                           recovered by an index rebuild)",
+                           "original_path": "/library/...",
                            "backup_path": "...", "file_size": 0,
                            "is_media": true}]}],
   "count": 1, "total_size": 0, "skipped_pinned": 0, "detailed": 1
 }
 ```
 
-`files` is populated for the first `detailed` versions only — the confirmation
-dialog lists a hundred and summarises the rest, and reading file rows for a
-thousand-version sweep would make the preview slower than the deletion it
-describes. The counts and `total_size` always cover everything.
+`files` is filled for the first `detailed` versions only: the dialog lists a
+hundred and sums up the rest. The counts and `total_size` always cover
+everything.
 
 ### POST `/backups/delete`
-What it does: removes several versions at once — the space-reclaiming action.
+What it does: removes several versions at once, as one engine run.
 
-Auth: required. Input: as `/delete/preview`.
+Auth: required. Input: as `/delete/preview`, plus optional `seen_links`: an
+object of version id to the restore-link state the screen showed for it
+(`{"<capture id>": "same_as_library"}`). A version whose state is different
+now is not deleted and is listed in `held_back`. Anything but an object of
+strings is refused with 400.
 
 Pinned versions are held back unless `include_pinned` is set, and the number
-held back is reported rather than silently absorbed. Deleting removes the files
-and the index entry together, prunes the folders it emptied, and never touches
-the library. **This has no undo** — the files are the last copy of that version.
+held back is reported. Deleting removes the files and the index entry
+together, tidies the folders it emptied, and never touches the library.
+**This has no undo**: the files are the last copy of that version.
 
 Output JSON:
 ```json
 {
   "status": "success",
   "message": "Deleted 3 version(s), reclaiming 12.40 GB",
+  "run_id": "...",
   "deleted": ["..."], "deleted_count": 3,
-  "reclaimed": 0, "skipped_pinned": 0, "errors": []
+  "reclaimed": 0, "skipped_pinned": 0, "errors": [],
+  "held_back": [{"capture_id": "...", "display": "...", "reason": "..."}]
 }
 ```
 
+`held_back` lists versions that were left alone, each with the reason: a
+restore or an undo was using it, it was pinned after it was chosen, its
+restore link changed since the screen showed it (`seen_links`), or its folder
+cannot be read right now.
+
+In test mode the answer carries `"rehearsed": true` and the message says
+nothing was deleted.
+
 ### POST `/backups/unsorted/delete`
-What it does: throws away everything that could not be identified.
+What it does: deletes everything that could not be identified, as one engine
+run. Pinned ones are held back.
 
 Auth: required. Input JSON: `confirm` must be `true`; `400` without it.
+Output: as `/backups/delete`.
 
 ### POST `/backups/rebuild`
-What it does: regenerates the index by walking the backup tree. Writes no files
-and deletes no media. Idempotent. Pins, displacement reasons and transfer
-provenance are carried forward, because a path cannot hold them.
+What it does: writes the index again by reading the Backups tree, as one
+engine run. Moves no file and deletes no media. Running it twice leaves the
+same index. Each version's facts come from its manifest; for a version with no
+manifest, the pin, the reason and the transfer behind it are carried over from
+the index as it was.
+
+Auth: required. Input JSON (optional): `{"accept_empty": true}`.
+
+Output JSON:
+```json
+{
+  "status": "success", "message": "Indexed 12 version(s), 15 file(s)",
+  "run_id": "...",
+  "indexed": 12, "files": 15, "total_size": 0, "unsorted": 0,
+  "removed": 0, "errors": []
+}
+```
+
+When the Backups folder holds none of its own folders while versions are
+listed, it looks like a disk that is not mounted. Nothing is changed and the
+answer is:
+
+```json
+{"status": "needs_confirm", "listed": 454, "run_id": "...",
+ "message": "The Backups folder holds none of its folders, but 454 kept version(s) are listed. ..."}
+```
+
+Sending `accept_empty: true` empties the index to match the folder. The
+screen asks the admin before it sends that.
+
+### GET `/backups/index`
+What it does: every kept version with its files, where each file belongs in
+the library, and the version's restore link. This is the structured view of
+the backup index, the same way the Explore pages are the view of the media
+index.
+
+Auth: required. Query: `library`, `state` (a restore-link state), `group`
+(`ok`, `review`, `reclaim`, `unknown`), `reason`, `kind`, `search`,
+`media_title_id`, `limit` (500), `offset`.
+
+Output JSON (one version shown):
+```json
+{
+  "status": "success", "total": 1, "test_mode": false,
+  "versions": [{
+    "capture_id": "20260101T000000000Z__ab12cd", "kind": "slot",
+    "display": "Example Show (2024) - S01E01",
+    "library": "shows", "title": "Example Show (2024)",
+    "title_folder": "Example Show (2024)", "media_title_id": 12,
+    "season_number": 1, "episode_number": 1,
+    "captured_at": "2026-01-01T00:00:00.000Z",
+    "reason": "sync_replace", "reason_label": "Replaced by a sync",
+    "origin": "sync", "run_id": "...", "pinned": false,
+    "total_size": 1000, "file_count": 1,
+    "capture_path": "shows/Example Show (2024)/Season 01/S01E01/20260101T000000000Z__ab12cd",
+    "checked_at": "2026-01-02T00:00:00.000Z",
+    "link": {
+      "state": "replaces", "label": "...", "explain": "...",
+      "group": "ok", "restorable": true, "flags": [{"id": "path_guessed", "label": "..."}],
+      "title_folder": "Example Show (2024)",
+      "target": "Example Show (2024)/Season 01/Example Show (2024) - S01E01 - old.mkv",
+      "current": {"name": "Example Show (2024) - S01E01 - new.mkv", "size": 1200,
+                  "library_path": "Example Show (2024)/Season 01/Example Show (2024) - S01E01 - new.mkv"}
+    },
+    "files": [{
+      "name": "Example Show (2024) - S01E01 - old.mkv", "size": 1000,
+      "is_media": true, "role": "video",
+      "library_path": "Example Show (2024)/Season 01/Example Show (2024) - S01E01 - old.mkv",
+      "path_source": "recorded", "season_number": 1, "episode_number": 1,
+      "media_file_id": 345, "fingerprinted": true
+    }]
+  }],
+  "counts": {"by_state": {"replaces": {"versions": 1, "size": 1000}},
+             "by_group": {"ok": {"versions": 1, "size": 1000}},
+             "by_flag": {}, "by_library": {"shows": {"versions": 1, "size": 1000}}},
+  "states": {"states": [], "flags": [], "leftovers": []},
+  "check": {"checked_at": "2026-01-02T00:00:00.000Z", "ok": true, "in_step": true,
+            "summary": "...", "run_id": null, "not_listed": [], "test_mode": false}
+}
+```
+
+`counts` covers every version, whatever the filters, so the filter chips can
+show their numbers. `states` lists every link state, flag and leftover kind
+in words. `link.target` is where the main file would go back to;
+`link.current` is the file the library holds for it now.
+
+`link.state` is one of `replaces`, `slot_empty`, `title_files`,
+`same_as_library`, `title_gone`, `unidentified`, `library_offline`; what each
+means is in
+[Backup Engine: Restore links](../features/backup-engine/README.md#restore-links).
+The link is worked out from the library as it is now, never stored.
+`GET /backups/captures/<id>` and `GET /backups/overview` carry the same link
+(one version) and the same counts (`links`).
+
+### GET `/backups/review`
+What it does: lists what needs an admin's look. Reads only.
 
 Auth: required.
 
 Output JSON:
 ```json
 {
-  "status": "success", "message": "Indexed 12 version(s), 15 file(s)",
-  "indexed": 12, "files": 15, "total_size": 0, "unsorted": 0,
-  "removed": 0, "errors": []
+  "status": "success", "test_mode": false,
+  "groups": [{"id": "same_as_library", "label": "...", "explain": "...",
+              "group": "reclaim", "size": 1000, "versions": []}],
+  "leftovers": [{"path": ".staging/abc", "kind": "empty_tray", "label": "...",
+                 "size": 0, "files": 0, "is_folder": true,
+                 "modified_at": "2026-01-01T00:00:00.000Z",
+                 "removable": true, "why_not": null}],
+  "totals": {"versions": 1, "size": 1000, "leftovers": 1, "leftover_size": 0,
+             "removable_leftovers": 1},
+  "check": {}
+}
+```
+
+A version in `groups` is removed with the ordinary delete
+(`POST /backups/delete`). A leftover with `removable: false` says why in
+`why_not`.
+
+### POST `/backups/check`
+What it does: compares the Backups folder with the index now, as one engine
+run. Adds what is not listed, drops what is really gone, reads changed folders
+again, fills in links. Moves and deletes no file. In test mode it writes no
+manifest.
+
+Auth: required.
+
+Output JSON:
+```json
+{
+  "status": "success", "message": "The list matches the Backups folder: 12 versions.",
+  "ok": true, "changed": false, "versions": 12,
+  "added": [], "dropped": [], "reread": [], "not_listed": [],
+  "links": {"titles": 0, "paths": 0, "media_files": 0, "fingerprints": 0},
+  "manifests": 0, "in_step": true, "checked_at": "2026-01-02T00:00:00.000Z",
+  "took_ms": 70, "test_mode": false, "run_id": "..."
+}
+```
+
+`409` with `ok: false` when the Backups folder is missing or looks offline;
+the index is left as it is.
+
+### POST `/backups/leftovers/delete`
+What it does: removes chosen leftovers, as one engine run. Each path is read
+again on disk first. A path that is no longer a leftover, that was written to
+in the last 15 minutes, that is a kept version, or that lies outside the
+Backups folder is refused. Test mode removes nothing.
+
+Auth: required. Input JSON: `paths` (as `/backups/review` listed them),
+`confirm: true`. `400` without either.
+
+Output JSON:
+```json
+{
+  "status": "success", "message": "Removed 2 leftover(s), freeing 0.1 MB.",
+  "removed": [".staging/abc"], "refused": [{"path": "...", "why": "..."}],
+  "errors": [], "reclaimed": 100000, "rehearsed": false, "run_id": "..."
 }
 ```
 
 ### GET `/backups/retention`
-What it does: the current rule and backup-disk usage. `retention.editable` is
-false when there is no database store, in which case the rule can only be
-changed in the env file.
+What it does: the auto-delete rule and Backups disk usage.
 
 Auth: required.
+
+Output JSON:
+```json
+{
+  "status": "success",
+  "retention": {
+    "enabled": true, "keep": 2, "grace_hours": 24,
+    "keep_movies": 0, "keep_shows": 0, "keep_anime": 0,
+    "max_age_days": 0, "extras_days": 0, "unidentified_days": 0, "max_gb": 0,
+    "daily": false,
+    "editable": true,
+    "in_words": ["Keeps the 2 newest old versions of each movie and episode. ..."]
+  },
+  "disk": {"total": 0, "used": 0, "free": 0, "percent_used": 0}
+}
+```
+
+A part of the rule set to `0` is off. `in_words` is the rule explained in
+sentences, one per part, with an example. `editable` is false when there is no
+database store, in which case the rule can only be changed in the env file.
 
 ### POST `/backups/retention`
 What it does: **saves** the rule.
 
-Auth: required. Input JSON: `keep`, `grace_hours`, `enabled` — all optional,
-only what is sent is written. `keep` is clamped to 1–50.
+Auth: required. Input JSON, all optional, only what is sent is written:
+`enabled`, `daily` (booleans), `keep` (1 to 50), `grace_hours`, `keep_movies`,
+`keep_shows`, `keep_anime`, `max_age_days`, `extras_days`,
+`unidentified_days`, `max_gb` (whole numbers). `400` for a value that is not a
+number. Output: `retention`, as above.
 
-Written to the `app_settings` table, not the env file. That is the only store
-that both survives a restart and is visible to the background thread that
-applies the rule after a transfer; a value in the Flask session would be
-invisible to it. `BACKUP_RETENTION_*` in the env file remains the default when
-nothing has been saved.
+Written to the `app_settings` table, not the env file, so it survives a
+restart and the background work that applies it can read it.
+`BACKUP_RETENTION_*` in the env file is the default when nothing has been
+saved.
 
 ### POST `/backups/retention/preview`
-What it does: which versions keep-N would remove. Reads only.
+What it does: which versions the rule would remove now. Reads only.
 
-Auth: required. Input JSON: `keep`, `grace_hours` (both optional, default to the
-configured rule).
+Auth: required. Input JSON: any of the rule's numbers (not the two switches).
+What is sent is tried in place of the saved value; nothing is saved.
+
+Output JSON: `rule`, `keep`, `grace_hours`, `applied: false`, `candidates`
+(each with `capture_id`, `display`, `captured_at`, `total_size`, `kind`,
+`capture_path`, and `rule` and `why`: which part of the rule picks it),
+`candidate_count`, `candidate_size`, `by_rule` (count and size per part of the
+rule), and `test_mode`.
 
 ### POST `/backups/retention/apply`
-What it does: removes them, reporting what went and how much was reclaimed.
+What it does: runs the rule now, by hand, as one engine run. It runs even when
+the rule is switched off.
 
 Auth: required. Input: as `/preview`.
+
+Output JSON: `ran`, `why` (when it did not run), `run_id`, `deleted`,
+`deleted_items`, `deleted_count`, `reclaimed`, `errors`, `rule`. When nothing
+was removed the message says why. In test mode it never runs.
 
 ---
 
@@ -4135,10 +4520,12 @@ Body: the same body as the review (with `for_good` exactly as reviewed), plus
 `seen` (the plan's `seen`), for a delete `password`, and for a delete for good
 `typed` (the plan's `confirm.typed`, as typed).
 
-A delete kept in Backups moves each file into the Backups staging folder and
-files it with `BackupsService.keep_removed` (reason `file_manager_delete`). No
-older backup is removed to make room. If a file cannot be moved, the files of
-that step already moved are put back.
+A delete kept in Backups goes through the Backup Engine: one run of kind
+`file_delete` for the whole job, which moves each file into Backups as a
+version that knows the path it had (reason `file_manager_delete`). No older
+backup is removed to make room. If a file cannot be kept it stays where it
+was, the files already kept stay kept, and the step is marked failed with
+both counts and the reason.
 
 The plan is built again from the disk before anything runs. The call is
 refused when it is not the plan the review returned, so a run never does
@@ -4647,52 +5034,6 @@ Query: `season=<season folder>` narrows to one season.
 
 Auth: required.
 
-### GET `/explore/backups/{media_type}/{folder}`
-What it does: copies an earlier sync moved aside for this series, so they can be
-seen from the season you are looking at. Restoring one goes through the section 8
-endpoints — `POST /backups/captures/{capture_id}/plan` for the preview, then
-`/restore` — with `backup_id` here being that capture id.
-
-Query: `season=<season folder>` narrows to one season.
-
-Auth: required.
-
-Output JSON (abridged):
-```json
-{
-  "status": "success",
-  "backups": [
-    {
-      "backup_id": "transfer_1756549539",
-      "media_type": "tvshows",
-      "folder_name": "Example Series (2019)",
-      "season_name": "Season 05",
-      "status": "ready",
-      "created_at": "2026-05-20T09:23:11.000000Z",
-      "file_count": 3,
-      "shown_count": 1,
-      "shown_size": 2165283996,
-      "files": [
-        {
-          "relative_path": "Example Series - S05E05 - Some Episode ... .mkv",
-          "original_path": "/mnt/media/tv_shows/Example Series (2019)/Season 05/...",
-          "file_size": 2165283996,
-          "season": 5,
-          "episode": 5,
-          "code": "S05E05"
-        }
-      ]
-    }
-  ]
-}
-```
-
-`file_count` is the whole run; `shown_count`/`shown_size` describe what is left
-after narrowing to the requested season. Matching is on the backup's
-`folder_name` and each **file's** own parsed season — see
-[`../features/explore/README.md`](../features/explore/README.md) for why neither
-`context_series_title` nor the run's `season_name` can be used.
-
 ### GET `/explore/repair/{media_type}/{folder}`
 What it does: says what repairing the misplaced files in this scope would do.
 Moves nothing. Local only — it works with the browse session down, because a
@@ -4772,9 +5113,10 @@ what was agreed to and that file is refused rather than acted on.
 
 The plan is rebuilt server-side from the disk as it is now, so the body cannot
 name a file to move; a decision only selects between two files the server itself
-found. Whichever copy loses is captured into the backup area before it is
-removed, so both answers are reversible by an ordinary restore. If that capture
-fails, nothing is deleted.
+found. Whichever copy loses is moved into Backups by the Backup Engine (one
+run of kind `repair` for the whole repair), so both answers are reversible by
+an ordinary restore. If a copy cannot be kept, nothing is deleted, and a copy
+already kept is put back when the step after it fails.
 
 Output JSON:
 ```json
@@ -5227,7 +5569,9 @@ nothing and answers 400: there is no removal-only run since 2.4.0.
 Every sync passes the same nine stages — `receive`, `identify`, `batch`,
 `ready`, `safety`, `queue`, `transfer`, `finish`, `tell` — whatever started it:
 a Sonarr or Radarr webhook, the auto-scanner, a press of Sync, an Explore plan,
-a restart, a restore or a simulation. Each pass is a **run**, kept in the
+a restart or a simulation. (A restore is not a sync from 2.4.6: it is a Backup
+Engine run, section 8. The `restore` kind below only describes restores made
+before that.) Each pass is a **run**, kept in the
 `sync_run` table and named by a `run_id` such as `run_3f2a9c1d0b7e`. A run is
 what the webhook receivers and the manual sync endpoints answer with, because
 its transfer is only created when the run reaches the queue. How each stage

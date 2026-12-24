@@ -2,21 +2,27 @@
 """
 DragonCP Backup Routes
 
-The API is shaped around slots and versions.
+The API is shaped around slots and versions, and around the Backup Engine's
+runs. Reading goes to the index (`transfer_coordinator.backups`). Everything
+that changes a file, in Backups or in a library, goes through the Backup
+Engine (`transfer_coordinator.backup_engine`) and leaves a run behind.
 
 SECURITY: relative paths in a restore selection are validated here with
-security.validate_relative_path and again inside the planner. Everything else
+security.validate_relative_path and again inside the engine. Everything else
 the client sends is an identifier looked up in the index — no path from a
 request is ever joined onto the filesystem directly.
 """
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from flask import Blueprint, jsonify, request
 
 from activity_log import record
+from actor import current_actor
 from auth import require_auth
-from security import validate_relative_path
+from security import validate_path_component, validate_relative_path
+from services.backup_engine import stages as S
+from services.backups.identity import library_for_media_type
 from services.backups.reporting import summarise, summary_line
 
 backups_bp = Blueprint('backups', __name__)
@@ -32,6 +38,18 @@ def init_backup_routes(app_transfer_coordinator):
 
 def _service():
     return transfer_coordinator.backups
+
+
+def _engine():
+    return transfer_coordinator.backup_engine
+
+
+def _decorate(capture: Dict[str, Any]) -> Dict[str, Any]:
+    """A version as the screen shows it: why it exists, in words."""
+    capture['reason_label'] = S.REASON_LABELS.get(capture.get('reason') or '',
+                                                  'Kept by DragonCP')
+    capture['origin_label'] = S.kind_label(capture['origin']) if capture.get('origin') else None
+    return capture
 
 
 def _fail(message: str, code: int = 400):
@@ -105,7 +123,16 @@ def _selected_files(payload: Dict) -> Optional[List[str]]:
 def api_backups_overview():
     """Totals, disk pressure, the retention rule, and what is on the disk."""
     try:
-        return jsonify({'status': 'success', **_service().overview()})
+        # Two DragonCPs share the Backups folder and each has its own index.
+        # So the index is brought in step with the folder before it is read:
+        # at most once a minute, and it writes only to this one's database.
+        _engine().check_quietly()
+        overview = _service().overview()
+        overview['retention'] = _engine().auto_delete_rule()
+        overview['breakdown'] = _service().captures.breakdown()
+        overview['reasons'] = dict(S.REASON_LABELS)
+        overview['links'] = _engine().link_counts()
+        return jsonify({'status': 'success', **overview})
     except Exception as error:  # noqa: BLE001
         print(f"❌ Error building the backups overview: {error}")
         return _fail(f'Failed to load the overview: {error}', 500)
@@ -172,6 +199,8 @@ def api_backups_slot():
         result = _service().slot(slot_key)
         if not result['captures']:
             return _fail('No backups for this item', 404)
+        for capture in result['captures']:
+            _decorate(capture)
         return jsonify({'status': 'success', **result})
     except Exception as error:  # noqa: BLE001
         return _fail(f'Failed to load the version history: {error}', 500)
@@ -187,7 +216,9 @@ def api_backups_capture(capture_id):
         capture = _service().capture(capture_id)
         if not capture:
             return _fail('Backup not found', 404)
-        return jsonify({'status': 'success', 'capture': capture})
+        capture['runs'] = _engine().runs_for_version(capture_id)
+        capture['link'] = _engine().link_of(capture, capture.get('files'))
+        return jsonify({'status': 'success', 'capture': _decorate(capture)})
     except Exception as error:  # noqa: BLE001
         return _fail(f'Failed to load the backup: {error}', 500)
 
@@ -203,8 +234,120 @@ def api_backups_unsorted():
 
 
 # ===========================================================================
-# Restore
+# For one title: what Explore shows beside each episode
 # ===========================================================================
+
+@backups_bp.route('/backups/for-media')
+@require_auth
+def api_backups_for_media():
+    """
+    Every kept version of one title (or one season of it), for Explore.
+
+    `media_type` and `folder` name the title the way Explore does. A title
+    whose folder was renamed is still found, through the title table.
+    """
+    media_type = request.args.get('media_type') or ''
+    folder = request.args.get('folder') or ''
+    library = request.args.get('library') or library_for_media_type(media_type)
+    if not library or not folder or not validate_path_component(folder):
+        return _fail('media_type and folder are required')
+    try:
+        return jsonify({'status': 'success', **_engine().versions_for(
+            library, folder, request.args.get('season', type=int))})
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error listing the kept versions of {folder!r}: {error}")
+        return _fail(f'Failed to list the kept versions: {error}', 500)
+
+
+@backups_bp.route('/backups/captures/<capture_id>/compare', methods=['POST'])
+@require_auth
+def api_backups_compare(capture_id):
+    """
+    One kept file and the file the library holds now, read side by side.
+
+    Each side has its container, length and every video, audio and subtitle
+    track. `current` is null when nothing is in the library in its place.
+    Reads only.
+    """
+    body = request.json or {}
+    chosen = body.get('file')
+    if chosen is not None and (not isinstance(chosen, str)
+                               or not validate_relative_path(chosen)):
+        return _fail('Invalid file path')
+    try:
+        return jsonify({'status': 'success', **_engine().compare(capture_id, chosen)})
+    except LookupError as error:
+        return _fail(str(error), 404)
+    except Exception as error:  # noqa: BLE001
+        status = getattr(error, 'status', 500)
+        message = getattr(error, 'message', None) or str(error)
+        if status >= 500:
+            print(f"❌ Error comparing {capture_id}: {error}")
+        return _fail(message if status < 500 else f'Could not read the files: {message}',
+                     status)
+
+
+# ===========================================================================
+# Restore and Undo
+# ===========================================================================
+
+def _restore_ids(payload: Dict) -> List[str]:
+    ids = _id_list(payload, 'capture_ids')
+    if not ids:
+        raise ValueError('Choose at least one version to restore')
+    if len(ids) > 200:
+        raise ValueError('That is more than 200 versions; restore them in smaller groups')
+    return ids
+
+
+def _restore_answer(ok: bool, message: str, detail: Dict):
+    if not ok:
+        return jsonify({'status': 'error', 'message': message, 'plan': detail,
+                        'run_id': detail.get('run_id')}), 400
+    return jsonify({'status': 'success', 'message': message, **detail})
+
+
+@backups_bp.route('/backups/restore/plan', methods=['POST'])
+@require_auth
+def api_backups_plan_many():
+    """Preview a restore of one or more versions. Reads only."""
+    payload = request.json or {}
+    try:
+        ids = _restore_ids(payload)
+        files = _selected_files(payload) if len(ids) == 1 else None
+    except ValueError as error:
+        return _fail(str(error))
+    try:
+        return jsonify({'status': 'success', 'plan': _engine().plan_restore(ids, files)})
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error planning a restore: {error}")
+        return _fail(f'Failed to plan the restore: {error}', 500)
+
+
+@backups_bp.route('/backups/restore', methods=['POST'])
+@require_auth
+def api_backups_restore_many():
+    """
+    Restore one or more versions, as one Backup Engine run.
+
+    Each kept version and the file the library holds now swap places. Refused
+    while a file it replaces is being watched in Jellyfin: the answer then
+    carries `plan.playback: "watched"` and who is watching. Sent again with
+    `ignore_playback: true`, it restores anyway.
+    """
+    payload = request.json or {}
+    try:
+        ids = _restore_ids(payload)
+        files = _selected_files(payload) if len(ids) == 1 else None
+    except ValueError as error:
+        return _fail(str(error))
+    try:
+        return _restore_answer(*_engine().restore(
+            ids, files, ignore_playback=payload.get('ignore_playback') is True))
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error restoring {ids}: {error}")
+        return _fail(f'Failed to restore: {error}', 500)
+
 
 @backups_bp.route('/backups/captures/<capture_id>/plan', methods=['POST'])
 @require_auth
@@ -212,7 +355,7 @@ def api_backups_plan(capture_id):
     """
     Preview. Reads only.
 
-    The same function backs this and the restore itself, so what is approved is
+    The same plan backs this and the restore itself, so what is approved is
     what runs.
     """
     try:
@@ -220,7 +363,7 @@ def api_backups_plan(capture_id):
     except ValueError as error:
         return _fail(str(error))
     try:
-        return jsonify({'status': 'success', 'plan': _service().plan_restore(capture_id, files)})
+        return jsonify({'status': 'success', 'plan': _engine().plan_restore([capture_id], files)})
     except Exception as error:  # noqa: BLE001
         print(f"❌ Error planning a restore for {capture_id}: {error}")
         return _fail(f'Failed to plan the restore: {error}', 500)
@@ -229,30 +372,93 @@ def api_backups_plan(capture_id):
 @backups_bp.route('/backups/captures/<capture_id>/restore', methods=['POST'])
 @require_auth
 def api_backups_restore(capture_id):
-    """
-    Start a restore.
-
-    Returns as soon as the run is accepted. It goes through the transfer queue,
-    so progress and logs arrive the same way every other transfer's do.
-
-    Refused while a file it replaces is being watched in Jellyfin: the answer
-    then carries `plan.playback: "watched"` and who is watching. Sent again
-    with `ignore_playback: true`, it restores anyway.
-    """
+    """Restore one version. See `/backups/restore`."""
     body = request.json or {}
     try:
         files = _selected_files(body)
     except ValueError as error:
         return _fail(str(error))
     try:
-        ok, message, detail = _service().restore(
-            capture_id, files, ignore_playback=body.get('ignore_playback') is True)
-        if not ok:
-            return jsonify({'status': 'error', 'message': message, 'plan': detail}), 400
-        return jsonify({'status': 'success', 'message': message, **detail})
+        return _restore_answer(*_engine().restore(
+            [capture_id], files, ignore_playback=body.get('ignore_playback') is True))
     except Exception as error:  # noqa: BLE001
         print(f"❌ Error restoring {capture_id}: {error}")
         return _fail(f'Failed to restore: {error}', 500)
+
+
+@backups_bp.route('/backups/runs/<run_id>/undo', methods=['POST'])
+@require_auth
+def api_backups_undo(run_id):
+    """
+    Undo a restore: every file goes back to where it was before it.
+
+    Offered only while the library still holds exactly what the restore put
+    there; the run's `undo.reason` says why when it is not.
+    """
+    body = request.json or {}
+    try:
+        ok, message, detail = _engine().undo(
+            run_id, ignore_playback=body.get('ignore_playback') is True)
+        if not ok:
+            return jsonify({'status': 'error', 'message': message, **detail}), 400
+        return jsonify({'status': 'success', 'message': message, **detail})
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error undoing {run_id}: {error}")
+        return _fail(f'Failed to undo: {error}', 500)
+
+
+# ===========================================================================
+# The Backup Engine's runs
+# ===========================================================================
+
+def _csv(name: str) -> Optional[List[str]]:
+    values = [part.strip() for part in (request.args.get(name) or '').split(',') if part.strip()]
+    return values or None
+
+
+@backups_bp.route('/backups/engine')
+@require_auth
+def api_backups_engine():
+    """The flow the engine runs: its stages, the kinds of run, the event names."""
+    return jsonify({'status': 'success', **_engine().catalogue()})
+
+
+@backups_bp.route('/backups/engine/coverage')
+@require_auth
+def api_backups_coverage():
+    """What has really run on this machine, counted from the records."""
+    try:
+        return jsonify({'status': 'success', **_engine().coverage()})
+    except Exception as error:  # noqa: BLE001
+        return _fail(f'Failed to read the records: {error}', 500)
+
+
+@backups_bp.route('/backups/runs')
+@require_auth
+def api_backups_runs():
+    try:
+        return jsonify({'status': 'success', **_engine().runs(
+            limit=max(1, min(request.args.get('limit', 50, type=int) or 50, 200)),
+            offset=max(request.args.get('offset', 0, type=int) or 0, 0),
+            kinds=_csv('kind'), states=_csv('state'),
+            search=request.args.get('search') or None,
+            library=request.args.get('library') or None,
+            title=request.args.get('title') or None,
+            season=request.args.get('season', type=int))})
+    except Exception as error:  # noqa: BLE001
+        return _fail(f'Failed to list the runs: {error}', 500)
+
+
+@backups_bp.route('/backups/runs/<run_id>')
+@require_auth
+def api_backups_run(run_id):
+    try:
+        run = _engine().run(run_id)
+        if not run:
+            return _fail('No such run', 404)
+        return jsonify({'status': 'success', 'run': run})
+    except Exception as error:  # noqa: BLE001
+        return _fail(f'Failed to load the run: {error}', 500)
 
 
 # ===========================================================================
@@ -262,12 +468,12 @@ def api_backups_restore(capture_id):
 @backups_bp.route('/backups/captures/<capture_id>/pin', methods=['POST'])
 @require_auth
 def api_backups_pin(capture_id):
-    """Pinned versions are never removed by retention."""
+    """Pinned versions are never removed by auto-delete."""
     payload = request.json or {}
     pinned = bool(payload.get('pinned', True))
     try:
         label = _capture_label(capture_id)
-        ok, message = _service().set_pinned(capture_id, pinned)
+        ok, message = _engine().set_pinned(capture_id, pinned)
         if ok:
             record('backup.pin' if pinned else 'backup.unpin',
                    f"{'Pinned' if pinned else 'Unpinned'} the backup of {label}",
@@ -276,6 +482,18 @@ def api_backups_pin(capture_id):
                 if ok else _fail(message, 404))
     except Exception as error:  # noqa: BLE001
         return _fail(f'Failed to update the pin: {error}', 500)
+
+
+def _deleted_message(result: Dict, noun: str = 'version') -> str:
+    if result.get('rehearsed'):
+        return ('Test mode: nothing was deleted. The Backups folder is shared with the '
+                'live server.')
+    pinned_note = (f", {result['skipped_pinned']} pinned version(s) left alone"
+                   if result.get('skipped_pinned') else '')
+    held = result.get('held_back') or []
+    held_note = (f". {len(held)} left alone: {held[0]['reason']}" if held else '')
+    return (f"Deleted {result['deleted_count']} {noun}(s), "
+            f"reclaiming {result['reclaimed'] / 1e9:.2f} GB{pinned_note}{held_note}")
 
 
 @backups_bp.route('/backups/captures/<capture_id>/delete', methods=['POST'])
@@ -290,15 +508,22 @@ def api_backups_delete(capture_id):
     """
     try:
         label = _capture_label(capture_id)
-        ok, message, removed = _service().delete_capture(capture_id)
-        if ok:
+        if not _service().captures.get(capture_id):
+            return _fail('Backup not found', 404)
+        # Naming one version is choosing it, pinned or not.
+        result = _engine().delete(capture_ids=[capture_id], include_pinned=True)
+        if result.get('rehearsed'):
+            return jsonify({'status': 'success', 'message': _deleted_message(result), **result})
+        if result['deleted']:
             record('backup.delete', f"Deleted the backup of {label}",
                    target_type='backup_capture', target_id=capture_id, target_label=label,
-                   detail=summarise([removed] if removed else []))
-            return jsonify({'status': 'success', 'message': message})
-        # Unknown id is a 404 here as it is on the pin and detail routes; a
-        # failure to remove the files is a 400.
-        return _fail(message, 404 if message == 'Backup not found' else 400)
+                   detail=summarise(result.get('deleted_items') or [],
+                                    extra={'backup_run': result.get('run_id')}))
+            return jsonify({'status': 'success', 'message': 'Backup deleted',
+                            'run_id': result.get('run_id')})
+        held = [entry['reason'] for entry in result.get('held_back') or []]
+        return _fail((held or result.get('errors') or ['The backup could not be deleted'])[0],
+                     400)
     except Exception as error:  # noqa: BLE001
         return _fail(f'Failed to delete the backup: {error}', 500)
 
@@ -369,36 +594,31 @@ def api_backups_delete_many():
         return _fail(str(error))
     if not capture_ids and not slot_keys:
         return _fail('Select something to delete')
+    seen = payload.get('seen_links')
+    if seen is not None and not (isinstance(seen, dict) and all(
+            isinstance(key, str) and isinstance(value, str) for key, value in seen.items())):
+        return _fail("'seen_links' must map version ids to link states")
 
     try:
-        result = _service().delete_many(
+        result = _engine().delete(
             capture_ids=capture_ids,
             slot_keys=slot_keys,
             keep_newest=max(0, int(payload.get('keep_newest') or 0)),
             include_pinned=bool(payload.get('include_pinned')),
+            seen_links=seen,
         )
         removed = result.get('deleted_items') or []
-        record('backup.bulk_delete',
-               f"Deleted {result['deleted_count']} backup version(s) "
-               f"({summary_line(removed)}), "
-               f"reclaiming {result['reclaimed'] / 1e9:.2f} GB",
-               target_type='backup_capture',
-               detail=summarise(removed, reclaimed=result['reclaimed'],
-                                extra={'skipped_pinned': result['skipped_pinned'],
-                                       'by_slot': bool(slot_keys)}))
-
-        pinned_note = (
-            f", {result['skipped_pinned']} pinned version(s) left alone"
-            if result['skipped_pinned'] else ''
-        )
-        return jsonify({
-            'status': 'success',
-            'message': (
-                f"Deleted {result['deleted_count']} version(s), "
-                f"reclaiming {result['reclaimed'] / 1e9:.2f} GB{pinned_note}"
-            ),
-            **result,
-        })
+        if removed:
+            record('backup.bulk_delete',
+                   f"Deleted {result['deleted_count']} backup version(s) "
+                   f"({summary_line(removed)}), "
+                   f"reclaiming {result['reclaimed'] / 1e9:.2f} GB",
+                   target_type='backup_capture',
+                   detail=summarise(removed, reclaimed=result['reclaimed'],
+                                    extra={'skipped_pinned': result['skipped_pinned'],
+                                           'by_slot': bool(slot_keys),
+                                           'backup_run': result.get('run_id')}))
+        return jsonify({'status': 'success', 'message': _deleted_message(result), **result})
     except Exception as error:  # noqa: BLE001
         print(f"❌ Error deleting backups: {error}")
         return _fail(f'Failed to delete: {error}', 500)
@@ -412,20 +632,16 @@ def api_backups_clear_unsorted():
     if not payload.get('confirm'):
         return _fail('Clearing the unidentified files must be confirmed')
     try:
-        result = _service().clear_unsorted()
-        record('backup.clear_unsorted',
-               f"Cleared {result['deleted_count']} unidentified backup item(s)",
-               target_type='backup_capture',
-               detail=summarise(result.get('deleted_items') or [],
-                                reclaimed=result['reclaimed']))
-        return jsonify({
-            'status': 'success',
-            'message': (
-                f"Removed {result['deleted_count']} unidentified item(s), "
-                f"reclaiming {result['reclaimed'] / 1e9:.2f} GB"
-            ),
-            **result,
-        })
+        result = _engine().delete(unidentified=True)
+        if result['deleted']:
+            record('backup.clear_unsorted',
+                   f"Cleared {result['deleted_count']} unidentified backup item(s)",
+                   target_type='backup_capture',
+                   detail=summarise(result.get('deleted_items') or [],
+                                    reclaimed=result['reclaimed'],
+                                    extra={'backup_run': result.get('run_id')}))
+        return jsonify({'status': 'success',
+                        'message': _deleted_message(result, 'unidentified item'), **result})
     except Exception as error:  # noqa: BLE001
         return _fail(f'Failed to clear the unidentified files: {error}', 500)
 
@@ -438,9 +654,19 @@ def api_backups_rebuild():
 
     Reads the disk and writes only the index — it moves no files and deletes no
     media. Safe to run at any time, and running it twice leaves the same index.
+
+    A Backups folder that holds none of its folders while versions are listed
+    looks like a disk that is not mounted. Then nothing is changed and the
+    answer is `status: "needs_confirm"` with how many versions are `listed`;
+    sending `accept_empty: true` empties the index to match the folder.
     """
+    payload = request.get_json(silent=True)
+    accept_empty = isinstance(payload, dict) and payload.get('accept_empty') is True
     try:
-        result = _service().rebuild_index()
+        result = _engine().rebuild_index(accept_empty=accept_empty)
+        if result.get('needs_confirm'):
+            return jsonify({'status': 'needs_confirm', 'listed': result['needs_confirm'],
+                            'message': result['errors'][0], 'run_id': result.get('run_id')})
         record('backup.rebuild_index', 'Rebuilt the backup index from the files on disk',
                target_type='backup_capture', detail=dict(result) if isinstance(result, dict) else None)
         return jsonify({
@@ -459,25 +685,177 @@ def api_backups_rebuild():
         return _fail(f'Failed to rebuild the index: {error}', 500)
 
 
+# ===========================================================================
+# The index, its links, and what to look at
+# ===========================================================================
+
+@backups_bp.route('/backups/index')
+@require_auth
+def api_backups_index():
+    """
+    Every kept version with its files and its restore link.
+
+    Each file says which library, path, season and episode it belongs to.
+    Filters: `library`, `state` (a restore-link state), `group` (ok, review,
+    reclaim, unknown), `reason`, `kind`, `search`, `media_title_id`.
+    """
+    try:
+        _engine().check_quietly()
+        return jsonify({'status': 'success', **_engine().index_view(
+            library=request.args.get('library') or None,
+            state=request.args.get('state') or None,
+            group=request.args.get('group') or None,
+            reason=request.args.get('reason') or None,
+            kind=request.args.get('kind') or None,
+            search=request.args.get('search') or None,
+            media_title_id=request.args.get('media_title_id', type=int),
+            limit=request.args.get('limit', 500, type=int),
+            offset=request.args.get('offset', 0, type=int))})
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error reading the backups index: {error}")
+        return _fail(f'Failed to read the index: {error}', 500)
+
+
+@backups_bp.route('/backups/review')
+@require_auth
+def api_backups_review():
+    """
+    What an admin should look at: versions with no clean place to go back to,
+    versions that are the same as the library file, and things in the Backups
+    folder that are no kept version. Nothing listed here is removed by itself.
+    """
+    try:
+        _engine().check_quietly()
+        return jsonify({'status': 'success', **_engine().review()})
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error building the backups review: {error}")
+        return _fail(f'Failed to build the review: {error}', 500)
+
+
+@backups_bp.route('/backups/check', methods=['POST'])
+@require_auth
+def api_backups_check():
+    """
+    Compare the Backups folder with the index now, and fill in what is missing.
+
+    Reads the folder and writes only this DragonCP's index (and, outside test
+    mode, a manifest for a version folder that has none). It moves and deletes
+    no file. Written down as a run.
+    """
+    try:
+        result = _engine().check(actor=current_actor(), asked=True, deep=True)
+        if result.get('busy'):
+            return jsonify({'status': 'success', 'message': 'A check is already running.',
+                            **result})
+        if result.get('changed'):
+            record('backup.index_check', result['summary'], target_type='backup_capture',
+                   detail={'added': len(result['added']), 'dropped': len(result['dropped']),
+                           'reread': len(result['reread']), 'links': result['links'],
+                           'manifests': result['manifests'],
+                           'backup_run': result.get('run_id')})
+        return jsonify({'status': 'success' if result['ok'] else 'error',
+                        'message': result['summary'], **result}), (200 if result['ok'] else 409)
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error checking the backups index: {error}")
+        return _fail(f'The check failed: {error}', 500)
+
+
+@backups_bp.route('/backups/leftovers/delete', methods=['POST'])
+@require_auth
+def api_backups_remove_leftovers():
+    """
+    Remove chosen leftovers: things in the Backups folder that belong to no
+    kept version. `paths` are the ones `GET /backups/review` listed. Each is
+    read again on the disk before it is removed, so nothing that is not a
+    leftover at that moment can be deleted through here.
+    """
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _fail('Send the chosen paths as JSON')
+    paths = payload.get('paths')
+    if not isinstance(paths, list) or not paths:
+        return _fail('Select something to remove')
+    for entry in paths:
+        if not isinstance(entry, str) or not validate_relative_path(entry):
+            return _fail(f'Invalid path rejected: {entry}')
+    if not payload.get('confirm'):
+        return _fail('Removing leftovers must be confirmed')
+    try:
+        result = _engine().remove_leftovers(paths, actor=current_actor())
+        if result['removed']:
+            record('backup.remove_leftovers',
+                   f"Removed {len(result['removed'])} leftover(s) from the Backups folder, "
+                   f"freeing {result['reclaimed'] / 1e6:.1f} MB",
+                   target_type='backup_capture',
+                   detail={'removed': result['removed'][:50],
+                           'reclaimed_bytes': result['reclaimed'],
+                           'refused': result['refused'][:20],
+                           'backup_run': result.get('run_id')})
+        if result['rehearsed']:
+            message = ('Test mode: nothing was removed. The Backups folder is shared with '
+                       'the live server.')
+        elif result['removed']:
+            message = (f"Removed {len(result['removed'])} leftover(s), freeing "
+                       f"{result['reclaimed'] / 1e6:.1f} MB."
+                       + (f" {len(result['refused']) + len(result['errors'])} could not be "
+                          f"removed." if result['refused'] or result['errors'] else ''))
+        else:
+            first = (result['refused'] or [{}])[0].get('why') or \
+                (result['errors'] or ['nothing was chosen'])[0]
+            message = f"Nothing was removed: {first}"
+        return jsonify({'status': 'success', 'message': message, **result})
+    except Exception as error:  # noqa: BLE001
+        print(f"❌ Error removing leftovers: {error}")
+        return _fail(f'Failed to remove the leftovers: {error}', 500)
+
+
+# ===========================================================================
+# The auto-delete rule
+# ===========================================================================
+
+#: What the rule can be given, by request. Each is a whole number.
+_RULE_NUMBERS = ('keep', 'grace_hours', 'keep_movies', 'keep_shows', 'keep_anime',
+                 'max_age_days', 'extras_days', 'unidentified_days', 'max_gb')
+_RULE_SWITCHES = ('enabled', 'daily')
+
+
+def _rule_values(payload: Dict, switches: bool = True) -> Dict[str, Any]:
+    """
+    The rule's values from a request body, as integers and booleans.
+
+    The engine clamps them, but it cannot clamp a string: `"5"` arriving from
+    a form would sail past the bounds and reach the comparison as text.
+    Converted here, so preview, run and save cannot disagree.
+    """
+    values: Dict[str, Any] = {}
+    for name in _RULE_NUMBERS:
+        if payload.get(name) is not None:
+            values[name] = int(payload[name])
+    if switches:
+        for name in _RULE_SWITCHES:
+            if payload.get(name) is not None:
+                values[name] = bool(payload[name])
+    return values
+
+
 @backups_bp.route('/backups/retention')
 @require_auth
 def api_backups_retention():
     try:
-        service = _service()
         return jsonify({
             'status': 'success',
-            'retention': service.retention.describe(),
-            'disk': service.retention.disk_usage(),
+            'retention': _engine().auto_delete_rule(),
+            'disk': _service().retention.disk_usage(),
         })
     except Exception as error:  # noqa: BLE001
-        return _fail(f'Failed to read the retention rule: {error}', 500)
+        return _fail(f'Failed to read the auto-delete rule: {error}', 500)
 
 
 @backups_bp.route('/backups/retention', methods=['POST'])
 @require_auth
 def api_backups_save_retention():
     """
-    Persist the retention rule.
+    Save the auto-delete rule.
 
     Stored in the database, so it survives a restart AND is visible to the
     background thread that applies it after a transfer — neither of which is
@@ -485,85 +863,56 @@ def api_backups_save_retention():
     """
     payload = request.json or {}
     try:
-        keep = payload.get('keep')
-        grace = payload.get('grace_hours')
-        enabled = payload.get('enabled')
-        rule = _service().save_retention(
-            keep=None if keep is None else int(keep),
-            grace_hours=None if grace is None else int(grace),
-            enabled=None if enabled is None else bool(enabled),
-        )
+        rule = _engine().save_auto_delete(**_rule_values(payload))
         record('backup.retention_save',
                f"Changed the backup retention rule to {_retention_phrase(rule)}",
-               target_type='setting', target_id='backup_retention', detail=dict(rule))
-        return jsonify({'status': 'success', 'message': 'Retention saved', 'retention': rule})
+               target_type='setting', target_id='backup_retention',
+               detail={key: value for key, value in rule.items() if key != 'in_words'})
+        return jsonify({'status': 'success', 'message': 'Auto-delete rule saved',
+                        'retention': rule})
     except (TypeError, ValueError) as error:
-        return _fail(f'Invalid retention value: {error}')
+        return _fail(f'Invalid value: {error}')
     except RuntimeError as error:
         return _fail(str(error))
     except Exception as error:  # noqa: BLE001
-        return _fail(f'Failed to save retention: {error}', 500)
-
-
-def _retention_overrides(payload: Dict):
-    """
-    `keep` and `grace_hours` from a request body, as integers.
-
-    The policy clamps them, but it cannot clamp a string: `"5"` arriving from a
-    form would sail past the bounds and reach the comparison as text. Converted
-    here, the same way the save endpoint already does it, so preview and apply
-    cannot disagree with each other or with what was saved.
-    """
-    keep = payload.get('keep')
-    grace = payload.get('grace_hours')
-    return (
-        None if keep is None else int(keep),
-        None if grace is None else int(grace),
-    )
+        return _fail(f'Failed to save the rule: {error}', 500)
 
 
 @backups_bp.route('/backups/retention/preview', methods=['POST'])
 @require_auth
 def api_backups_retention_preview():
-    payload = request.json or {}
+    """What the rule (as saved, or with the values sent) would remove now. Reads only."""
     try:
-        keep, grace = _retention_overrides(payload)
+        values = _rule_values(request.json or {}, switches=False)
     except (TypeError, ValueError) as error:
-        return _fail(f'Invalid retention value: {error}')
+        return _fail(f'Invalid value: {error}')
     try:
-        return jsonify({
-            'status': 'success',
-            **_service().retention_preview(keep=keep, grace_hours=grace),
-        })
+        return jsonify({'status': 'success', **_engine().auto_delete_preview(**values)})
     except Exception as error:  # noqa: BLE001
-        return _fail(f'Failed to preview retention: {error}', 500)
+        return _fail(f'Failed to preview the rule: {error}', 500)
 
 
 @backups_bp.route('/backups/retention/apply', methods=['POST'])
 @require_auth
 def api_backups_retention_apply():
-    payload = request.json or {}
+    """Run the rule now, by hand. Runs even when the rule is switched off."""
     try:
-        keep, grace = _retention_overrides(payload)
+        values = _rule_values(request.json or {}, switches=False)
     except (TypeError, ValueError) as error:
-        return _fail(f'Invalid retention value: {error}')
+        return _fail(f'Invalid value: {error}')
     try:
-        result = _service().retention_apply(keep=keep, grace_hours=grace)
-        removed = result.get('deleted_items') or []
-        record('backup.retention_apply',
-               f"Applied the retention rule, removing {result['deleted_count']} "
-               f"old version(s) ({summary_line(removed)})",
-               target_type='backup_capture',
-               detail=summarise(removed, reclaimed=result['reclaimed'],
-                                extra={'keep': result.get('keep', keep),
-                                       'grace_hours': result.get('grace_hours', grace)}))
+        result = _engine().auto_delete(trigger='by an admin', by_hand=True,
+                                       actor=current_actor(), **values)
+        if not result.get('deleted_count'):
+            why = (result.get('why') or (result.get('errors') or [''])[0]
+                   or 'the rule selected nothing')
+            return jsonify({'status': 'success', 'message': f"Nothing was removed: {why}.",
+                            **result})
         return jsonify({
             'status': 'success',
-            'message': (
-                f"Removed {result['deleted_count']} old version(s), "
-                f"reclaiming {result['reclaimed'] / 1e9:.2f} GB"
-            ),
+            'message': (f"Removed {result['deleted_count']} old version(s), "
+                        f"reclaiming {result['reclaimed'] / 1e9:.2f} GB"),
             **result,
         })
     except Exception as error:  # noqa: BLE001
-        return _fail(f'Failed to apply retention: {error}', 500)
+        return _fail(f'Failed to run the rule: {error}', 500)
