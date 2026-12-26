@@ -600,6 +600,32 @@ class IndexerTests(BackupsTestCase):
             [(1, 1), (1, 2)],
         )
 
+    def test_the_pinned_filter_keeps_only_what_holds_a_pinned_version(self):
+        """An item is listed when any of its versions is pinned; a title likewise."""
+        self.stage('transfer_one', f"{SHOW} - S01E01 - A.mkv")
+        self.sort('transfer_one', 'tvshows', os.path.join(self.tv_root, SHOW, 'Season 01'))
+        self.stage('transfer_two', f"{SHOW} - S01E02 - B.mkv")
+        self.sort('transfer_two', 'tvshows', os.path.join(self.tv_root, SHOW, 'Season 01'))
+        self.stage('transfer_mv', f"{FILM} [Bluray-1080p].mkv")
+        self.sort('transfer_mv', 'movies', os.path.join(self.movie_root, FILM))
+        self.indexer.rebuild()
+
+        self.assertEqual(self.captures.slots(pinned=True), [], 'nothing is pinned yet')
+        self.assertEqual(self.captures.count_slots(pinned=True), 0)
+        self.assertEqual(self.captures.titles(pinned=True), [])
+
+        second = next(row for row in self.captures.recent() if row['episode_number'] == 2)
+        self.captures.update(second['capture_id'], {'pinned': 1})
+
+        pinned = self.captures.slots(pinned=True)
+        self.assertEqual([(s['season_number'], s['episode_number']) for s in pinned], [(1, 2)])
+        self.assertEqual(self.captures.count_slots(pinned=True), 1)
+        self.assertEqual(self.captures.count_slots(), 3, 'the full list is unchanged')
+        self.assertEqual([t['title'] for t in self.captures.titles(pinned=True)], [SHOW])
+        self.assertEqual(self.captures.titles(pinned=True)[0]['capture_count'], 2,
+                         'the count still covers every version of the title')
+        self.assertEqual(self.captures.slots(library='movies', pinned=True), [])
+
     def test_a_movie_slot_keeps_its_null_episode(self):
         """Movies have no episode code in the key, and must not gain one."""
         self.stage('transfer_mv', f"{FILM} [Bluray-1080p].mkv")

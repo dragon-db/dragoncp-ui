@@ -387,6 +387,20 @@ class IndexViewTests(IndexCase):
         self.assertEqual(self.engine.index_view(library='movies')['total'], 0)
         self.assertEqual(self.engine.index_view(group=I.GROUP_OK)['total'], 2)
 
+    def test_the_pinned_filter_lists_only_pinned_versions(self):
+        first = self.kept(1, keep_new=True)
+        self.kept(2)
+        self.assertEqual(self.engine.index_view(pinned=True)['total'], 0)
+        self.assertEqual(self.engine.index_view()['counts']['pinned']['versions'], 0)
+
+        self.captures.update(first['capture_id'], {'pinned': 1})
+        self.engine.forget_links()
+        view = self.engine.index_view(pinned=True)
+        self.assertEqual([v['capture_id'] for v in view['versions']], [first['capture_id']])
+        self.assertEqual(view['counts']['versions'], 2, 'the counts cover everything')
+        self.assertEqual(view['counts']['pinned']['versions'], 1)
+        self.assertEqual(view['counts']['pinned']['size'], view['versions'][0]['total_size'])
+
     def test_a_run_that_ends_makes_the_links_fresh(self):
         row = self.kept(1, keep_new=True)
         self.assertEqual(self.engine.index_view()['versions'][0]['link']['state'],

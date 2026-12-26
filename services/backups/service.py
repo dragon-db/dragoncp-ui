@@ -200,18 +200,20 @@ class BackupsService:
             entry['total_size'] += row['total_size'] or 0
         return sorted(summary.values(), key=lambda e: e['library'])
 
-    def titles(self, library: Optional[str] = None) -> List[Dict]:
-        return self.captures.titles(library)
+    def titles(self, library: Optional[str] = None, pinned: bool = False) -> List[Dict]:
+        return self.captures.titles(library, pinned=pinned)
 
     def seasons(self, library: str, title: str) -> List[Dict]:
         return self.captures.seasons(library, title)
 
     def slots(self, library: Optional[str] = None, title: Optional[str] = None,
               season: Optional[int] = None, search: Optional[str] = None,
-              limit: int = 200, offset: int = 0, sort: str = 'recent') -> Dict:
+              limit: int = 200, offset: int = 0, sort: str = 'recent',
+              pinned: bool = False) -> Dict:
+        """With `pinned`, only the movies and episodes that hold a pinned version."""
         rows = self.captures.slots(
             library=library, title=title, season=season,
-            search=search, limit=limit, offset=offset, sort=sort,
+            search=search, limit=limit, offset=offset, sort=sort, pinned=pinned,
         )
         for row in rows:
             row['display'] = SlotIdentity(
@@ -224,7 +226,7 @@ class BackupsService:
         return {
             'slots': rows,
             'total': self.captures.count_slots(
-                library=library, title=title, season=season, search=search,
+                library=library, title=title, season=season, search=search, pinned=pinned,
             ),
             'limit': limit,
             'offset': offset,

@@ -311,6 +311,10 @@ A pinned version is never removed by auto-delete, and is held back from a
 bulk delete. The pin is written to the index and to the version's manifest, so
 it survives a rebuild.
 
+The Backups tab has a **Pinned** filter that lists only the pinned versions,
+with their count and size. The slot and title lists of the API take the same
+`pinned` option.
+
 ### 10. The auto-delete rule
 
 By default it is what it has always been: on, keeps the 2 newest old versions
@@ -399,9 +403,9 @@ All endpoints require authentication. Full contracts:
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/backups/overview` | Totals, disk, the auto-delete rule, where the space goes, libraries |
-| `GET /api/backups/titles?library=` | Titles holding versions |
+| `GET /api/backups/titles?library=&pinned=` | Titles holding versions. `pinned=1` keeps the titles with a pinned version |
 | `GET /api/backups/seasons?library=&title=` | Seasons within a title |
-| `GET /api/backups/slots?library=&title=&season=&search=&limit=&offset=&sort=` | Slot list with version counts. `sort=size` puts the biggest first |
+| `GET /api/backups/slots?library=&title=&season=&search=&limit=&offset=&sort=&pinned=` | Slot list with version counts. `sort=size` puts the biggest first. `pinned=1` keeps the items with a pinned version |
 | `GET /api/backups/slot?slot_key=` | One slot's versions and what the library holds now |
 | `GET /api/backups/captures/<id>` | One version with its files and the runs that touched it |
 | `GET /api/backups/unsorted` | Files that could not be identified |
@@ -419,7 +423,7 @@ All endpoints require authentication. Full contracts:
 | `POST /api/backups/delete` | Remove many at once: `capture_ids`, `slot_keys`, `keep_newest`, `include_pinned` |
 | `POST /api/backups/unsorted/delete` | Clear the unidentified files in one call. `{"confirm": true}` |
 | `POST /api/backups/rebuild` | Write the index again from the tree |
-| `GET /api/backups/index?library=&state=&group=&reason=&kind=&search=&media_title_id=&limit=&offset=` | Every version with its files, places and restore link |
+| `GET /api/backups/index?library=&state=&group=&reason=&kind=&search=&pinned=&media_title_id=&limit=&offset=` | Every version with its files, places and restore link |
 | `GET /api/backups/review` | What needs a look: unmapped versions, versions the library already holds, leftovers |
 | `POST /api/backups/check` | Compare the folder with the index now |
 | `POST /api/backups/leftovers/delete` | Remove chosen leftovers. `{"paths": [...], "confirm": true}` |

@@ -138,7 +138,7 @@ plan marks this by writing `refetch.txt` beside its file list.
 | Pin, rebuild | `set_pinned(id, pinned)`, `rebuild_index()` | |
 | Is the index right? | `check(asked, deep)`, `check_quietly()` | Reads the folder; writes only this DragonCP's index. |
 | Can this version go back, and where? | `link_of(capture)` | Worked out from the library as it is now. Never stored. |
-| Every kept file with its place and link | `index_view(filters)` | The Index tab. |
+| Every kept file with its place and link | `index_view(filters)` | The Backups tab. |
 | What needs a look | `review()`, `leftovers()`, `remove_leftovers(paths)` | The Review tab. |
 | Compare a kept file with the library's | `compare(capture_id, file)` | Reads only; uses the media tools. |
 
@@ -570,7 +570,7 @@ See [database schema](../../reference/database-schema.md).
 | `POST /api/backups/restore` | Restore one or more versions as one run. |
 | `GET /api/backups/for-media` | Every kept version of one title, grouped by episode, for Explore. |
 | `POST /api/backups/captures/<id>/compare` | A kept file and the library's file read side by side: length, video, audio and subtitle tracks. |
-| `GET /api/backups/index` | Every kept version with its files, each file's library, path, season and episode, and the restore link. Filters: `library`, `state`, `group`, `reason`, `kind`, `search`, `media_title_id`. |
+| `GET /api/backups/index` | Every kept version with its files, each file's library, path, season and episode, and the restore link. Filters: `library`, `state`, `group`, `reason`, `kind`, `search`, `pinned`, `media_title_id`. |
 | `GET /api/backups/review` | What needs a look: versions with no clean restore link, versions that are the same as the library file, and leftovers. |
 | `POST /api/backups/check` | Compare the Backups folder with the index now. |
 | `POST /api/backups/leftovers/delete` | Remove chosen leftovers (`paths`, `confirm`). |

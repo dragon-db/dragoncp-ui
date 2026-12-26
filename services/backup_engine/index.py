@@ -717,7 +717,7 @@ class IndexMixin:
     def index_view(self, library: Optional[str] = None, state: Optional[str] = None,
                    group: Optional[str] = None, reason: Optional[str] = None,
                    kind: Optional[str] = None, search: Optional[str] = None,
-                   media_title_id: Optional[int] = None,
+                   media_title_id: Optional[int] = None, pinned: bool = False,
                    limit: int = 500, offset: int = 0) -> Dict[str, Any]:
         """
         Every kept version with its files and its restore link.
@@ -728,7 +728,7 @@ class IndexMixin:
         how many each one holds.
         """
         needle = (search or '').strip().lower()
-        counts = {'versions': 0, 'files': 0, 'size': 0,
+        counts = {'versions': 0, 'files': 0, 'size': 0, 'pinned': {'versions': 0, 'size': 0},
                   'by_state': {}, 'by_group': {}, 'by_library': {}, 'by_flag': {}}
         out: List[Dict[str, Any]] = []
         for row, mine, link in self._linked_versions():
@@ -736,6 +736,9 @@ class IndexMixin:
             counts['versions'] += 1
             counts['files'] += len(mine)
             counts['size'] += size
+            if row.get('pinned'):
+                counts['pinned']['versions'] += 1
+                counts['pinned']['size'] += size
             for bucket, key in (('by_state', link['state']), ('by_group', link['group']),
                                 ('by_library', row.get('library') or 'none')):
                 slot = counts[bucket].setdefault(key, {'versions': 0, 'size': 0})
@@ -755,6 +758,8 @@ class IndexMixin:
             if reason and row.get('reason') != reason:
                 continue
             if kind and row.get('kind') != kind:
+                continue
+            if pinned and not row.get('pinned'):
                 continue
             if media_title_id is not None and row.get('media_title_id') != media_title_id:
                 continue

@@ -52,6 +52,11 @@ def _decorate(capture: Dict[str, Any]) -> Dict[str, Any]:
     return capture
 
 
+def _flag(name: str) -> bool:
+    """A yes/no query parameter: `?pinned=1` or `?pinned=true`."""
+    return (request.args.get(name) or '').strip().lower() in ('1', 'true', 'yes')
+
+
 def _fail(message: str, code: int = 400):
     return jsonify({'status': 'error', 'message': message}), code
 
@@ -143,7 +148,8 @@ def api_backups_overview():
 def api_backups_titles():
     try:
         library = request.args.get('library') or None
-        return jsonify({'status': 'success', 'titles': _service().titles(library)})
+        return jsonify({'status': 'success', 'titles': _service().titles(
+            library, pinned=_flag('pinned'))})
     except Exception as error:  # noqa: BLE001
         return _fail(f'Failed to list titles: {error}', 500)
 
@@ -183,6 +189,7 @@ def api_backups_slots():
                 # 'size' puts the biggest first, which is the order you want
                 # when the question is "what do I delete to get space back".
                 sort='size' if request.args.get('sort') == 'size' else 'recent',
+                pinned=_flag('pinned'),
             ),
         })
     except Exception as error:  # noqa: BLE001
@@ -697,7 +704,7 @@ def api_backups_index():
 
     Each file says which library, path, season and episode it belongs to.
     Filters: `library`, `state` (a restore-link state), `group` (ok, review,
-    reclaim, unknown), `reason`, `kind`, `search`, `media_title_id`.
+    reclaim, unknown), `reason`, `kind`, `search`, `pinned`, `media_title_id`.
     """
     try:
         _engine().check_quietly()
@@ -708,6 +715,7 @@ def api_backups_index():
             reason=request.args.get('reason') or None,
             kind=request.args.get('kind') or None,
             search=request.args.get('search') or None,
+            pinned=_flag('pinned'),
             media_title_id=request.args.get('media_title_id', type=int),
             limit=request.args.get('limit', 500, type=int),
             offset=request.args.get('offset', 0, type=int))})

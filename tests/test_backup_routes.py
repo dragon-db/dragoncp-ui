@@ -662,7 +662,7 @@ class BackupRouteTests(unittest.TestCase):
         self.assertEqual((rule['keep_movies'], rule['max_age_days'], rule['extras_days'],
                           rule['unidentified_days'], rule['max_gb'], rule['daily']),
                          (3, 90, 30, 14, 500, True))
-        self.assertEqual((rule['keep'], rule['grace_hours'], rule['enabled']), (2, 24, True))
+        self.assertEqual((rule['keep'], rule['grace_hours'], rule['enabled']), (2, 168, True))
 
     def test_clearing_the_unidentified_bucket(self):
         tray = self.engine.tray('loose')

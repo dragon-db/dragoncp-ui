@@ -28,6 +28,10 @@ def _swap_text(value: Any) -> Optional[str]:
     return value if isinstance(value, str) else json.dumps(value, default=str)
 
 
+#: Keeps only the movies and episodes that hold at least one pinned version.
+_PINNED_ONLY = 'HAVING MAX(c.pinned) = 1'
+
+
 def _with_swap(row: Optional[Dict]) -> Optional[Dict]:
     """A capture row with its swap details read back into a dict."""
     if row is None:
@@ -261,7 +265,8 @@ class BackupCapture:
 
     def slots(self, library: Optional[str] = None, title: Optional[str] = None,
               season: Optional[int] = None, search: Optional[str] = None,
-              limit: int = 500, offset: int = 0, sort: str = 'recent') -> List[Dict]:
+              limit: int = 500, offset: int = 0, sort: str = 'recent',
+              pinned: bool = False) -> List[Dict]:
         """
         One row per slot that has captures, with its version count and size.
 
@@ -313,6 +318,7 @@ class BackupCapture:
             JOIN backup_capture_key k ON k.capture_id = c.capture_id
             WHERE {' AND '.join(where)}
             GROUP BY k.slot_key
+            {_PINNED_ONLY if pinned else ''}
             ORDER BY {order}
             LIMIT ? OFFSET ?
         '''
@@ -332,7 +338,8 @@ class BackupCapture:
         return rows
 
     def count_slots(self, library: Optional[str] = None, title: Optional[str] = None,
-                    season: Optional[int] = None, search: Optional[str] = None) -> int:
+                    season: Optional[int] = None, search: Optional[str] = None,
+                    pinned: bool = False) -> int:
         where = ["c.kind = 'slot'"]
         params: List = []
         if library:
@@ -353,13 +360,19 @@ class BackupCapture:
                 JOIN backup_capture_key k ON k.capture_id = c.capture_id
                 WHERE {' AND '.join(where)}
                 GROUP BY k.slot_key
+                {_PINNED_ONLY if pinned else ''}
             )
         '''
         with self.db.get_connection() as conn:
             return conn.execute(query, params).fetchone()[0]
 
-    def titles(self, library: Optional[str] = None) -> List[Dict]:
-        """The tree's second level: every title holding captures."""
+    def titles(self, library: Optional[str] = None, pinned: bool = False) -> List[Dict]:
+        """
+        The tree's second level: every title holding captures.
+
+        With `pinned`, only the titles that hold a pinned version. The counts
+        still cover every version of the title, as they do in the slot list.
+        """
         where = ["kind = 'slot'"]
         params: List = []
         if library:
@@ -373,6 +386,7 @@ class BackupCapture:
             FROM backup_capture
             WHERE {' AND '.join(where)}
             GROUP BY library, title
+            {'HAVING MAX(pinned) = 1' if pinned else ''}
             ORDER BY library, title
         '''
         with self.db.get_connection() as conn:

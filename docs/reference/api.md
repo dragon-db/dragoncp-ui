@@ -3085,7 +3085,8 @@ refuse to start, because there is nowhere safe to keep a replaced file.
 ### GET `/backups/titles`
 What it does: titles holding kept versions.
 
-Auth: required. Query params: `library` (`movies|shows|anime`, optional).
+Auth: required. Query params: `library` (`movies|shows|anime`, optional),
+`pinned` (`1` lists only the titles that hold a pinned version).
 
 ### GET `/backups/seasons`
 What it does: seasons within one title.
@@ -3100,7 +3101,9 @@ Auth: required.
 
 Query params: `library`, `title`, `season`, `search`, `limit` (max `1000`),
 `offset`, `sort` (`recent`, the default, or `size`, biggest first, which is the
-order you want when the question is what to delete to get space back).
+order you want when the question is what to delete to get space back),
+`pinned` (`1` lists only the movies and episodes that hold a pinned version;
+`total` then counts those).
 
 Output JSON:
 ```json
@@ -3489,7 +3492,8 @@ index.
 
 Auth: required. Query: `library`, `state` (a restore-link state), `group`
 (`ok`, `review`, `reclaim`, `unknown`), `reason`, `kind`, `search`,
-`media_title_id`, `limit` (500), `offset`.
+`pinned` (`1` lists only pinned versions), `media_title_id`, `limit` (500),
+`offset`. `counts.pinned` says how many versions are pinned and their size.
 
 Output JSON (one version shown):
 ```json

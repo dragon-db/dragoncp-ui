@@ -204,8 +204,8 @@ _DB_SETTINGS: List[Setting] = [
             'How many previous versions of each movie or episode to keep.',
             kind='number', default='2', minimum=1, maximum=50),
     Setting('BACKUP_RETENTION_GRACE_HOURS', DB, 'backups', 'Grace period (hours)',
-            'How long a new version is protected from the rule above.',
-            kind='number', default='24', minimum=0, maximum=720),
+            'How long a new backup is protected before auto-delete can remove it.',
+            kind='number', default='168', minimum=0, maximum=720),
     # The rest of the auto-delete rule (2.4.6). 0 is "off" for each of them,
     # which is how they start: the rule behaves as it did before.
     Setting('BACKUP_RETENTION_KEEP_MOVIES', DB, 'backups', 'Versions to keep (movies)',

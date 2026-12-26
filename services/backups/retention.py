@@ -15,7 +15,7 @@ from typing import Dict, Optional
 from .layout import BackupLayout
 
 DEFAULT_KEEP = 2
-DEFAULT_GRACE_HOURS = 24
+DEFAULT_GRACE_HOURS = 168
 
 # Guard rails. Keep-0 would delete every version the moment it was written,
 # which is not a retention policy but a disabled backup system.

@@ -2619,7 +2619,7 @@ class AutoDeleteTests(EngineCase):
     def test_the_rule_out_of_the_box_is_the_one_it_always_was(self):
         rule = self.engine.auto_delete_rule()
         self.assertEqual((rule['enabled'], rule['keep'], rule['grace_hours'], rule['daily']),
-                         (True, 2, 24, False))
+                         (True, 2, 168, False))
         for name in ('keep_movies', 'keep_shows', 'keep_anime', 'max_age_days',
                      'extras_days', 'unidentified_days', 'max_gb'):
             self.assertEqual(rule[name], 0, name)
@@ -2655,6 +2655,12 @@ class AutoDeleteTests(EngineCase):
         self.assertEqual(self.engine.auto_delete()['deleted'], [])
         self.assertEqual(len([r for r in self.left() if r in {x['capture_id'] for x in rows}]), 3)
 
+        recent = self.versions(4, 3, 2, 1, number=4)
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+        self.assertEqual(
+            len([r for r in self.left() if r in {x['capture_id'] for x in recent}]), 4
+        )
+
     def test_a_pinned_version_is_never_removed(self):
         rows = self.versions(10, 9, 8)
         self.engine.set_pinned(rows[0]['capture_id'], True)
@@ -2671,8 +2677,8 @@ class AutoDeleteTests(EngineCase):
         first = self.keep_version(1, 'a', keep_new=True)
         os.rename(os.path.join(self.season_dir, episode(1, 'a new')),
                   os.path.join(self.season_dir, 'current.S01E01.mkv'))
-        second = self.keep_version(1, 'b', when=self.days_ago(5))
-        third = self.keep_version(1, 'c', when=self.days_ago(4))
+        second = self.keep_version(1, 'b', when=self.days_ago(10))
+        third = self.keep_version(1, 'c', when=self.days_ago(9))
         ok, message, detail = self.engine.restore([first['capture_id']])
         self.assertTrue(ok, message)
         swapped = detail['swapped_into'][0]

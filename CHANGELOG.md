@@ -31,22 +31,36 @@ or deletes a kept version. Backups is the shelf; the engine does every move.
 - **Restores show on Backups and in Explore, not in Transfers.** A restore
   takes no transfer slot and sends no message. It is refused, with the reason,
   while a copy is writing to that folder or someone is watching the file.
-- **Auto-delete works as before, with new optional parts.** A keep count per
-  library, a maximum age, ages for artwork and for unidentified files, a size
-  limit and a daily run. All are off until you set them.
+- **Auto-delete defaults to a 7-day grace period, with new optional parts and an upfront
+  preview.** By default, auto-delete keeps the 2 newest backups per movie or episode
+  and protects any backup younger than 7 days (168 hours). Optional limits include a
+  keep count per library, a maximum age, ages for artwork and for unidentified files,
+  a size limit and a daily run (all off until set). The top of Backups previews which
+  backups will be eligible for auto-delete in the next run or next 3/7/14/30 days, with
+  a 1-click Pin button on each row.
 - **Every run is on record.** Backups lists each keep, restore, undo and
   delete with every step it took, what moved where, and who asked.
 - **The list of kept files always matches the Backups folder.** DragonCP
   checks the folder at startup, every six hours and when the Backups page
   opens. A version the list was missing is added; one whose folder is gone is
   dropped. The live server and the test server now show the same versions.
-- **Every version says whether it can go back.** The new Index tab lists each
-  kept file with its library, path, season and episode, and what the library
-  holds for it now.
+- **Every backup says whether it can go back.** The unified Backups tab lists
+  each backup grouped by title across all libraries with its path, season and
+  episode, restore status, Newest/Largest sort, Pinned filter, and multi-select
+  restore or delete.
 - **A Review tab shows what is worth a look.** Versions with no clean place
   to go back to, versions that are the very file the library already holds,
   and leftovers in the Backups folder. Nothing there is removed unless you
   choose it.
+- **Pinned versions can be listed on their own.** A Pinned filter on the Backups
+  tab shows only what auto-delete never removes.
+- **One side-by-side file compare everywhere a backup appears.** Opening a
+  backup on the Backups page (Backups or Review) or in Explore offers a direct
+  Compare view modelled on File details: verdict first, then picture
+  (resolution, HDR, codec, frame rate), video/audio/total bitrate with a
+  shared-scale bar, language-aligned audio and subtitle tracks, and extras.
+  When a movie or episode holds several backups, you can switch between them in
+  place and restore directly from the compare view.
 - **A disk that cannot be read is never treated as empty.** If the Backups
   folder or a library is offline, or one folder cannot be opened, nothing is
   dropped from the list, auto-delete removes nothing for that movie or

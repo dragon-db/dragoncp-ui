@@ -114,15 +114,19 @@ class HousekeepingMixin:
         keep, grace = rule['keep'], rule['grace_hours']
         if not rule['enabled']:
             return ['Auto-delete is off. Nothing is ever removed on its own.']
+        if grace and grace % 24 == 0:
+            days = grace // 24
+            grace_text = f"{days} day{'' if days == 1 else 's'} ({grace} hours)"
+        else:
+            grace_text = f"{grace} hour{'' if grace == 1 else 's'}"
         lines = [
-            f"Keeps the {keep} newest old version{'' if keep == 1 else 's'} of each movie "
-            f"and episode. Example: once a file has {keep + 1} old versions, the oldest of "
-            f"them is removed.",
-            (f"Never removes a version younger than {grace} hour{'' if grace == 1 else 's'}, "
-             f"so a sync you did not want cannot push out the file you need."
-             if grace else 'Has no grace period: a version can be removed as soon as it is '
-                           'older than the newest ones.'),
-            'Never removes a pinned version, or one an Undo still needs.',
+            f"Keeps the {keep} newest backup{'' if keep == 1 else 's'} per movie "
+            f"and episode. Example: once an item has {keep + 1} backups, the oldest "
+            f"is removed.",
+            (f"Never removes a backup younger than {grace_text}, "
+             f"protecting recent upgrades from premature cleanup."
+             if grace else 'No grace period: excess backups can be removed immediately.'),
+            'Never removes a pinned backup, or one an active Undo still needs.',
         ]
         for library, word in (('movies', 'movies'), ('shows', 'TV shows'), ('anime', 'anime')):
             if rule[f"keep_{library}"]:
@@ -140,8 +144,8 @@ class HousekeepingMixin:
             lines.append(f"Keeps Backups under {rule['max_gb']} GB: when it is over, the "
                          f"oldest versions go first, but never the newest one of a file, "
                          f"and never artwork, info or unidentified files.")
-        lines.append('Runs after a sync keeps something'
-                     + (', and once a day.' if rule['daily'] else '. The daily run is off.'))
+        lines.append('Runs after a sync or Explore backup'
+                     + (', and once every 24 hours.' if rule['daily'] else ' (daily run is off).'))
         return lines
 
     def save_auto_delete(self, **values) -> Dict[str, Any]:
@@ -665,6 +669,9 @@ class HousekeepingMixin:
         if not row:
             return False, 'This version is no longer in Backups'
         self.captures.update(capture_id, {'pinned': 1 if pinned else 0})
+        # The Index tab lists and filters by the pin, and keeps its answer for
+        # a few seconds.
+        self.forget_links()
         if not test_mode_enabled():
             try:
                 path = self.layout.absolute(row['capture_path'])

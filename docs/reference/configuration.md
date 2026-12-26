@@ -142,7 +142,7 @@ rename, backup and restore must resolve inside one of them
 | `ANIME_DEST_PATH` | Local destination for anime. | empty | As above. |
 | `BACKUP_PATH` | Root of the backup tree: every movie and episode a sync has replaced, grouped by what it is. | **None. Required.** | Unset, transfers refuse to start, resume or restart, and say so. There is deliberately no fallback anywhere — writing to a temporary directory that a restore then refuses to read is what made backups look like they worked and be unrecoverable. See [Backups](../features/backups/README.md). |
 | `BACKUP_RETENTION_KEEP` | How many previous versions of each movie or episode to keep. Older ones are removed by auto-delete, which runs after a sync or an Explore download that kept something. | `2` (clamped to 1–50) | Pinned versions are never removed, and neither is anything newer than the grace period, nor a version an available Undo still needs. |
-| `BACKUP_RETENTION_GRACE_HOURS` | How long a newly stored version is protected from the rule above. | `24` | This is what stops an accidental sync immediately pushing the copy you wanted off the end of the list. |
+| `BACKUP_RETENTION_GRACE_HOURS` | How long a newly stored backup is protected from the rule above. | `168` (7 days) | Protects recent upgrades (for example multiple versions of a newly aired episode) from being removed before you have had time to review them. |
 | `BACKUP_RETENTION_ENABLED` | Set falsey to keep every version forever. | `true` | The backup disk fills. "Run now" on the Backups page still works with the rule off. |
 | `BACKUP_RETENTION_KEEP_MOVIES`, `BACKUP_RETENTION_KEEP_SHOWS`, `BACKUP_RETENTION_KEEP_ANIME` | A different "versions to keep" for one library. | `0` (uses `BACKUP_RETENTION_KEEP`) | — |
 | `BACKUP_RETENTION_MAX_AGE_DAYS` | Removes any version older than this, even the last one kept of a file. | `0` (off) | Pinned versions still stay. |
@@ -411,7 +411,7 @@ a connector now — rows in `connector`, `connector_secret` and `connector_targe
 | `SERIES_ANIME_SYNC_WAIT_TIME` | `60` **seconds**; the fallback wait, used only when Sonarr cannot be asked ([Automatic sync timing](#automatic-sync-timing)) | 30-900 |
 | `BACKUP_RETENTION_ENABLED` | `true` | — |
 | `BACKUP_RETENTION_KEEP` | `2` | 1-50 |
-| `BACKUP_RETENTION_GRACE_HOURS` | `24` | 0-720 |
+| `BACKUP_RETENTION_GRACE_HOURS` | `168` (7 days) | 0-720 |
 | `BACKUP_RETENTION_KEEP_MOVIES`, `BACKUP_RETENTION_KEEP_SHOWS`, `BACKUP_RETENTION_KEEP_ANIME` | `0` (off) | 0-50 |
 | `BACKUP_RETENTION_MAX_AGE_DAYS`, `BACKUP_RETENTION_EXTRAS_DAYS`, `BACKUP_RETENTION_UNSORTED_DAYS` | `0` (off) | 0-3650 |
 | `BACKUP_RETENTION_MAX_GB` | `0` (off) | 0-1000000 |
