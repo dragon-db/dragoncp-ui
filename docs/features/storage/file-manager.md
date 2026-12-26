@@ -249,16 +249,18 @@ space, cannot start with a dot, and cannot be longer than the disk allows.
 The pop-up opens on **Move to Backups**. **Delete for good** is the other
 choice beside it. Picking one reads the disk again and shows that plan.
 
-**Move to Backups (the default).** Each file leaves the library and is filed
-in Backups the same way a file replaced by a sync is, with the reason
-**Deleted in Explore**. To confirm: your password.
+**Move to Backups (the default).** Each file leaves the library and is kept
+in Backups by the [Backup Engine](../backup-engine/README.md), the same way a
+file replaced by a sync is, with the reason **Deleted in the file manager**.
+The whole delete is one engine run, and every kept file is written down with
+the exact library path it had. To confirm: your password.
 
 - A video, and the subtitles and artwork named after it, becomes a version of
   its episode or film. The Backups page can put it back, one episode or film
   at a time.
 - A file that belongs to no single episode or film (a poster, a title's
-  `.nfo`, a file not named like an episode) is kept in the Backups folder,
-  but the Backups page has no button to put it back. The review counts these
+  `.nfo`, a file not named like an episode) is kept with the title. It can be
+  put back from the title's kept versions in Explore. The review counts these
   and says so.
 - A link is removed, not kept. An empty folder and a half-made copy from a
   move that was cut short are just removed.
@@ -270,9 +272,10 @@ in Backups the same way a file replaced by a sync is, with the reason
   arrived. Pin it on the Backups page to keep it whatever arrives.
 - If Backups is on another disk, each file is copied there, read back and
   checked before it leaves the library. The review checks the Backups disk
-  has the room.
-- If a file cannot be moved, the files of that step already moved are put
-  back and the step fails with nothing lost.
+  has the room. On the same disk the move is a rename and is instant.
+- If a file cannot be kept, it stays where it was. The files already kept
+  stay in Backups, and the step fails saying how many were kept, how many
+  were not, and why. Nothing is lost either way.
 - With no Backups folder set, or one that cannot be written to, this choice
   is blocked and says why. Nothing is deleted for good unless that is chosen.
 
@@ -301,7 +304,7 @@ what a later sync will do about it.
 | Sonarr still files it under TV Shows | A title Sonarr or Radarr lists was moved to another library | The service's next automatic sync makes a new folder for it in the old library and copies everything again. Change the title's library in the service first. |
 | Syncs find this title by name only | A title with no Sonarr or Radarr id was renamed or moved | A new name that differs by more than capitals, punctuation or a year gets a new folder and a full copy on the next sync. |
 | Explore still goes by the old name | Any title folder that was renamed, moved to another library, or moved inside another title | The Remote view pairs titles by folder name and library, so it shows the title as missing here. A sync started from there makes a new folder under the old name and copies everything again. |
-| Some files cannot be put back from the Backups page | A delete to Backups that includes posters, `.nfo` files or files not named like an episode | They are kept in the Backups folder, with no restore button. |
+| Some files are kept with the title, not with an episode | A delete to Backups that includes posters, `.nfo` files or files not named like an episode | They are kept too, under the title's kept versions in Explore, and can be put back from there. A file that matches no title at all can only be taken from the Backups folder by hand. |
 | Removed for good | Delete for good | Nothing is kept. This block turns red and holds the box to type the name in. |
 
 **Good to know.** A plain block under the steps, for what costs nothing:
@@ -316,7 +319,7 @@ what a later sync will do about it.
 | Files with the same name stay | A merge found names taken in the target. |
 | Automatic syncs follow it | A title Sonarr or Radarr lists was renamed. Syncs those services start go to the new name. |
 | Syncs find a season by its number | A season folder was renamed. Syncs keep using it as long as the new name still has the season number in it. |
-| Also still by the old name | A title folder was renamed or moved. Older backups restore into the old folder name, and Sonarr's rename notices for the title no longer find its files. |
+| Also still by the old name | A title folder was renamed or moved. Sonarr's rename notices for the title no longer find its files. A backup of a title that is not in the title table restores into the old folder name. |
 
 **How it knows what is on the remote server.** It does not ask. Each time the
 Remote view compares a library it saves the result, and the review reads that
@@ -388,7 +391,8 @@ mode nothing is written, because nothing on the disk changed.
 Also recorded:
 
 - **Backups.** A delete that is kept adds versions with the reason "Deleted
-  in Explore", and one line in Activity (`backup.capture`).
+  in the file manager", one Backup Engine run (kind `file_delete`) listing
+  every file, and one line in Activity (`backup.capture`).
 - **Activity.** One entry per run, naming the admin: `files.rename`,
   `files.move`, `files.copy`, `files.merge`, `files.mkdir`, `files.delete`.
   An upload is one entry per file, `files.upload`.
@@ -406,8 +410,10 @@ delete. Activity records it as `files.rehearsal`.
 
 ## Known limits
 
-- A backup made before a title folder was renamed restores into the folder
-  name it had then, and the Backups tab in Explore lists it under that name.
+- A backup of a title that is in the title table follows a renamed folder: it
+  restores into the folder as it is named today, and Explore finds it under
+  the new name. One that is not linked to a title restores into the folder
+  name it had then.
 - Explore's Remote view pairs a title with the remote server by folder name.
   A renamed title shows there as missing until the remote folder has the same
   name.
@@ -445,7 +451,7 @@ delete. Activity records it as `files.rehearsal`.
 | Routes | `routes/local_files.py` (`/api/file-manager/...`) |
 | Uploads | `services/local_files/upload_rules.py`, `services/local_files/uploads.py`; see [Uploads](uploads.md) |
 | Showing a picture | `services/local_files/pictures.py`, `frontend/src/components/local-files/picture-pop.tsx` |
-| Filing a delete in Backups | `BackupsService.keep_removed` in `services/backups/service.py` |
+| Keeping a delete in Backups | `BackupEngine.keeping` (one keep session per job) in `services/backup_engine/intake.py`, called by `_do_backup` in `services/local_files/service.py` |
 | A file's row following it to another library | `MediaFileStore.record(type_before=...)` in `models/media_file.py` |
 | What is known about each title (`facts`) | `LocalFiles.facts` in `services/local_files/service.py` |
 | The Local view | `frontend/src/components/explore/local-view.tsx` |
@@ -456,7 +462,7 @@ delete. Activity records it as `files.rehearsal`.
 | The clipboard | `frontend/src/stores/file-clipboard.ts` |
 | The review pop-up | `frontend/src/components/local-files/files-pop.tsx` |
 | Which view an address opens | `frontend/src/routes/_authenticated/media/$type.tsx` |
-| Tests | `tests/test_local_files.py`; `KeptOnDeleteTests` in `tests/test_backups.py` |
+| Tests | `tests/test_local_files.py`; the keep-session tests in `tests/test_backup_engine.py` |
 
 API: [`../../reference/api.md`](../../reference/api.md#file-manager).
 Table: [`../../reference/database-schema.md`](../../reference/database-schema.md).

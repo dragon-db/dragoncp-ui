@@ -31,6 +31,7 @@ from services.sync_engine.engine import (
     PLAYBACK_UNKNOWN_TRIES, SETTLE_SECONDS, SyncRequest)
 from services.sync_engine.replacements import plan
 from services.transfer_coordinator import TransferCoordinator
+from tests.test_backup_engine import Stack
 from tests.test_sync_engine import REMOTE_TV, EngineTestCase
 
 OLD_E01 = 'Example Show - S01E01 - Alpha [WEBDL-1080p].mkv'
@@ -655,7 +656,6 @@ class LeftForAViewerTests(EngineTestCase):
         self.jellyfin.now_playing = [playing(f"{IN_JELLYFIN}/{OLD_E01}")]
         transfer = self.coordinator.transfer_model.get(transfer_id)
         found = self.engine.replace_plan_for(transfer)
-        self.assertEqual(self.engine.watched_among(self.dest, [OLD_E01]), [OLD_E01])
         self.engine.left_while_watched(transfer, found['replaced'], found['planned_at'])
         self.coordinator.finish(transfer_id, 'completed', 'Transfer completed.')
         return run_id
@@ -666,21 +666,6 @@ class LeftForAViewerTests(EngineTestCase):
         self.assertEqual(len(later), 1, 'one follow-up sync')
         return later[0]
 
-    def test_which_of_a_folders_files_are_being_watched(self):
-        self.jellyfin.now_playing = [playing(f"{IN_JELLYFIN}/{OLD_E01}")]
-        self.assertEqual(self.engine.watched_among(self.dest, [OLD_E01, OLD_E02]), [OLD_E01])
-        self.jellyfin.now_playing = []
-        self.assertEqual(self.engine.watched_among(self.dest, [OLD_E01]), [])
-
-    def test_no_answer_at_the_last_moment_means_nobody(self):
-        self.jellyfin.error = 'Could not reach Jellyfin'
-        self.assertEqual(self.engine.watched_among(self.dest, [OLD_E01]), [])
-        self.jellyfin.error = ''
-        self.jellyfin.hold = False
-        self.jellyfin.now_playing = [playing(f"{IN_JELLYFIN}/{OLD_E01}")]
-        self.assertEqual(self.engine.watched_among(self.dest, [OLD_E01]), [])
-        self.engine.playback_guard = None
-        self.assertEqual(self.engine.watched_among(self.dest, [OLD_E01]), [])
 
     def test_a_follow_up_sync_is_started_and_waits_for_the_viewer(self):
         run_id = self.copy_ends_with_the_old_file_being_watched()
@@ -762,12 +747,13 @@ class LeftForAViewerTests(EngineTestCase):
 
 
 class LastStepTests(unittest.TestCase):
-    """`_replace_old_versions` with someone watching one of the old files."""
+    """The copy's last step, with someone watching one of the old files."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.dest = os.path.join(self.tmp.name, 'tv', 'Example Show', 'Season 01')
+        self.tv = os.path.join(self.tmp.name, 'tv')
+        self.dest = os.path.join(self.tv, 'Example Show', 'Season 01')
         self.staging = os.path.join(self.tmp.name, 'backups', '.staging', 't1')
         for name in (OLD_E01, OLD_E02):
             write(os.path.join(self.dest, name), 'old')
@@ -777,18 +763,28 @@ class LastStepTests(unittest.TestCase):
         for name in (NEW_E01, NEW_E02):
             write(os.path.join(self.dest, name), 'new')
         self.transfer = {'transfer_id': 't1', 'status': 'completed', 'dest_path': self.dest,
+                         'media_type': 'tvshows', 'folder_name': 'Example Show',
+                         'season_name': 'Season 01',
                          'operation_type': 'folder', 'is_simulation': 0,
                          'progress': 'Transfer completed successfully!'}
         self.me = MagicMock()
         self.me.transfer_model.get.side_effect = lambda _id: dict(self.transfer)
         self.me.sync_engine.replace_plan_for.return_value = self.plan
-        self.me.sync_engine.watched_among.return_value = [OLD_E01]
-        self.me._staging_dir.return_value = self.staging
         self.me._result_line = TransferCoordinator._result_line
+        # The Backup Engine is the real one; it asks Jellyfin itself.
+        self.stack = Stack(self.tmp.name, self.me.transfer_model,
+                           {'TVSHOW_DEST_PATH': self.tv},
+                           os.path.join(self.tmp.name, 'backups'))
+        self.me.backup_engine = self.stack.engine
+        self.watch(OLD_E01)
+
+    def watch(self, *names):
+        self.stack.guard.watched = {os.path.join(self.dest, name) for name in names}
 
     def run_step(self, test_mode=False):
-        with patch('services.transfer_coordinator.test_mode_enabled', return_value=test_mode):
-            return TransferCoordinator._replace_old_versions(self.me, 't1')
+        with patch('services.transfer_coordinator.test_mode_enabled', return_value=test_mode), \
+                patch.dict(os.environ, {'TEST_MODE': '1' if test_mode else '0'}):
+            return TransferCoordinator._settle_backups(self.me, 't1', 'completed')
 
     def logged(self):
         return [call.args[1] for call in self.me.transfer_model.add_log.call_args_list]
@@ -798,15 +794,15 @@ class LastStepTests(unittest.TestCase):
         self.assertEqual(result['moved'], [OLD_E02])
         self.assertTrue(os.path.isfile(os.path.join(self.dest, OLD_E01)), 'left for its viewer')
         self.assertFalse(os.path.exists(os.path.join(self.dest, OLD_E02)))
-        self.assertTrue(os.path.isfile(os.path.join(self.staging, OLD_E02)))
-        self.assertFalse(os.path.exists(os.path.join(self.staging, OLD_E01)))
+        self.assertEqual(self.stack.kept_files(), [f"Example Show/Season 01/{OLD_E02}"])
         self.assertIn(f"Left in place, it is being watched: {OLD_E01}", self.logged())
-        self.assertEqual(result['left'], [{'old': OLD_E01, 'why': 'it is being watched'}])
+        self.assertEqual([(entry['old'], entry['why']) for entry in result['left']],
+                         [(OLD_E01, 'it is being watched')])
 
     def test_jellyfin_is_asked_about_exactly_the_files_about_to_move(self):
         self.run_step()
-        self.me.sync_engine.watched_among.assert_called_once_with(
-            self.dest, [OLD_E01, OLD_E02])
+        self.assertEqual(self.stack.guard.asked,
+                         [[os.path.join(self.dest, OLD_E01), os.path.join(self.dest, OLD_E02)]])
 
     def test_the_sync_is_told_what_was_left_so_a_later_one_finishes_it(self):
         self.run_step()
@@ -825,13 +821,13 @@ class LastStepTests(unittest.TestCase):
                                       '1 old version left in place.')
 
     def test_nobody_watching_moves_everything_and_tells_the_sync_nothing(self):
-        self.me.sync_engine.watched_among.return_value = []
+        self.watch()
         result = self.run_step()
         self.assertEqual(sorted(result['moved']), [OLD_E01, OLD_E02])
         self.me.sync_engine.left_while_watched.assert_not_called()
 
     def test_everything_being_watched_moves_nothing(self):
-        self.me.sync_engine.watched_among.return_value = [OLD_E01, OLD_E02]
+        self.watch(OLD_E01, OLD_E02)
         result = self.run_step()
         self.assertEqual(result['moved'], [])
         self.assertEqual(len(result['left']), 2)
@@ -840,7 +836,7 @@ class LastStepTests(unittest.TestCase):
 
     def test_a_rehearsal_asks_nobody(self):
         self.run_step(test_mode=True)
-        self.me.sync_engine.watched_among.assert_not_called()
+        self.assertEqual(self.stack.guard.asked, [])
         self.me.sync_engine.left_while_watched.assert_not_called()
 
 

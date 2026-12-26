@@ -38,13 +38,16 @@ path components first, so a crafted library folder name cannot walk out of the
 tree. See security.py.
 """
 
+import hashlib
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Iterator, List, Optional, Set, Tuple
+from typing import Callable, Iterator, List, Optional, Set, Tuple
 
+from env_flags import test_mode_enabled
 from security import (
     PathTraversalError,
     assert_path_within_bounds,
@@ -85,6 +88,18 @@ class BackupPathNotConfigured(RuntimeError):
     """
 
 
+class BackupFolderGone(BackupPathNotConfigured):
+    """
+    Raised when the index lists kept versions and the Backups folder holds none.
+
+    The folder existed, so it is offline (its disk is not mounted) or was
+    removed by hand. Creating it again would put old files on whatever disk is
+    underneath, where they disappear from sight as soon as the real one is
+    mounted. A kind of "no Backups folder", because every caller has to do the
+    same thing: start nothing that could replace a file.
+    """
+
+
 @dataclass(frozen=True)
 class CaptureLocation:
     """A capture found in the tree, described entirely by its path."""
@@ -117,6 +132,9 @@ class BackupLayout:
 
     def __init__(self, config):
         self.config = config
+        #: Answers "does the index list any kept version?". Set by
+        #: `BackupsService`; without it the folder is taken as it is found.
+        self.lists_versions: Optional[Callable[[], bool]] = None
 
     # ---- the base ---------------------------------------------------------
 
@@ -136,8 +154,27 @@ class BackupLayout:
                 'cannot read them is worse than not backing up at all.'
             )
         if for_writing:
-            os.makedirs(value, exist_ok=True)
+            self._refuse_when_gone(value)
+            # Test mode shares this folder with the live server and changes
+            # nothing in it, which includes making it.
+            if not test_mode_enabled():
+                os.makedirs(value, exist_ok=True)
         return value
+
+    def _refuse_when_gone(self, base: str) -> None:
+        """
+        Raise `BackupFolderGone` when kept versions are listed but not one of
+        the folders that hold them is there. An empty mount point counts: that
+        is what a disk that is not mounted looks like.
+        """
+        if self.lists_versions is None or any(
+                os.path.isdir(os.path.join(base, name)) for name in (*LIBRARIES, UNSORTED_DIR)):
+            return
+        if self.lists_versions():
+            raise BackupFolderGone(
+                f"The Backups folder ({base}) is missing or empty, but DragonCP has kept "
+                f"versions in it. Its disk is probably not mounted. Nothing that could "
+                f"replace a file starts until it is back.")
 
     def misplaced_inside_library(self) -> Optional[str]:
         """
@@ -211,12 +248,40 @@ class BackupLayout:
         install wrote them somewhere the OS may clear, and a plan that vanishes
         between approval and execution turns a reviewed transfer into a
         whole-directory mirror.
+
+        In test mode they go to a folder of this DragonCP's own, outside the
+        Backups folder, which is shared with the live server. A rehearsal
+        whose list is cleared away by the OS copies nothing either way.
         """
         for segment in segments:
             if not validate_path_component(segment):
                 raise PathTraversalError(f"Unsafe path segment for a plan: {segment!r}")
+        if test_mode_enabled():
+            # Still refused without a Backups folder, as the live server does.
+            root = self._rehearsal_plans_root(self.base())
+            return assert_path_within_bounds(os.path.join(root, *segments), [root])
         path = os.path.join(self.base(), PLANS_DIR, *segments)
         return self._within(path)
+
+    def _rehearsal_plans_root(self, base: str) -> str:
+        """
+        This DragonCP's own plan folder in the system's temporary directory.
+
+        Named after what tells two instances apart (whose they are, where the
+        code runs from, which settings file it read), so it is the same folder
+        after a restart and never another instance's.
+        """
+        who = '\0'.join((str(os.getuid()), os.path.realpath(__file__),
+                         str(getattr(self.config, 'env_file', '') or ''), base))
+        name = f"dragoncp-plans-{hashlib.sha1(who.encode('utf-8', 'replace')).hexdigest()[:12]}"
+        root = os.path.join(tempfile.gettempdir(), name)
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        # The name can be guessed and the directory is shared: a folder someone
+        # else put there first is not used.
+        if os.path.islink(root) or os.stat(root).st_uid != os.getuid():
+            raise PathTraversalError(f"The rehearsal plan folder {root} is not this "
+                                     f"DragonCP's own")
+        return root
 
     # ---- slots and captures ----------------------------------------------
 

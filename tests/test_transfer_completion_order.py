@@ -2,7 +2,7 @@
 """
 What a finished transfer left is read while its folder is still its own.
 
-When a transfer ends, Backups files what it displaced and the master media
+When a transfer ends, the Backup Engine keeps what it replaced and the master media
 table records what it wrote. Both read the destination folder. Freeing the
 folder in the queue starts the next transfer waiting for it at once, so the
 folder is freed only after those two are done: read any later and the next
@@ -54,13 +54,13 @@ class CompletionOrderTests(RealCoordinatorTestCase):
         media_files.configure(self.files)
         self.addCleanup(media_files.configure, None)
 
-        sort = self.coordinator.backups.sort_after_transfer
+        settle = self.coordinator.backup_engine.settle_transfer
         record = self.files.transfer_finished
         free = self.queue.unregister_transfer
 
-        def sort_after_transfer(transfer_id, *args, **kwargs):
+        def settle_transfer(transfer_id, *args, **kwargs):
             self.order.append(('backups', transfer_id, self.folder_is_held()))
-            return sort(transfer_id, *args, **kwargs)
+            return settle(transfer_id, *args, **kwargs)
 
         def transfer_finished(transfer, *args, **kwargs):
             self.order.append(('history', transfer['transfer_id'], self.folder_is_held()))
@@ -71,7 +71,7 @@ class CompletionOrderTests(RealCoordinatorTestCase):
             return free(transfer_id, *args, **kwargs)
 
         for target, name, replacement in (
-                (self.coordinator.backups, 'sort_after_transfer', sort_after_transfer),
+                (self.coordinator.backup_engine, 'settle_transfer', settle_transfer),
                 (self.files, 'transfer_finished', transfer_finished),
                 (self.queue, 'unregister_transfer', unregister_transfer),
                 (self.coordinator, '_release_fast_route',
@@ -162,7 +162,7 @@ class CompletionOrderTests(RealCoordinatorTestCase):
         self.queue.register_transfer('first', self.dest)
         self.finished('first', [EP1])
         with patch.object(self.files, 'transfer_finished', side_effect=RuntimeError('made up')), \
-                patch.object(self.coordinator.backups, 'sort_after_transfer',
+                patch.object(self.coordinator.backup_engine, 'settle_transfer',
                              side_effect=RuntimeError('made up')):
             self.complete('first')
         self.assertFalse(self.folder_is_held(), 'a sync is never left holding its folder')

@@ -306,7 +306,7 @@ Every save goes through the same resolver into the same database:
 | Section | Request | Keys |
 | --- | --- | --- |
 | Automatic sync | `POST /api/webhook/settings` | the three auto-sync toggles and the fallback wait (the Webhooks page's popover uses the same request) |
-| Everything else editable | `POST /api/config` | one key per save: `SSH_AUTO_CONNECT`, the three `FAST_TRANSPORT_*`, the three `BACKUP_RETENTION_*`, `WEBSOCKET_TIMEOUT_MINUTES` |
+| Everything else editable | `POST /api/config` | one key per save: `SSH_AUTO_CONNECT`, the three `FAST_TRANSPORT_*`, every `BACKUP_RETENTION_*` (the auto-delete rule; the Backups page saves the same keys through `POST /api/backups/retention`), `WEBSOCKET_TIMEOUT_MINUTES` |
 
 Connectors write elsewhere — `POST /api/connectors/<id>` and the destination routes,
 into the `connector` tables rather than `app_settings`. That includes Discord and the

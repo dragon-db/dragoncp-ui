@@ -138,6 +138,7 @@ _MATCH_RANK = {MATCH_AUTO: 1, SOURCE_SONARR: 2, SOURCE_RADARR: 2, MATCH_ADMIN: 3
 CHILD_LINKS = (
     ('transfers', 'media_title_id'),
     ('backup_capture', 'media_title_id'),
+    ('backup_run', 'media_title_id'),
     ('media_title_season', 'media_title_id'),
     ('media_file', 'media_title_id'),
 )

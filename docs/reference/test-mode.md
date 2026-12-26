@@ -42,8 +42,8 @@ file, but a file value still reaches every reader.
 ## Every path that can write to a media library
 
 **Every sync goes through one launch.** Since the sync engine (2026-10-05) a
-Sonarr or Radarr webhook, the auto-scanner, a press of Sync, a restart, a
-restore and an Explore plan are all runs of the same pipeline, and every one
+Sonarr or Radarr webhook, the auto-scanner, a press of Sync, a restart and an
+Explore plan are all runs of the same pipeline, and every one
 that copies reaches rsync through `TransferService.start_rsync_process` — by
 way of `TransferCoordinator.start_transfer`, `start_queued_transfer`,
 `requeue_transfer` (restarts) or `resume_transfer`. The sync engine itself, the
@@ -61,22 +61,27 @@ media.
 
 | What it does | Where | With test mode on |
 |---|---|---|
-| Transfer rsync — copies from the remote (no `--delete` since 2.4.2), then moves the old version of each upgraded file to Backups | `services/transfer_service.py:599` | `--dry-run` appended; no bytes move, and no old version is moved (the log says which would be) |
+| Transfer rsync — copies from the remote (no `--delete` since 2.4.2) | `services/transfer_service.py:599` | `--dry-run` appended; no bytes move |
 | Destination directory creation | `services/transfer_service.py:497` | Printed, not created |
 | Backup staging directory and its `.rsync-partial` | `services/transfer_service.py:555` | Printed, not created |
 | Rename webhook — `os.rename` on a local media file, and on the subtitles and info files beside it | `services/rename_service.py` (`_execute_renames`) | Skipped; reported as `Renamed successfully (dry run)` with `dry_run` set |
 | Explore **Episode titles** (Apply titles) — a TBA episode and its subtitles and info files renamed to the real title | `services/renames/service.py` (`_rename_one`) | Rehearsed (added 2026-10-23): the same plan and report, `dry_run: true`, nothing renamed, no title recorded, no Discord message |
 | Explore **Episode titles** — asking Sonarr to rename its copies (`RenameFiles`) or fetch fresh titles (`RefreshSeries`) | `services/connectors/adapters/_arr.py` (`command`) | Not sent; answered `Test mode: Sonarr was not asked`. Sonarr's library is a real one even on a test instance |
 | Rename **Undo** — putting the old names back | `services/renames/service.py` (`undo`) | Rehearsed: the same checks, the message says what would have been put back, nothing renamed |
-| Restore — keeping the file it is about to replace | `services/backups/restore.py` (`_capture_current`) | Skipped; logged as `would store N replaced file(s)` |
-| Restore — writing the restored file | `services/backups/restore.py` (`_restore_one`) | Skipped; logged as `would write <path>` |
-| Restore — removing the file it replaced | `services/backups/restore.py` (`_restore_one`) | Skipped; logged as `would remove <path>` |
-| Restore destination directory creation | `services/backups/restore.py` (`RestoreRunner.run`) | Skipped |
-| Explore — moving superseded/removed local files into backup before a run | `services/explore/executor.py:87` | Skipped, printed as `TEST_MODE: would move to backup`. **This gate is load-bearing:** the rsync is dry, so moving the local copies anyway would strand them — old copy gone, new one never fetched |
+| Backup Engine — keeping the old version of each file a sync or an Explore download replaced, once the copy has ended | `services/backup_engine/intake.py` (`settle_transfer`) | Rehearsed: the run ends `rehearsed`, the transfer's log says which old version would move (`🧪 Would move the old version to Backups: …`), and nothing is moved. The new file is not looked for, because the copy was itself a dry run |
+| Backup Engine — Explore handing over its approved list, and setting aside a file that blocks a download | `services/backup_engine/intake.py` (`expect`) | The list is recorded on a waiting run; nothing is set aside |
+| Backup Engine — keeping a file for Explore repair, Edit tracks or a file-manager delete | `services/backup_engine/intake.py` (`keeping`, `displace`, `replace_file`) | Rehearsed: answers ok with `rehearsed` set and nothing kept. The caller must not remove the file itself, and none does |
+| Backup Engine — **Restore** and **Undo**: swapping a kept version with the file the library holds | `services/backup_engine/swap.py` (`restore`, `undo`) | Rehearsed: the whole plan is recorded on the run, the answer carries `rehearsed: true`, and no file moves in the library or in Backups |
+| Backup Engine — deleting kept versions by hand, and clearing the unidentified files | `services/backup_engine/housekeeping.py` (`delete`) | Rehearsed: the run lists what would go, nothing is deleted. The Backups folder is shared with the live server |
+| Backup Engine — **auto-delete**, after a keep, on the daily run, or by Run now | `services/backup_engine/housekeeping.py` (`auto_delete`) | Never runs. The preview still works |
+| Backup Engine — pickup after a restart: filing what an ended copy left in its tray, closing waiting runs | `services/backup_engine/housekeeping.py` (`pickup`) | Never runs: the trays in a shared Backups folder belong to the other instance |
+| Backup Engine — writing a version's manifest (`.dragoncp-version.json`), on a pin or when the index check fills in old versions | `services/backup_engine/housekeeping.py` (`set_pinned`), `services/backup_engine/index.py` (`check`) | Not written. A pin is saved in this instance's index only, and the screen says the live server does not see it |
+| Backup Engine — the index check and "Rebuild index" | `services/backup_engine/index.py` (`check`), `housekeeping.py` (`rebuild_index`) | Run for real: they read the shared folder and write only this instance's index. They rename no folder and write no manifest |
+| Backup Engine — removing leftovers from the Backups folder | `services/backup_engine/index.py` (`remove_leftovers`) | Rehearsed. The run lists what would be removed; nothing is |
 | Explore transfer rsync | `services/transfer_service.py:838` | `--dry-run` inserted into the same command the real run uses |
 | Explore **Repair** — moving stranded files back into place, deleting a redundant copy, replacing one | `services/explore/repair.py` (`apply_repair`) | Rehearsed since 2026-10-06: the same checks and the same report of what it would move, delete or replace, `dry_run: true` in the answer, and no file kept, moved, renamed or removed. Until then it ran for real in test mode — the one media-writing path the gate missed |
 | Explore **Edit tracks** — `mkvpropedit` renaming tracks in place; `mkvmerge` rewriting a file without some subtitles, keeping the original in Backups and renaming the new file over it | `services/media_tools/track_edits.py` (`_edit_one`) | Rehearsed (added 2026-11-15): the same reads, checks and per-file report (*Would rename 3 tracks, …*), `dry_run: true`; no tool run, no copy kept, no folder held, no per-file record |
-| Edit tracks **Undo** — `mkvpropedit` putting old names back; a kept original linked back over the edited file | `services/media_tools/track_edits.py` (`_undo_one`) | Rehearsed the same way. A rehearsed edit has nothing to undo |
+| Edit tracks **Undo** — `mkvpropedit` putting old names back; a kept original swapped back with the edited file, as a Backup Engine restore | `services/media_tools/track_edits.py` (`_undo_one`) | Rehearsed the same way. A rehearsed edit has nothing to undo |
 | Master media table — the history line every sync, Explore run, rename, Edit tracks and Restore writes for a file it changed | `services/media_files/service.py` (`MediaFilesService`) | Not written (added 2026-11-29): no line, no "last synced" time. A dry run's rsync log names what it would have written, so it is not read. Index files, Check files and What's inside's cache only read the disks and run as normal |
 | Edit tracks work folder — leftovers of a rewrite cut short, removed at start-up | `services/media_tools/track_edits.py` (`purge_work_dir`) | Skipped (since 2026-12-07): a rehearsal writes nothing into `BACKUP_PATH/.track-edits`, and a test instance may share `BACKUP_PATH` with the instance doing real edits, whose rewrite in progress would be deleted under it. Until then it ran in test mode too |
 | Remote space **delete** — unmonitoring a season or film and having Sonarr or Radarr delete its files on the remote server | `services/remote_space/service.py` (`_run_item`), `services/connectors/adapters/_arr.py` (`write`) | Rehearsed: every check is made, nothing is unmonitored or deleted, no Discord message. The adapter also refuses the write itself |
@@ -128,16 +133,20 @@ dry. This is why simulations are safe to run against production — see
 
 The development checkout on this machine reads the same library folders, the
 same `BACKUP_PATH` and the same remote host as production; only `TEST_MODE`
-differs. Test mode keeps the library safe — every copy is a dry run — and the
-backup area mostly safe, because a dry copy displaces nothing, so nothing is
-sorted and retention never runs on its own. What it does not cover there:
+differs. Test mode keeps the library safe, because every copy is a dry run,
+and it keeps the Backups folder safe, because the Backup Engine only
+rehearses there:
 
-- **The Backups page's delete and retention actions are real.** Deleting
-  a version, deleting unsorted files or applying retention by hand on the
-  test instance changes the backup folder production uses too. With test mode on, the page says so in a banner, and each of those
-  confirmations carries a red "This WILL delete real backups" notice whose
-  button stays off until its tick-box is ticked.
-- **Restore is a rehearsal**, so it is safe to try.
+- **Nothing is kept.** A dry copy replaces nothing, and the engine's run after
+  it says what it would move and moves nothing.
+- **Restore and Undo are rehearsals**, so they are safe to try. The run shows
+  the whole plan.
+- **Deleting is a rehearsal too.** Deleting a version, clearing the
+  unidentified files and running the auto-delete rule by hand remove nothing on
+  the test instance. Auto-delete and the pickup after a restart never run
+  there at all.
+
+Every rehearsed run is listed with the state `rehearsed`.
 
 ## What test mode does not do
 
@@ -147,15 +156,10 @@ sorted and retention never runs on its own. What it does not cover there:
   `services/simulation_service.py` reads `TEST_MODE`.
 - **It does not bypass authentication.** Neither `auth.py` nor
   `webhook_auth.py` mentions it.
-- **Restore IS a usable rehearsal.** A restore under test mode reports success
-  and logs, line by line, which file it would keep, which it would write and
-  which it would remove — the whole plan, without touching anything. It no
-  longer builds an rsync command around a file list it deliberately did not
-  write, which is what used to make every test-mode restore fail. See
-  [../features/backups/README.md](../features/backups/README.md).
-- **It does not stop retention or the backup sorter.** Both only ever move or
-  remove files inside `BACKUP_PATH`, never in a media library. A test-mode
-  transfer displaces nothing, so there is nothing for them to sort.
+- **Restore IS a usable rehearsal.** A restore under test mode answers with
+  its plan and records it on a run: which file would be swapped out and which
+  would be put back, without touching anything. See
+  [../features/backup-engine/README.md](../features/backup-engine/README.md#test-mode).
 - **It does not stop the database being written.** Transfers, notifications and
   logs are recorded exactly as normal. Test mode protects files, not rows. An
   Explore run in test mode still creates its transfer row, its per-file records
@@ -185,6 +189,6 @@ A transfer running dry also says so in its own log:
 - [../getting-started/running.md](../getting-started/running.md) — turning it on, and what it is for
 - [configuration.md](configuration.md) — the key alongside every other setting
 - [../features/simulation/README.md](../features/simulation/README.md) — the deliberate exception
-- [../features/backups/README.md](../features/backups/README.md) — what a restore reports when it runs dry
+- [../features/backup-engine/README.md](../features/backup-engine/README.md) — what the Backup Engine does in test mode
 - [../features/renames/README.md](../features/renames/README.md) — the rename path this gates
 - [../operations/known-issues.md](../operations/known-issues.md) — the two defects behind this page

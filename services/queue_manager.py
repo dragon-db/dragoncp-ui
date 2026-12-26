@@ -311,7 +311,8 @@ class QueueManager:
                 print(f"   Destination reserved to prevent duplicates")
                 return (False, 'queued')
     
-    def hold_folder(self, hold_id: str, dest_path: str) -> Tuple[bool, Optional[str]]:
+    def hold_folder(self, hold_id: str, dest_path: str,
+                    before_queued: bool = False) -> Tuple[bool, Optional[str]]:
         """
         Keep syncs out of a folder while something other than a transfer writes
         in it (a track edit rewriting files), without taking a transfer slot.
@@ -321,13 +322,37 @@ class QueueManager:
         when `unregister_transfer(hold_id, dest_path)` releases it. Returns
         (held, the id already writing there). Held in memory only: a restart
         ends the edit too, and the rebuild at start-up drops the hold with it.
+
+        `before_queued` goes ahead of transfers that only wait in the queue:
+        they have reserved the folder and written nothing. Their reservation
+        goes, and they start behind the hold like any other. A copy that has a
+        slot, or another hold, is still in the way.
         """
         with self.lock:
+            if before_queued:
+                self._drop_waiting_reservations(dest_path)
             is_duplicate, existing = self._check_duplicate_destination_internal(dest_path, hold_id)
             if is_duplicate:
                 return False, existing
             self.active_destinations[self._normalize_path(dest_path)] = hold_id
             return True, None
+
+    def _drop_waiting_reservations(self, dest_path: str) -> None:
+        """
+        Free this folder when nothing but queued transfers has reserved it
+        (lock must be held). One that is copying keeps every reservation.
+        """
+        wanted = self._normalize_path(dest_path)
+        waiting = []
+        for folder, owner in self.active_destinations.items():
+            if not self._overlaps(wanted, folder):
+                continue
+            row = self.transfer_model.get(owner) if self.transfer_model else None
+            if owner in self.running_transfers or (row or {}).get('status') != 'queued':
+                return
+            waiting.append(folder)
+        for folder in waiting:
+            del self.active_destinations[folder]
 
     def unregister_transfer(self, transfer_id: str, dest_path: str = None):
         """

@@ -84,7 +84,8 @@ app.py
 | `services/transfer_coordinator.py` | Main orchestrator — coordinates all sync workflows | 213 |
 | `services/transfer_service.py` | Rsync process execution and monitoring | 438 |
 | `services/webhook_service.py` | Webhook parsing, immediate sync triggering, status mapping | 445 |
-| `services/backups/` | Backups: identity, on-disk layout, sorting, index and rebuild, restore, retention, migration | 8 modules |
+| `services/backup_engine/` | The Backup Engine: the one flow for every keep, restore, undo and delete, its seven stages and its records | 5 modules |
+| `services/backups/` | The Backups shelf: identity, on-disk layout, the manifest, filing, index and rebuild, the page's reads, the auto-delete rule's sums | 8 modules |
 | `services/notification_service.py` | Discord embed construction and delivery | 212 |
 
 ### Routes Layer
@@ -93,7 +94,7 @@ app.py
 |------|-----------|-------|
 | `routes/media.py` | Media types and the standalone rsync dry-run. Folder/season/episode listing and sync-status were retired with Browse Media | 174 |
 | `routes/transfers.py` | Start, status, cancel, restart, delete, list transfers | 350 |
-| `routes/backups.py` | List, view, restore, delete, plan, reindex backups | 130 |
+| `routes/backups.py` | List and view kept versions, plan and run restores, undo, the run list, pin, delete, the auto-delete rule, rebuild | 741 |
 | `routes/webhooks.py` | Webhook receivers (movies/series/anime), notification management, Discord settings | 700 |
 | `routes/debug.py` | Debug info, WebSocket status, disk usage, local file listing | 320 |
 

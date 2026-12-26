@@ -1,181 +1,143 @@
 import { useMemo, useState } from "react";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   IconAlertTriangle,
   IconArchive,
-  IconArrowLeft,
-  IconChevronRight,
-  IconClockHour4,
-  IconDeviceTv,
-  IconFolder,
+  IconChartBar,
+  IconChecklist,
+  IconFlask,
   IconHistory,
-  IconLayoutList,
-  IconMovie,
-  IconPinFilled,
-  IconSearch,
-  IconSortDescending2,
+  IconListDetails,
   IconTrash,
 } from "@tabler/icons-react";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { PageHeader } from "@/components/layout/page-header";
 import { PageTabsList } from "@/components/layout/page-tabs";
-import { Skeleton } from "@/components/ui/skeleton";
-import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
 import { StatTiles } from "@/components/layout/stat-tiles";
-import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTestMode } from "@/hooks/useConfig";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/explore-format";
 import {
-  useBackupSlot,
-  useBackupSlots,
-  useBackupTitles,
+  useSameSlotVersions,
+  useBackupReview,
+  useBackupRunEvents,
   useBackupsOverview,
   useDeleteBackups,
   useDeletePreview,
   usePinCapture,
-  usePlanRestore,
   useRebuildIndex,
-  useRestoreCapture,
-  refusedForPlayback,
   useUnseenRetention,
-  useUnsortedBackups,
   markRetentionSeen,
   type DeleteSelection,
 } from "@/hooks/useBackups";
-import {
-  LIBRARY_LABELS,
-  seasonLabel,
-  type BackupLibrary,
-  type Capture,
-  type DeletePreview,
-  type RestorePlan,
-  type SlotSort,
-  type SlotSummary,
-} from "@/lib/backup-types";
+import type { BackupLibrary, DeletePreview, IndexVersion } from "@/lib/backup-types";
+import type { BackupsScope, BackupsTab } from "@/routes/_authenticated/backups";
 import { BackupHistory } from "@/components/backups/history";
-import { FullPath } from "@/components/layout/full-path";
-import { VersionList } from "@/components/backups/version-list";
-import { RestoreDialog } from "@/components/backups/restore-dialog";
-import {
-  ClearUnsortedButton,
-  DeleteDialog,
-  SelectionBar,
-} from "@/components/backups/delete-dialog";
+import { IndexView, type FocusTitleRequest } from "@/components/backups/index-view";
+import { ReviewView } from "@/components/backups/review-view";
+import { VersionFactsPop, type PinTarget } from "@/components/backups/version-facts";
+import { RestorePop } from "@/components/backups/restore-dialog";
+import { RunPop } from "@/components/backups/run-pop";
+import { RunsView } from "@/components/backups/runs-view";
+import { StorageBreakdownCard } from "@/components/backups/storage-breakdown";
+import { AutoDeleteCard, AutoDeletePop } from "@/components/backups/auto-delete";
+import { UpcomingDeletes } from "@/components/backups/upcoming-deletes";
+import { DeleteDialog } from "@/components/backups/delete-dialog";
 import {
   DiskBar,
   HousekeepingActions,
   HousekeepingNotices,
-  RetentionDialog,
 } from "@/components/backups/housekeeping";
-import { day } from "@/lib/time";
 
 /**
  * Backups.
  *
- * Shaped like Explore on purpose — titles on the left, contents on the right,
- * details in an inspector — because they are two views of the same library, and
- * reading them the same way is most of what makes them one system.
- *
- * The unit here is a slot: one movie, or one episode. Versions stack inside it,
- * newest first, and the library holds the current one.
+ * Five tabs: Backups (unified index-based browser with search, filters, sort,
+ * bulk actions, and in-place file compare), Review (items needing a look &
+ * disk leftovers), Runs (engine audit log), Storage (auto-delete rule &
+ * breakdown), History (activity trail including deleted versions).
  */
 
-const LIBRARIES = [
-  { id: "movies", label: "Movies", Icon: IconMovie },
-  { id: "shows", label: "TV Shows", Icon: IconDeviceTv },
-  { id: "anime", label: "Anime", Icon: IconLayoutList },
-] as const;
-
-type Pane = "titles" | "slots";
-type Tab = "library" | "history";
-
 export function BackupsPage() {
-  const [tab, setTab] = useState<Tab>("library");
-  const [library, setLibrary] = useState<BackupLibrary>("shows");
-  const [title, setTitle] = useState<string | null>(null);
-  const [slotKey, setSlotKey] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [pane, setPane] = useState<Pane>("titles");
-  const [showRetention, setShowRetention] = useState(false);
-  const [restoreTarget, setRestoreTarget] = useState<Capture | null>(null);
-  const [restorePlan, setRestorePlan] = useState<RestorePlan | null>(null);
+  const asked = useSearch({ from: "/_authenticated/backups" });
+  const navigate = useNavigate({ from: "/backups" });
+  const scope = useMemo<BackupsScope>(
+    () => ({
+      library: asked.library,
+      title: asked.title,
+      season: asked.season,
+      episode: asked.episode,
+    }),
+    [asked.library, asked.title, asked.season, asked.episode]
+  );
+  // The scope lives in the address bar, so a link can carry it and a reload keeps it.
+  const setScope = (next: BackupsScope) =>
+    void navigate({
+      search: (current) => ({
+        ...current,
+        library: next.title ? next.library : undefined,
+        title: next.title,
+        season: next.season,
+        episode: next.episode,
+      }),
+      replace: true,
+    });
+  const [tab, setTab] = useState<BackupsTab>(asked.tab ?? (asked.run ? "runs" : "backups"));
+  const [focusTitle, setFocusTitle] = useState<FocusTitleRequest | null>(null);
+  const [showAutoDelete, setShowAutoDelete] = useState(false);
+  const [restoreIds, setRestoreIds] = useState<string[] | null>(null);
+  const [runId, setRunId] = useState<string | null>(asked.run ?? null);
+  const [facts, setFacts] = useState<IndexVersion | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [sort, setSort] = useState<SlotSort>("recent");
-
-  // Two selections, kept apart on purpose: ticking items in the list means
-  // "every version of these", while ticking rows in the inspector means "these
-  // specific versions". Merging them would make one checkbox mean two things.
-  const [pickedSlots, setPickedSlots] = useState<Set<string>>(new Set());
-  const [pickedVersions, setPickedVersions] = useState<Set<string>>(new Set());
 
   const [pendingDelete, setPendingDelete] = useState<DeleteSelection | null>(null);
   const [deleteScope, setDeleteScope] = useState("");
   const [deletePreview, setDeletePreview] = useState<DeletePreview | null>(null);
 
-  // Two panes side by side from lg up, one at a time below it — which is what
-  // makes this usable on a phone without a second layout to keep in step.
-  const isWide = useMediaQuery("(min-width: 1024px)");
   const testMode = useTestMode();
 
   const overview = useBackupsOverview();
-  const titles = useBackupTitles(library);
-  const slots = useBackupSlots({ library, title, search: search.trim() || undefined, sort });
-  const slot = useBackupSlot(slotKey);
-  const unsorted = useUnsortedBackups((overview.data?.totals.unsorted_count ?? 0) > 0);
+  const review = useBackupReview(Boolean(overview.data?.configured));
+  // The other versions of the movie or episode whose details are open. Asked
+  // from the server: the list on screen is one page and may not hold them.
+  const sameSlot = useSameSlotVersions(facts?.capture_id ?? null);
 
-  const planRestore = usePlanRestore();
-  const restore = useRestoreCapture();
+  useBackupRunEvents();
   const pin = usePinCapture();
   const previewDelete = useDeletePreview();
   const removeMany = useDeleteBackups();
   const rebuild = useRebuildIndex();
-
-  /**
-   * A title selected under one library means nothing under another, so
-   * switching clears both selections. Done here rather than in an effect
-   * watching `library` — the reset is part of the click, not a reaction to it.
-   */
-  function selectLibrary(next: BackupLibrary) {
-    if (next === library) return;
-    setLibrary(next);
-    setTitle(null);
-    setSlotKey(null);
-    setPane("titles");
-    clearSelection();
-  }
-
-  function clearSelection() {
-    setPickedSlots(new Set());
-    setPickedVersions(new Set());
-  }
-
-  function toggleSlot(slotKeyToToggle: string) {
-    setPickedSlots((current) => {
-      const next = new Set(current);
-      if (!next.delete(slotKeyToToggle)) next.add(slotKeyToToggle);
-      return next;
+  const [emptyFolder, setEmptyFolder] = useState<{ listed: number; message: string } | null>(null);
+  const runRebuild = (acceptEmpty: boolean) =>
+    rebuild.mutate(acceptEmpty ? { accept_empty: true } : undefined, {
+      onSuccess: (result) => {
+        if (result.status === "needs_confirm") {
+          setEmptyFolder({ listed: result.listed ?? 0, message: result.message });
+          return;
+        }
+        setEmptyFolder(null);
+        toast.success(result.message);
+      },
+      onError: () => toast.error("Could not rebuild the index"),
     });
-  }
-
-  function toggleVersion(capture: Capture) {
-    setPickedVersions((current) => {
-      const next = new Set(current);
-      if (!next.delete(capture.capture_id)) next.add(capture.capture_id);
-      return next;
-    });
-  }
 
   const totals = overview.data?.totals;
   const tiles = useMemo(
     () => [
       { label: "Items", value: totals?.slot_count ?? 0, unit: "with versions" },
       { label: "Versions", value: totals?.capture_count ?? 0, unit: "stored" },
-      { label: "Size", value: formatBytes(totals?.total_size), unit: "held" },
+      { label: "Total size", value: formatBytes(totals?.total_size), unit: "held" },
       {
         label: "Pinned",
         value: totals?.pinned_count ?? 0,
@@ -186,55 +148,19 @@ export function BackupsPage() {
     [totals]
   );
 
-  function openRestore(capture: Capture) {
-    setRestoreTarget(capture);
-    setRestorePlan(null);
-    planRestore.mutate(
-      { captureId: capture.capture_id },
-      {
-        onSuccess: setRestorePlan,
-        onError: () => {
-          toast.error("Could not work out what this restore would do");
-          setRestoreTarget(null);
-        },
-      }
-    );
+  function showTitle(nextLibrary: BackupLibrary, nextTitle: string) {
+    setFocusTitle((current) => ({
+      library: nextLibrary,
+      title: nextTitle,
+      seq: (current?.seq ?? 0) + 1,
+    }));
+    // Another title was asked for: whatever the list was narrowed to before
+    // (a title, season or episode from a link) no longer applies.
+    setScope({});
+    setTab("backups");
   }
 
-  function confirmRestore(ignorePlayback = false) {
-    if (!restoreTarget) return;
-    setBusyId(restoreTarget.capture_id);
-    restore.mutate(
-      { captureId: restoreTarget.capture_id, ignorePlayback },
-      {
-        onSuccess: (result) => {
-          // A rehearsal does not get a tick. The message says test mode, but a
-          // green success toast is what the eye reads first, and it was the
-          // reason a dry run looked exactly like a real restore.
-          if (result.dry_run) toast.warning(result.message);
-          else toast.success(result.message);
-          setRestoreTarget(null);
-          setRestorePlan(null);
-        },
-        onError: (error: unknown) => {
-          const message =
-            (error as { response?: { data?: { message?: string } } })?.response?.data?.message ??
-            "Restore could not be started";
-          // Someone is watching a file this replaces: the admin may still
-          // decide to go ahead.
-          if (refusedForPlayback(error)) {
-            toast.error(message, {
-              duration: 20000,
-              action: { label: "Restore anyway", onClick: () => confirmRestore(true) },
-            });
-          } else toast.error(message);
-        },
-        onSettled: () => setBusyId(null),
-      }
-    );
-  }
-
-  function togglePin(capture: Capture) {
+  function togglePin(capture: PinTarget) {
     setBusyId(capture.capture_id);
     pin.mutate(
       { captureId: capture.capture_id, pinned: !capture.pinned },
@@ -246,13 +172,6 @@ export function BackupsPage() {
     );
   }
 
-  /**
-   * Every delete goes through one path: preview, then confirm.
-   *
-   * Removing a stored version is the only action on this page with no undo —
-   * those files are the last copy of it — so the count and the size are always
-   * shown before anything happens, whether one version was picked or fifty.
-   */
   function openDelete(selection: DeleteSelection, scope: string) {
     setPendingDelete(selection);
     setDeleteScope(scope);
@@ -270,55 +189,25 @@ export function BackupsPage() {
     if (!pendingDelete) return;
     removeMany.mutate(pendingDelete, {
       onSuccess: (result) => {
-        toast.success(result.message);
+        if (result.rehearsed) toast.warning(result.message);
+        else toast.success(result.message);
         setPendingDelete(null);
         setDeletePreview(null);
-        clearSelection();
-        // The inspector is showing a slot that may no longer have versions.
-        if (slot.data && result.deleted_count >= slot.data.captures.length) setSlotKey(null);
+        if (facts && result.deleted.includes(facts.capture_id)) setFacts(null);
       },
       onError: () => toast.error("Could not delete"),
     });
   }
 
-  /*
-   * The two selections stay apart all the way to the confirmation.
-   *
-   * Ticking an item in the list means "every version of this"; ticking a row in
-   * the inspector means "this specific version". They used to be summed into
-   * one bar reading "5 selected" over a permanent deletion, which said neither
-   * what would go nor how much. Each now has its own bar, in the place the
-   * ticking happens, naming what it will delete.
-   */
-  function deleteSlots() {
-    openDelete(
-      { slot_keys: [...pickedSlots] },
-      pickedSlots.size === 1
-        ? "every version of 1 item"
-        : `every version of ${pickedSlots.size} items`
-    );
-  }
-
-  function deleteVersions() {
-    openDelete(
-      { capture_ids: [...pickedVersions] },
-      pickedVersions.size === 1 ? "1 version" : `${pickedVersions.size} versions`
-    );
-  }
+  const linked = overview.data?.links?.by_group;
+  const reviewCount =
+    (linked?.review?.versions ?? 0) +
+    (linked?.reclaim?.versions ?? 0) +
+    (review.data?.totals.removable_leftovers ?? 0);
 
   const notConfigured = overview.data && !overview.data.configured;
-
-  /*
-   * The in-app half of "an unattended deletion announces itself".
-   *
-   * Retention runs on its own after a sync and takes versions nobody chose to
-   * lose. Discord carries that to wherever the operator is; this carries it to
-   * the page they land on when they come back, because the failure this exists
-   * to prevent is finding out by noticing an absence weeks later.
-   */
   const unseen = useUnseenRetention();
   const unseenCount = unseen.data?.versions ?? 0;
-  // More sweeps than one page holds: the figure is a floor, not a total.
   const unseenTruncated = Boolean(unseen.data?.truncated);
 
   function acknowledgeRetention(openHistory: boolean) {
@@ -327,452 +216,348 @@ export function BackupsPage() {
     if (openHistory) setTab("history");
   }
 
-  /*
-   * The page fills the viewport and scrolls INSIDE its panes only from `lg` up.
-   *
-   * Below that it is an ordinary flowing column that the app shell scrolls.
-   * `flex-1` is `flex: 1 1 0%` — it takes leftover space and nothing else — and
-   * on a phone the header, tiles, disk bar and toolbar leave none, so the pane
-   * container collapsed to zero and the titles and versions lists rendered at
-   * 0px. They were in the DOM the whole time, which is why the page looked like
-   * it jumped straight from the toolbar to the unidentified section.
-   */
-  return (
-    <div
-      className={cn(
-        "flex flex-col gap-4 p-4 lg:min-h-0 lg:flex-1",
-        // Room for the selection bar, which is docked to the viewport on a phone
-        // and so covers whatever the page happens to end with — the unidentified
-        // list, or the versions card when there is no unidentified section.
-        // Reserved here rather than inside a list, because the bar floats over
-        // the page rather than over any one of them.
-        pickedSlots.size > 0 && "pb-20 lg:pb-4"
-      )}
-    >
-      <header className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="font-display text-xl font-semibold">Backups</h1>
-          <HousekeepingActions
-            onOpenRetention={() => setShowRetention(true)}
-            rebuilding={rebuild.isPending}
-            onRebuild={() =>
-              rebuild.mutate(undefined, {
-                onSuccess: (result) => toast.success(result.message),
-                onError: () => toast.error("Could not rebuild the index"),
-              })
-            }
-          />
-        </div>
-        <p className="text-[12.5px] text-muted-foreground">
-          Every movie and episode a sync has replaced, newest first. Restoring puts one back and
-          keeps what it replaced.
-        </p>
-        <HousekeepingNotices unsortedCount={overview.data?.totals.unsorted_count ?? 0} />
-      </header>
+  const factSiblings = useMemo(() => {
+    const matches = facts ? (sameSlot.data ?? []) : [];
+    return matches.length > 1 && matches.some((entry) => entry.capture_id === facts?.capture_id)
+      ? matches
+      : [];
+  }, [facts, sameSlot.data]);
 
-      {/*
-        Test mode's one gap, stated where it applies. Restore is rehearsed here
-        like a sync, but deleting and moving act on the backup folder itself —
-        which a test instance mirroring production shares with it. Each of
-        those buttons also asks for a tick before it runs.
-      */}
+  const tabItems = useMemo(
+    () => [
+      { value: "backups" as const, label: "Backups", icon: IconArchive },
+      {
+        value: "review" as const,
+        label: "Review",
+        icon: IconChecklist,
+        count: reviewCount || undefined,
+      },
+      { value: "runs" as const, label: "Runs", icon: IconListDetails },
+      { value: "storage" as const, label: "Storage", icon: IconChartBar },
+      {
+        value: "history" as const,
+        label: "History",
+        icon: IconHistory,
+        count: unseenCount || undefined,
+      },
+    ],
+    [reviewCount, unseenCount]
+  );
+
+  return (
+    <div className="flex flex-col gap-3.5 p-3.5 sm:gap-5 sm:p-6 lg:min-h-0 lg:flex-1">
+      <div className="space-y-2">
+        <PageHeader
+          title="Backups"
+          description="Earlier copies of replaced, edited or deleted files. Compare them side by side, swap one back in, or undo a restore."
+        >
+          <HousekeepingActions
+            onOpenAutoDelete={() => setShowAutoDelete(true)}
+            rebuilding={rebuild.isPending}
+            onRebuild={() => runRebuild(false)}
+          />
+        </PageHeader>
+        <HousekeepingNotices unsortedCount={overview.data?.totals.unsorted_count ?? 0} />
+      </div>
+
       {testMode && (
         <div
           role="note"
-          className="flex items-start gap-3 rounded-xl border border-rose-500/40 bg-rose-500/[0.08] px-4 py-3"
+          className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-4 py-2.5 text-[13.5px] text-amber-200"
         >
-          <IconAlertTriangle className="mt-0.5 size-5 flex-none text-rose-400" />
-          <div className="text-[13px]">
-            <div className="font-medium text-rose-300">
-              Test mode is on, but deleting here is real
-            </div>
-            <p className="text-muted-foreground">
-              Restore is only rehearsed. Delete, the retention clean-up and adopting old folders
-              change the real backup folder — production&apos;s too, when it uses the same one.
-            </p>
-          </div>
+          <IconFlask className="size-4 flex-none text-amber-400" />
+          <span className="text-pretty">
+            <strong className="font-semibold text-amber-300">Test mode:</strong> restore, undo and
+            delete are rehearsed only, auto-delete is paused, and no file on disk changes.
+          </span>
         </div>
       )}
 
       {notConfigured && (
-        <div className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/[0.08] px-4 py-3">
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-[14px]">
           <IconAlertTriangle className="mt-0.5 size-5 flex-none text-amber-400" />
-          <div className="text-[13px]">
-            <div className="font-medium text-amber-400">No backup location is set</div>
-            <p className="text-muted-foreground">
-              Syncs will refuse to run until one is configured. Nothing is written anywhere else — a
-              backup that cannot be restored is worse than none at all.
+          <div>
+            <div className="font-semibold text-amber-300">No backup location is set</div>
+            <p className="mt-0.5 text-foreground-2">
+              Syncs will refuse to run until a backup folder is configured.
             </p>
           </div>
         </div>
       )}
 
       {unseenCount > 0 && (
-        <div className="flex flex-wrap items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/[0.08] px-4 py-3">
-          <IconTrash className="mt-0.5 size-5 flex-none text-amber-400" />
-          <div className="min-w-0 flex-1 text-[13px]">
-            <div className="font-medium text-amber-400">
-              The automatic cleanup deleted {unseenTruncated ? "at least " : ""}
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-[14px]">
+          <IconTrash className="size-5 flex-none text-amber-400" />
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold text-amber-300">
+              Auto-delete removed {unseenTruncated ? "at least " : ""}
               {unseenCount} stored version{unseenCount === 1 ? "" : "s"}
             </div>
-            <p className="text-muted-foreground">
-              Nobody asked for this — it ran on its own after a sync to keep the backup disk within
-              its retention rule. The History tab says exactly what went and where it lived.
+            <p className="text-[13.5px] text-foreground-2">
+              It ran by itself to stay inside the auto-delete rule. History lists every file.
             </p>
           </div>
           <div className="flex flex-none gap-2">
-            <Button variant="outline" size="sm" onClick={() => acknowledgeRetention(false)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-[13.5px]"
+              onClick={() => acknowledgeRetention(false)}
+            >
               Dismiss
             </Button>
-            <Button size="sm" onClick={() => acknowledgeRetention(true)}>
+            <Button
+              size="sm"
+              className="h-9 text-[13.5px]"
+              onClick={() => acknowledgeRetention(true)}
+            >
               See what went
             </Button>
           </div>
         </div>
       )}
 
-      <div className="grid gap-3 lg:grid-cols-[1fr_18rem]">
+      {/* Compact single-card summary on phones; full tiles + DiskBar from sm up */}
+      <div className="rounded-xl border border-border bg-card p-3.5 sm:hidden">
+        <div className="grid grid-cols-4 divide-x divide-border/70 text-center">
+          <div className="px-1">
+            <div className="font-display text-[17px] leading-tight font-bold text-foreground tabular-nums">
+              {totals?.slot_count ?? 0}
+            </div>
+            <div className="mt-0.5 text-[11px] font-medium text-foreground-2">Items</div>
+          </div>
+          <div className="px-1">
+            <div className="font-display text-[17px] leading-tight font-bold text-foreground tabular-nums">
+              {totals?.capture_count ?? 0}
+            </div>
+            <div className="mt-0.5 text-[11px] font-medium text-foreground-2">Backups</div>
+          </div>
+          <div className="px-1">
+            <div className="font-display text-[17px] leading-tight font-bold whitespace-nowrap text-foreground tabular-nums">
+              {formatBytes(totals?.total_size)}
+            </div>
+            <div className="mt-0.5 text-[11px] font-medium text-foreground-2">Size</div>
+          </div>
+          <div className="px-1">
+            <div
+              className={cn(
+                "font-display text-[17px] leading-tight font-bold tabular-nums",
+                (totals?.pinned_count ?? 0) > 0 ? "text-emerald-400" : "text-foreground"
+              )}
+            >
+              {totals?.pinned_count ?? 0}
+            </div>
+            <div className="mt-0.5 text-[11px] font-medium text-foreground-2">Pinned</div>
+          </div>
+        </div>
+        {overview.data?.disk && (
+          <div className="mt-3 border-t border-border/70 pt-2.5">
+            <div className="flex items-baseline justify-between text-[12px]">
+              <span className="font-medium text-foreground-2">
+                Backup disk · {formatBytes(overview.data.disk.free)} free
+              </span>
+              <span className="font-mono font-semibold text-foreground tabular-nums">
+                {overview.data.disk.percent_used.toFixed(1)}%
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-well">
+              <div
+                className={cn(
+                  "h-full rounded-full",
+                  overview.data.disk.percent_used >= 95
+                    ? "bg-rose-500"
+                    : overview.data.disk.percent_used >= 85
+                      ? "bg-amber-400"
+                      : "bg-brand"
+                )}
+                style={{ width: `${Math.min(100, Math.max(0, overview.data.disk.percent_used))}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="hidden gap-3 sm:grid lg:grid-cols-[1fr_20rem]">
         <StatTiles items={tiles} />
         <DiskBar disk={overview.data?.disk ?? null} />
       </div>
 
-      {/*
-        Two questions, two tabs: what is stored right now, and what happened to
-        everything that is not. The second cannot be answered from the first —
-        by the time it is asked, the version is gone.
+      {overview.data?.configured && (
+        <UpcomingDeletes
+          rule={overview.data.retention}
+          testMode={testMode}
+          busyId={busyId}
+          onPin={togglePin}
+          onOpenVersion={setFacts}
+          onOpenSettings={() => setShowAutoDelete(true)}
+        />
+      )}
 
-        Rendered through PageTabsList rather than a segmented pill, because the
-        app already has exactly one idiom for a page-level switcher and a second
-        one here would make this page the odd screen out.
-      */}
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as Tab)}
-        // Carries the page's height chain through to the panes, which scroll
-        // inside themselves from `lg` up. Without `min-h-0` a flex child
-        // refuses to shrink below its content and the inner scroll never
-        // engages — the whole page scrolls instead.
-        className="gap-4 lg:min-h-0 lg:flex-1"
+        onValueChange={(next) => setTab(next as BackupsTab)}
+        className="gap-4 sm:gap-5 lg:min-h-0 lg:flex-1"
       >
-        <PageTabsList
-          items={[
-            { value: "library", label: "Library", icon: IconArchive },
-            {
-              value: "history",
-              label: "History",
-              icon: IconHistory,
-              count: unseenCount || undefined,
-            },
-          ]}
-        />
+        {/* Mobile single-row 5-column bar: all 5 tabs visible at once with zero clipping */}
+        <div
+          role="tablist"
+          aria-label="Backups sections"
+          className="grid grid-cols-5 gap-1 rounded-xl border border-border bg-card p-1 sm:hidden"
+        >
+          {tabItems.map((item) => {
+            const active = tab === item.value;
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(item.value)}
+                className={cn(
+                  "relative flex min-h-11 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium transition-colors",
+                  active
+                    ? "bg-brand/15 text-brand-foreground ring-1 ring-brand/35 ring-inset"
+                    : "text-foreground-2 hover:bg-elevated hover:text-foreground"
+                )}
+              >
+                <Icon className="size-4 flex-none" />
+                <span className="leading-none">{item.label}</span>
+                {item.count !== undefined && (
+                  <span
+                    className={cn(
+                      "absolute top-0.5 right-0.5 rounded-full px-1 py-0.5 font-mono text-[9.5px] leading-none font-semibold tabular-nums",
+                      active ? "bg-brand/30 text-brand-foreground" : "bg-elevated text-foreground-2"
+                    )}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
 
-        <TabsContent value="history">
-          <BackupHistory />
+        <PageTabsList items={tabItems} className="hidden sm:flex" />
+
+        <TabsContent value="backups">
+          <IndexView
+            key={focusTitle?.seq ?? 0}
+            overview={overview.data}
+            initialFocus={focusTitle}
+            scope={scope}
+            onScope={setScope}
+            onOpenVersion={setFacts}
+            onRestoreVersions={(ids) => setRestoreIds(ids)}
+            onDeleteVersions={(ids, seen) =>
+              openDelete(
+                { capture_ids: ids, seen_links: seen },
+                ids.length === 1 ? "1 backup" : `${ids.length} backups`
+              )
+            }
+          />
         </TabsContent>
 
-        <TabsContent value="library" className="flex flex-col gap-4 lg:min-h-0 lg:flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-lg border border-border p-0.5">
-              {LIBRARIES.map((entry) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  onClick={() => selectLibrary(entry.id)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] font-medium transition-colors",
-                    library === entry.id
-                      ? "bg-brand/15 text-brand-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <entry.Icon className="size-4" />
-                  <span className="hidden sm:inline">{entry.label}</span>
-                </button>
-              ))}
-            </div>
+        <TabsContent value="review">
+          <ReviewView
+            testMode={testMode}
+            onOpenVersion={setFacts}
+            onDeleteVersions={(ids, seen) =>
+              openDelete(
+                { capture_ids: ids, seen_links: seen },
+                ids.length === 1 ? "1 version" : `${ids.length} versions`
+              )
+            }
+            onOpenRun={setRunId}
+          />
+        </TabsContent>
 
-            {/* A floor, not just `min-w-0`: on a phone the back control joins this
-            row and the field was squeezed down to its own magnifier icon.
-            Below the floor the row wraps instead. */}
-            <div className="relative min-w-[9rem] flex-1 sm:max-w-xs">
-              <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search titles"
-                className="pl-8"
-              />
-            </div>
+        <TabsContent value="runs">
+          <RunsView onOpenRun={setRunId} />
+        </TabsContent>
 
-            <div className="flex rounded-lg border border-border p-0.5">
-              {(
-                [
-                  { id: "recent", label: "Newest", Icon: IconClockHour4 },
-                  { id: "size", label: "Largest", Icon: IconSortDescending2 },
-                ] as const
-              ).map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setSort(option.id)}
-                  title={
-                    option.id === "size"
-                      ? "Biggest first — what to delete when you need space back"
-                      : "Most recently replaced first"
-                  }
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-colors",
-                    sort === option.id
-                      ? "bg-brand/15 text-brand-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <option.Icon className="size-3.5" />
-                  <span className="hidden sm:inline">{option.label}</span>
-                </button>
-              ))}
-            </div>
-
-            {!isWide && pane === "slots" && (
-              <Button variant="outline" size="sm" onClick={() => setPane("titles")}>
-                <IconArrowLeft className="size-4" />
-                Titles
-              </Button>
-            )}
-          </div>
-
-          <div
-            className={cn("grid gap-4 lg:min-h-0 lg:flex-1", isWide && "lg:grid-cols-[290px_1fr]")}
-          >
-            {(isWide || pane === "titles") && (
-              <SectionCard
-                label="Titles"
-                className="flex flex-col lg:min-h-0"
-                contentClassName="lg:min-h-0 lg:flex-1"
-              >
-                {/* A definite height below `lg`: the viewport inside is `size-full`,
-                so a percentage height of an auto-height parent gives it nothing
-                to scroll within. */}
-                <ScrollArea className="max-h-[55vh] lg:h-full lg:max-h-[70vh]">
-                  {titles.isLoading ? (
-                    <div className="space-y-2 p-3">
-                      {[0, 1, 2, 3].map((row) => (
-                        <Skeleton key={row} className="h-9 w-full" />
-                      ))}
-                    </div>
-                  ) : !titles.data?.length ? (
-                    <SectionEmpty
-                      icon={IconFolder}
-                      title="Nothing backed up here"
-                      hint={`No ${LIBRARY_LABELS[library]} have been replaced yet.`}
-                    />
-                  ) : (
-                    <ul className="p-1.5">
-                      <li>
-                        <button
-                          type="button"
-                          onClick={() => setTitle(null)}
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
-                            title === null
-                              ? "bg-brand/12 text-brand-foreground"
-                              : "hover:bg-muted/60"
-                          )}
-                        >
-                          <IconArchive className="size-3.5 flex-none opacity-70" />
-                          <span className="flex-1">Everything</span>
-                        </button>
-                      </li>
-                      {titles.data.map((entry) => (
-                        <li key={entry.title}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTitle(entry.title);
-                              setSlotKey(null);
-                              if (!isWide) setPane("slots");
-                            }}
-                            className={cn(
-                              "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
-                              title === entry.title
-                                ? "bg-brand/12 text-brand-foreground"
-                                : "hover:bg-muted/60"
-                            )}
-                          >
-                            <span className="min-w-0 flex-1 truncate" title={entry.title}>
-                              {entry.title}
-                            </span>
-                            <span className="flex-none font-mono text-[10px] text-muted-foreground tabular-nums">
-                              {entry.capture_count}
-                            </span>
-                            <span className="w-14 flex-none text-right font-mono text-[10px] text-muted-foreground tabular-nums">
-                              {formatBytes(entry.total_size)}
-                            </span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </ScrollArea>
-              </SectionCard>
-            )}
-
-            {(isWide || pane === "slots") && (
-              <SectionCard
-                label={title ? `Versions in ${title}` : "All versions"}
-                description={
-                  slots.data ? `${slots.data.total} item(s) with stored versions` : undefined
-                }
-                className="flex flex-col lg:min-h-0"
-                contentClassName="flex flex-col lg:min-h-0 lg:flex-1"
-              >
-                {/* Shrinks rather than filling, so the selection bar below it has
-                somewhere to go. `h-full` took the whole content box and the
-                sticky bar was pulled back up over the last row of the list. */}
-                <ScrollArea className="max-h-[55vh] lg:max-h-[70vh] lg:min-h-0 lg:flex-1">
-                  {slots.isLoading ? (
-                    <div className="space-y-2 p-3">
-                      {[0, 1, 2, 3, 4].map((row) => (
-                        <Skeleton key={row} className="h-11 w-full" />
-                      ))}
-                    </div>
-                  ) : !slots.data?.slots.length ? (
-                    <SectionEmpty
-                      icon={IconArchive}
-                      title="Nothing stored here"
-                      hint="A version appears once a sync replaces or removes a file."
-                    />
-                  ) : (
-                    <ul className="divide-y divide-border/50">
-                      {slots.data.slots.map((entry) => (
-                        <SlotRow
-                          key={entry.slot_key}
-                          slot={entry}
-                          active={slotKey === entry.slot_key}
-                          picked={pickedSlots.has(entry.slot_key)}
-                          onPick={() => toggleSlot(entry.slot_key)}
-                          onSelect={() => setSlotKey(entry.slot_key)}
-                        />
-                      ))}
-                    </ul>
-                  )}
-                </ScrollArea>
-                <SelectionBar
-                  count={pickedSlots.size}
-                  noun="item"
-                  onDelete={deleteSlots}
-                  onClear={() => setPickedSlots(new Set())}
-                />
-              </SectionCard>
-            )}
-          </div>
-
-          {(overview.data?.totals.unsorted_count ?? 0) > 0 && unsorted.data && (
-            <SectionCard
-              label="Unidentified"
-              description="Kept but not recognised. Recoverable by hand today, and re-sortable once the parser improves."
-              actions={
-                <ClearUnsortedButton
-                  count={unsorted.data.length}
-                  size={unsorted.data.reduce((total, capture) => total + capture.total_size, 0)}
-                  busy={previewDelete.isPending || removeMany.isPending}
-                  onClick={() =>
-                    openDelete(
-                      { capture_ids: unsorted.data!.map((capture) => capture.capture_id) },
-                      `all ${unsorted.data!.length} unidentified item(s)`
-                    )
-                  }
-                />
-              }
-            >
-              {/* The path is the only identity these have — nothing could work
-                  out what they are — so it is the one place truncating it left
-                  the operator with nothing at all to go on. */}
-              <ul className="divide-y divide-border/50">
-                {unsorted.data.slice(0, 20).map((capture) => (
-                  <li key={capture.capture_id} className="px-4 py-2.5">
-                    <FullPath
-                      value={capture.capture_path}
-                      meta={`${capture.file_count} file(s) · ${formatBytes(capture.total_size)}`}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </SectionCard>
+        <TabsContent value="storage" className="flex flex-col gap-5">
+          {overview.data && (
+            <AutoDeleteCard
+              rule={overview.data.retention}
+              testMode={testMode}
+              onOpen={() => setShowAutoDelete(true)}
+            />
           )}
+          <StorageBreakdownCard
+            breakdown={overview.data?.breakdown}
+            reasons={overview.data?.reasons}
+            total={totals?.total_size ?? 0}
+            onPickTitle={showTitle}
+          />
+        </TabsContent>
+
+        <TabsContent value="history">
+          <BackupHistory onOpenRun={setRunId} />
         </TabsContent>
       </Tabs>
 
-      <Sheet open={Boolean(slotKey)} onOpenChange={(open) => !open && setSlotKey(null)}>
-        {/*
-          The width classes carry the same `data-[side=right]:` prefix the sheet's
-          own defaults use. Without it a plain `w-full` never applies: the base
-          sets `data-[side=right]:w-3/4`, which is the more specific selector AND
-          a different key to tailwind-merge, so the caller's width was dropped and
-          the inspector opened at three-quarter width with the page showing behind
-          it. Matching the prefix lets the merge see one width and keep this one.
-        */}
-        <SheetContent
-          side="right"
-          className="gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
-        >
-          {/*
-            The header carries the folder as well as the name. Everything below
-            it acts on files inside one directory, and the panel used to open
-            saying only "Show — S01E02", which is true of every copy of that
-            episode on the disk.
-          */}
-          <SheetHeader className="gap-1.5 border-b border-border px-4 py-3 pr-12">
-            <SheetTitle className="text-[13.5px] break-all">
-              {slot.data?.display || "Versions"}
-            </SheetTitle>
-            {slot.data?.current?.directory && (
-              <FullPath label="Library folder" value={slot.data.current.directory} />
-            )}
-          </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <VersionList
-              captures={slot.data?.captures ?? []}
-              current={slot.data?.current ?? null}
-              loading={slot.isLoading}
-              busyId={busyId}
-              selected={pickedVersions}
-              onToggle={toggleVersion}
-              onRestore={openRestore}
-              onPin={togglePin}
-              onDelete={(capture) =>
-                openDelete({ capture_ids: [capture.capture_id] }, "this version")
-              }
-            />
-          </div>
-          {/*
-            Docked inside the sheet, not to the viewport: this selection belongs
-            to the item the panel is showing, and a bar floating over the page
-            behind it is what made the two selections look like one.
-          */}
-          <SelectionBar
-            count={pickedVersions.size}
-            noun="version"
-            docked={false}
-            onDelete={deleteVersions}
-            onClear={() => setPickedVersions(new Set())}
-          />
-        </SheetContent>
-      </Sheet>
-
-      <RestoreDialog
-        open={Boolean(restoreTarget)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setRestoreTarget(null);
-            setRestorePlan(null);
-          }
-        }}
-        plan={restorePlan}
-        loading={planRestore.isPending}
-        submitting={restore.isPending}
-        onConfirm={() => confirmRestore()}
+      <VersionFactsPop
+        version={facts}
+        siblings={factSiblings}
+        onSelectVersion={setFacts}
+        busy={Boolean(facts) && busyId === facts?.capture_id}
+        onClose={() => setFacts(null)}
+        onRestore={(id) => setRestoreIds([id])}
+        onPin={togglePin}
+        onDelete={(id, seen) =>
+          openDelete({ capture_ids: [id], seen_links: { [id]: seen } }, "this backup")
+        }
+        onOpenRun={setRunId}
       />
+
+      <RestorePop
+        captureIds={restoreIds}
+        onClose={() => setRestoreIds(null)}
+        onOpenRun={(id) => {
+          setRestoreIds(null);
+          setRunId(id);
+        }}
+      />
+
+      <RunPop runId={runId} onClose={() => setRunId(null)} onOpenRun={setRunId} />
+
+      <AlertDialog
+        open={emptyFolder !== null}
+        onOpenChange={(open) => !open && !rebuild.isPending && setEmptyFolder(null)}
+      >
+        <AlertDialogContent className="bg-card">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display text-lg font-semibold">
+              The Backups folder looks empty
+            </AlertDialogTitle>
+            <AlertDialogDescription
+              render={<div />}
+              className="space-y-2 text-[14px] text-foreground-2"
+            >
+              <p>{emptyFolder?.message}</p>
+              <p>
+                If the disk is only not mounted, cancel and mount it. Nothing is lost. If you
+                emptied the folder on purpose, the list can be emptied to match: all{" "}
+                {emptyFolder?.listed} entries, with their pins, are removed from the list.
+              </p>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={rebuild.isPending} className="h-9 max-sm:h-11">
+              Cancel
+            </AlertDialogCancel>
+            <Button
+              variant="destructive"
+              disabled={rebuild.isPending}
+              onClick={() => runRebuild(true)}
+              className="h-9 text-[13.5px] max-sm:h-11"
+            >
+              Empty the list
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <DeleteDialog
         open={Boolean(pendingDelete)}
@@ -791,79 +576,15 @@ export function BackupsPage() {
       />
 
       {overview.data && (
-        <RetentionDialog
-          open={showRetention}
-          onOpenChange={setShowRetention}
+        <AutoDeletePop
+          open={showAutoDelete}
+          onOpenChange={setShowAutoDelete}
           rule={overview.data.retention}
           testMode={testMode}
+          onOpenRun={setRunId}
         />
       )}
     </div>
-  );
-}
-
-function SlotRow({
-  slot,
-  active,
-  picked,
-  onPick,
-  onSelect,
-}: {
-  slot: SlotSummary;
-  /** Currently open in the inspector. */
-  active: boolean;
-  /** Ticked for deletion. */
-  picked: boolean;
-  onPick: () => void;
-  onSelect: () => void;
-}) {
-  const season = seasonLabel(slot.season_number);
-  return (
-    <li className={cn("flex items-center", active ? "bg-brand/10" : "hover:bg-muted/40")}>
-      {/*
-        Base UI's checkbox forwards its click to a hidden input rendered as a
-        SIBLING of the box, so a checkbox nested inside the row's button would
-        toggle the row straight back. Keeping it outside the button — its own
-        interactive element, not inside another — is what makes both work.
-      */}
-      <div className="flex items-center py-2.5 pr-1 pl-4">
-        <Checkbox
-          checked={picked}
-          onCheckedChange={onPick}
-          aria-label={`Select every version of ${slot.display}`}
-        />
-      </div>
-
-      <button
-        type="button"
-        onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pr-4 pl-2 text-left"
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="min-w-0 truncate text-[13px] font-medium">{slot.display}</span>
-            {slot.has_pinned === 1 && (
-              <IconPinFilled
-                className="size-3 flex-none text-brand"
-                aria-label="Has a pinned version"
-              />
-            )}
-          </div>
-          <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-            {season && <span>{season}</span>}
-            <span>
-              {slot.version_count} version{slot.version_count === 1 ? "" : "s"}
-            </span>
-            <span>·</span>
-            <span>{formatBytes(slot.total_size)}</span>
-          </div>
-        </div>
-        <span className="hidden flex-none font-mono text-[10.5px] text-muted-foreground tabular-nums sm:inline">
-          {day(slot.latest_captured_at) || "—"}
-        </span>
-        <IconChevronRight className="size-4 flex-none text-muted-foreground/60" />
-      </button>
-    </li>
   );
 }
 

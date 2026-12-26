@@ -281,8 +281,29 @@ def _episode_actions(season: SeasonDiff, prefix: str,
     dest_folder = _season_dest_folder(season)
     label_name = season.display_name
 
+    # Every episode this plan brings. A local file that also holds an episode
+    # none of them brings (one half of a double, the middle of a range) is not
+    # replaced: the new file lands beside it, which is the Sync Engine's rule.
+    arriving = {key for episode in season.episodes
+                if episode.remote and episode.label in labels
+                and (only_codes is None or episode.code in only_codes)
+                for key in episode.remote.keys}
+
     for episode in season.episodes:
         if only_codes is not None and episode.code not in only_codes:
+            continue
+
+        if episode.label == UPGRADED and UPGRADED in labels \
+                and not set(episode.local.keys) <= arriving:
+            actions.append(PlanAction(
+                action=FETCH,
+                rel=_join(prefix, episode.remote.name),
+                size=episode.remote.size,
+                code=episode.code,
+                season=season.season,
+                season_label=label_name,
+                reason='The local file also holds an episode that is not arriving, so it stays',
+            ))
             continue
 
         if episode.label == MISSING and MISSING in labels:

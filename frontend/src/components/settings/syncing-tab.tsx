@@ -8,8 +8,13 @@ import {
   IconDeviceTv,
   IconMovie,
 } from "@tabler/icons-react";
+import { Link } from "@tanstack/react-router";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { SectionCard } from "@/components/layout/section-card";
+import { useRetentionRule } from "@/hooks/useBackups";
+import { cn } from "@/lib/utils";
 import { useUpdateWebhookSettings, useWebhookSettings } from "@/hooks/useWebhooks";
 import { errorText } from "@/lib/api-error";
 import {
@@ -20,7 +25,7 @@ import {
   SettingRow,
   ToneIcon,
 } from "./settings-bits";
-import { useSaveSetting, useSettingMap } from "./settings-model";
+import { useSettingMap } from "./settings-model";
 
 type AutoSyncKey = "auto_sync_movies" | "auto_sync_series" | "auto_sync_anime";
 
@@ -188,75 +193,73 @@ function FoldersSection() {
   );
 }
 
-function RetentionSection() {
-  const { map } = useSettingMap();
-  const { save, saving } = useSaveSetting();
-  const enabled = map.get("BACKUP_RETENTION_ENABLED");
-  const keep = map.get("BACKUP_RETENTION_KEEP");
-  const grace = map.get("BACKUP_RETENTION_GRACE_HOURS");
-  const on = Boolean(enabled?.value);
+/**
+ * The auto-delete rule, read only.
+ *
+ * The rule has grown past three numbers and is changed in one place, the
+ * Backups page, next to the list of what it would remove. This card says what
+ * the rule is and leads there, so two screens can never disagree about it.
+ */
+function AutoDeleteSection() {
+  const rule = useRetentionRule();
+  const words = rule.data?.in_words ?? [];
+  const on = Boolean(rule.data?.enabled);
 
   return (
     <SectionCard
-      label="Backup retention"
-      description="How many replaced versions of each movie or episode are kept. Runs after each sync and records every version it deletes."
+      label="Auto-delete of old backups"
+      description="Oldest backups are deleted first by this rule. Pinned backups and active Undo copies are never deleted."
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-9 text-[13.5px] max-sm:h-11"
+          render={<Link to="/backups" search={{ tab: "storage" }} />}
+        >
+          Manage on Backups
+          <IconArrowRight className="size-4" />
+        </Button>
+      }
     >
-      <SettingList>
-        <SettingRow
-          inline
-          label="Delete old versions"
-          htmlFor="retention-enabled"
-          description={
-            on
-              ? "On: only the newest are kept. Pinned versions and ones inside the grace period never go."
-              : "Off: every version is kept until you delete it on the Backups page."
-          }
-        >
-          <Switch
-            id="retention-enabled"
-            checked={on}
-            disabled={!enabled || saving}
-            onCheckedChange={(next) =>
-              save(
-                "BACKUP_RETENTION_ENABLED",
-                next,
-                next ? "Old versions will be deleted" : "Every version will be kept"
-              )
-            }
-          />
-        </SettingRow>
-        <SettingRow
-          label="Versions to keep"
-          htmlFor="retention-keep"
-          description="Per movie or episode, newest first."
-        >
-          <NumberSetting
-            id="retention-keep"
-            value={keep?.value as number | undefined}
-            min={keep?.minimum}
-            max={keep?.maximum}
-            disabled={!keep || saving || !on}
-            onSave={(next) => save("BACKUP_RETENTION_KEEP", next, `Keeping ${next} versions`)}
-          />
-        </SettingRow>
-        <SettingRow
-          label="Grace period"
-          htmlFor="retention-grace"
-          description="A new version is safe this long, so an accidental sync can't push out the copy you wanted."
-        >
-          <NumberSetting
-            id="retention-grace"
-            value={grace?.value as number | undefined}
-            unit="hours"
-            min={grace?.minimum}
-            max={grace?.maximum}
-            disabled={!grace || saving || !on}
-            onSave={(next) =>
-              save("BACKUP_RETENTION_GRACE_HOURS", next, `Grace period is ${next} hours`)
-            }
-          />
-        </SettingRow>
-      </SettingList>
+      <div className="space-y-3 px-4 py-3.5">
+        {rule.isLoading ? (
+          <Skeleton className="h-12 w-full" />
+        ) : rule.isError || !rule.data ? (
+          <p className="text-[13px] text-muted-foreground">
+            {errorText(rule.error, "Could not load the auto-delete rule.")}
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={cn(
+                  "rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold tracking-wide uppercase",
+                  on
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                    : "border-border bg-muted/40 text-muted-foreground"
+                )}
+              >
+                {on ? "On" : "Off"}
+              </span>
+              <span className="text-[13.5px] text-foreground-2">
+                {on
+                  ? rule.data.daily
+                    ? "Runs after sync/Explore backups and once every 24 hours."
+                    : "Runs only after a sync or Explore backup (daily run is off)."
+                  : "Off: backups are kept until deleted manually."}
+              </span>
+            </div>
+            <ul className="space-y-1.5 text-[13.5px]">
+              {words.map((line) => (
+                <li key={line} className="flex gap-2.5 text-pretty text-foreground/90">
+                  <span aria-hidden className="mt-[8px] size-1.5 flex-none rounded-full bg-brand" />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
     </SectionCard>
   );
 }
@@ -266,7 +269,7 @@ export function SyncingTab() {
     <div className="space-y-4">
       <AutoSyncSection />
       <FoldersSection />
-      <RetentionSection />
+      <AutoDeleteSection />
     </div>
   );
 }

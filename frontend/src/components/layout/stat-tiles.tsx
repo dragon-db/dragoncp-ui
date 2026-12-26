@@ -34,7 +34,7 @@ export function StatTiles({ items, className }: { items: StatTile[]; className?:
           <div className="flex items-baseline gap-1.5">
             <span
               className={cn(
-                "font-display text-2xl font-semibold tabular-nums",
+                "font-display text-2xl font-semibold whitespace-nowrap tabular-nums",
                 TONE[item.tone ?? "default"]
               )}
             >

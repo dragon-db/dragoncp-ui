@@ -30,6 +30,20 @@ LOOKBACK_DAYS = 7
 RESTART_REASON = 'DragonCP restarted before this was synced'
 
 
+def _keep_what_it_replaced(engine, transfer_id: str, status: str) -> None:
+    """
+    A copy that completed as DragonCP stopped may never have handed its old
+    files to the Backup Engine, and once its sync is closed nothing would.
+    """
+    backups = getattr(engine.coordinator, 'backup_engine', None)
+    if status != 'completed' or backups is None:
+        return
+    try:
+        backups.settle_unfinished(transfer_id)
+    except Exception:  # noqa: BLE001 - recovery goes on; the engine's pickup asks again
+        log.exception('Could not keep what %s replaced', transfer_id)
+
+
 def recover_after_restart(engine) -> Dict[str, int]:
     """Look at every unfinished run once, at start-up. Returns what it found."""
     found = {'interrupted': 0, 'still_queued': 0, 'reattached': 0,
@@ -56,6 +70,7 @@ def recover_after_restart(engine) -> Dict[str, int]:
         elif status in ('running',):
             found['reattached'] += 1
         elif status in ('completed', 'failed', 'cancelled'):
+            _keep_what_it_replaced(engine, run['transfer_id'], status)
             engine.on_transfer_finished(run['transfer_id'], status)
             found['finished_while_down'] += 1
         else:
@@ -82,6 +97,7 @@ def recover_after_restart(engine) -> Dict[str, int]:
                           'running, so DragonCP is watching it again.', 'warning')
             found['reattached'] += 1
         elif status in ('completed', 'failed', 'cancelled'):
+            _keep_what_it_replaced(engine, run['transfer_id'], status)
             engine.on_transfer_finished(run['transfer_id'], status)
             found['finished_while_down'] += 1
         elif status == 'paused':

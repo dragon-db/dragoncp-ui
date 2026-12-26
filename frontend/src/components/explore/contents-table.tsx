@@ -25,6 +25,7 @@ import { parseFilename } from "@/lib/media-filename";
 import type { ExploreEpisode, ExploreSeason } from "@/lib/explore-types";
 import type { TitleProposal } from "@/lib/rename-types";
 import { MenuScrollArea, MenuTarget, type MenuSpec } from "./row-menu";
+import { KeptMarker } from "@/components/backups/kept-versions";
 
 /**
  * What is inside the selected node: seasons when a series is selected, episodes
@@ -705,6 +706,10 @@ interface EpisodeRowsProps {
   onDetails: (episode: ExploreEpisode) => void;
   /** What a right click on a file opens. */
   menuFor?: (episode: ExploreEpisode) => MenuSpec | null;
+  /** How many earlier versions of a file are kept in Backups. */
+  keptFor?: (episode: ExploreEpisode) => number;
+  /** Open those versions next to the file. */
+  onKept?: (episode: ExploreEpisode) => void;
 }
 
 export function EpisodeRows({
@@ -718,6 +723,8 @@ export function EpisodeRows({
   titles,
   onDetails,
   menuFor,
+  keptFor,
+  onKept,
 }: EpisodeRowsProps) {
   // Every file can be ticked, whether or not it is already in sync. A matching
   // file is still something you may want to rehearse, or fetch again because
@@ -797,6 +804,13 @@ export function EpisodeRows({
                     <span className="flex-none font-mono text-[0.8125rem] text-muted-foreground">
                       renamed
                     </span>
+                  )}
+                  {keptFor && onKept && (
+                    <KeptMarker
+                      count={keptFor(episode)}
+                      what={episode.code || episode.local_name || "this file"}
+                      onOpen={() => onKept(episode)}
+                    />
                   )}
                   {episode.local_edited && (
                     <span

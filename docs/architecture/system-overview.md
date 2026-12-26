@@ -10,10 +10,11 @@ numbers in this codebase move with every change.
 
 DragonCP is a Flask-based sync orchestrator for media libraries that:
 - Receives Radarr/Sonarr webhooks.
-- Runs every sync — webhook, scheduled auto-scanner, manual, Explore, restart, restore, simulation — through one nine-stage pipeline, the sync engine, which keeps each sync in the database stage by stage.
+- Runs every sync — webhook, scheduled auto-scanner, manual, Explore, restart, simulation — through one nine-stage pipeline, the sync engine, which keeps each sync in the database stage by stage.
+- Runs every keep, restore, undo and delete of a kept version through one seven-stage flow, the Backup Engine, which records which library, path, season and episode each file belongs to.
 - Runs `rsync` from remote source paths to local destination paths.
 - Applies queue controls for folder conflicts (the same folder, or one inside the other) and concurrency limits.
-- Performs a dry-run safety check before every sync, except where a kind's own review already did it (Explore, restore), there is nothing on the media server to check (simulation, a restarted one included), or the copy cannot delete anything (a single-file sync, a retried Explore plan's file list). A dry run rsync could not finish fails the check.
+- Performs a dry-run safety check before every sync, except where a kind's own review already did it (Explore), there is nothing on the media server to check (simulation, a restarted one included), or the copy cannot delete anything (a single-file sync, a retried Explore plan's file list). A dry run rsync could not finish fails the check.
 - Opens alerts for what needs a person — a refused or failed sync, work a restart interrupted — most of which are also announced on Discord. The web app's Notifications page lists them (`/api/alerts`), and its Transfers page shows every sync stage by stage (`/api/sync/runs`) — inside each transfer, and for syncs that never became one.
 - Persists transfer/webhook/sync/alert/backup state in SQLite.
 - Streams progress to clients over authenticated WebSocket.
@@ -31,7 +32,8 @@ interrupted. Blueprints are registered under `/api`.
 Main layers and responsibilities:
 - API layer: Flask routes in `routes/` accept commands and webhooks.
 - Orchestration layer, in two parts:
-  - The sync engine (`services/sync_engine/`, `SyncEngine`) decides when each sync becomes a transfer and records what every stage did. Every way a sync starts enters through `SyncEngine.submit()`, except a restart (`restart_transfer()`) and a restore, which the backups service runs itself and records on the engine (`begin_restore`). See `../features/sync-engine/README.md`.
+  - The sync engine (`services/sync_engine/`, `SyncEngine`) decides when each sync becomes a transfer and records what every stage did. Every way a sync starts enters through `SyncEngine.submit()`, except a restart (`restart_transfer()`). See `../features/sync-engine/README.md`.
+  - The Backup Engine (`services/backup_engine/`, `BackupEngine`) is the one door to Backups. The sync engine decides which old file each new file replaces; the Backup Engine does every move, once the copy has ended, and runs restores, undos and deletes itself. See `../features/backup-engine/README.md`.
   - `TransferCoordinator` (`services/transfer_coordinator.py`) owns the queue and the transfer lifecycle, and calls back into the engine at each step (`before_transfer_start`, `on_transfer_started`, `on_transfer_paused`, `on_transfer_resumed`, `on_transfer_finished`).
 - Domain services: transfer execution, queueing, webhook parsing, alerts, the scheduler and its auto-scanner jobs, backup, notifications, path mapping.
 - Persistence layer: SQLite models in `models/`.
@@ -55,7 +57,7 @@ Flow:
 4. The ready check is skipped; the dry-run safety check runs (not for a single file, where rsync deletes nothing); the Queue stage hands the run to `TransferCoordinator.start_transfer` with a generated transfer id.
 5. Queue manager enforces folder-conflict checks and concurrent slot limits (`QueueManager.check_duplicate_destination`, `register_transfer`).
 6. If runnable, `TransferService.start_rsync_process` starts `rsync` and `_monitor_transfer` follows it.
-7. On completion/failure, `_post_transfer_completion` releases the queue slot and calls the engine's `on_transfer_finished`: Finish marks the sync's webhooks, Tell sends the Discord notification and opens an alert for a failure; the coordinator then sorts the backup.
+7. On completion/failure, `_post_transfer_completion` releases the queue slot and calls the engine's `on_transfer_finished`: Finish marks the sync's webhooks, Tell sends the Discord notification and opens an alert for a failure. Before the folder is freed, the coordinator hands the copy's ending to the Backup Engine (`_settle_backups`), which keeps the old version of each upgraded file.
 
 ### 3.2 Movie Webhook Flow (Radarr)
 
@@ -134,7 +136,8 @@ that ran is recorded on the transfer. See
 
 Safety and behavior choices currently implemented:
 - Does not use `--delete` (2.4.2): a folder sync adds and upgrades. The old
-  version of an upgraded file is moved to Backups after the copy succeeds.
+  version of an upgraded file is moved to Backups by the Backup Engine after
+  the copy succeeds and the new file is proven on disk.
 - Uses `--size-only` and disables checksums for speed.
 - Disables file permission/owner/group propagation.
 - Uses partial transfer directory and backup directory support.
@@ -190,6 +193,7 @@ Primary tables:
 - `sync_run`, `sync_run_stage`, `sync_run_event`: one row per sync, its nine stages, and each stage's log lines (`models/sync_run.py`). Both webhook tables point at the sync a notification rides on through `sync_run_id`.
 - `alert`: what needs a person (`models/alert.py`); `scheduled_job`: each background job's last run.
 - `backup_capture`, `backup_capture_file`, `backup_capture_key`: the index of the backup tree (`models/backup_capture.py`).
+- `backup_run`, `backup_run_stage`, `backup_run_event`, `backup_run_item`: one row per Backup Engine run, its seven stages, its records, and one line per file (`models/backup_run.py`).
 - `app_settings`: runtime toggles and notification configuration.
 
 The `SeriesWebhookNotification` docstring in `models/webhook.py` describes the
@@ -205,24 +209,35 @@ Important current-state notes:
 
 ## 7. Backup and Restore Logic
 
-Sorting runs after a transfer settles (`services/transfer_coordinator.py`,
-`_post_transfer_completion`, calling `BackupsService.sort_after_transfer`).
+Two parts. `services/backups/` is the shelf: the folder tree, the naming and
+the index. `services/backup_engine/` is the one door: every file that moves on
+to the shelf or off it goes through its seven stages (receive, identify,
+guard, move, file, verify, finish) and leaves a run behind.
 
-Implementation (`services/backups/`):
-- rsync's `--backup-dir` writes into `<BACKUP_PATH>/.staging/<transfer id>`.
-- Everything it displaced is identified and renamed into an identity tree —
-  `<library>/<title>/<season>/<SxxEyy>/<capture>/` — so a movie or episode's
-  previous versions sit together in one folder.
+- The rule every flow follows: **new file first, old file after.** Nothing
+  leaves a library until what takes its place is proven on disk.
+- When a copy ends, in any way, the coordinator calls
+  `BackupEngine.settle_transfer` before the folder is freed
+  (`TransferCoordinator._settle_backups`). The old version of each upgraded
+  file is moved into the copy's tray, `<BACKUP_PATH>/.staging/<transfer id>`,
+  which also holds what rsync's `--backup-dir` put there, and the tray is
+  filed into the tree.
+- The tree is `<library>/<title>/<season>/<SxxEyy>/<version>/`, so a movie or
+  episode's earlier versions sit together in one folder. Each version folder
+  holds a manifest saying what each file is and the exact library path it had.
 - The database is an index over that tree, not the source of truth, and can be
-  rebuilt by walking the disk.
-- A restore keeps the file it is about to replace before writing anything, and
-  claims its folder through the queue's checks — but refuses rather than waits
-  when the folder is busy or every slot is taken. It is recorded as a sync of
-  kind `restore`.
-- Retention keeps the newest N versions per slot.
+  rebuilt by reading the disk.
+- A restore is a swap: the file the library holds becomes a new version and
+  the chosen version's files go back. It can be undone. It is not a transfer
+  and takes no transfer slot, but it keeps syncs out of the folder while it
+  works.
+- Auto-delete keeps the newest N versions per movie and episode, with optional
+  age and size limits.
 
-The sort is a set of renames within one filesystem, so it costs a directory walk
-and no data movement regardless of file size.
+On this machine the Backups folder and the libraries share one disk, so every
+move is a rename: instant, whatever the file size.
+
+See `../features/backup-engine/README.md` and `../features/backups/README.md`.
 
 ## 8. QoS and Performance Improvement Opportunities
 

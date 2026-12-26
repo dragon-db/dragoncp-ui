@@ -970,7 +970,7 @@ function PreviewPane({
             {t.remux_files} file{t.remux_files === 1 ? "" : "s"} rewritten
           </span>{" "}
           · {formatBytes(t.remux_bytes)} · {duration(t.remux_seconds)}. The originals are kept in
-          Backups until retention removes them
+          Backups until auto-delete removes them
           {preview.free_bytes !== null ? ` (${formatBytes(preview.free_bytes)} free)` : ""}.
           {t.propedit_files > 0 && ` The other ${t.propedit_files} are edited in place in seconds.`}
         </p>

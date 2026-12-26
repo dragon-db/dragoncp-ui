@@ -74,7 +74,7 @@ tags:
   - name: Connectors
     description: Discord, Sonarr, Radarr and other services; destinations, routing and delivery history
   - name: Backups
-    description: Pre-sync backup listing, restore and reindex
+    description: Kept versions, restore and undo, the auto-delete rule, and the Backup Engine's runs
   - name: Debug
     description: Diagnostics, runtime status and disk usage
   - name: Logs
@@ -3142,13 +3142,17 @@ paths:
   # ==================== BACKUPS ====================
   #
   # Backups are organised by SLOT — one movie, or one episode — with a version
-  # history inside each. A CAPTURE is one stored version. See
+  # history inside each. A CAPTURE is one kept version. See
   # ../features/backups/README.md.
+  #
+  # Reading goes to the index. Everything that changes a file goes through the
+  # Backup Engine and leaves a RUN behind: ../features/backup-engine/README.md.
+  # In test mode every changing call only rehearses (`rehearsed: true`).
 
   /backups/overview:
     get:
       tags: [Backups]
-      summary: Totals, backup-disk pressure, the retention rule and pending migration work
+      summary: Totals, how full the Backups disk is, the auto-delete rule and where the space goes
       responses:
         '200':
           description: Overview
@@ -3166,7 +3170,18 @@ paths:
                       files, and there is deliberately no fallback.
                   totals: { type: object }
                   disk: { type: object, nullable: true }
-                  retention: { type: object }
+                  retention:
+                    type: object
+                    description: The full auto-delete rule, as GET /backups/retention returns it.
+                  breakdown:
+                    type: object
+                    description: >-
+                      Where the space goes: `by_library`, `by_reason`, `by_kind`
+                      and `largest_titles` (the ten biggest), each with a
+                      version count and a size.
+                  reasons:
+                    type: object
+                    description: Every reason a version can carry, mapped to its label.
                   libraries: { type: array, items: { type: object } }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -3311,10 +3326,139 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /backups/for-media:
+    get:
+      tags: [Backups]
+      summary: Every kept version of one title, grouped by episode, for Explore
+      parameters:
+        - { name: media_type, in: query, schema: { type: string, enum: [movies, tvshows, anime] } }
+        - { name: library, in: query, schema: { type: string, enum: [movies, shows, anime] }, description: Instead of media_type }
+        - { name: folder, in: query, required: true, schema: { type: string }, description: "The title's folder name" }
+        - { name: season, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: >-
+            `episodes` keyed `S01E02`, `movie` or `extras`, each with a version
+            count, size and newest date; and `versions`, the full list newest
+            first, each with its files and each file's library path. A title
+            whose folder was renamed is still found, through the title table.
+        '400':
+          description: No library or no folder
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/captures/{capture_id}/compare:
+    post:
+      tags: [Backups]
+      summary: A kept file and the library file a restore would swap it with, read side by side
+      parameters:
+        - { name: capture_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                file: { type: string, description: "One of the version's own files. Without it the video is read." }
+      responses:
+        '200':
+          description: >-
+            `kept` and `current`, each a reading with container, length and
+            every video, audio and subtitle track. `current` is the file a
+            restore would swap with (same path, then same name, otherwise the
+            episode's video or a movie folder's only video); null when nothing
+            is in the library in its place. `note` is a sentence when the
+            folder holds several videos and none has this file's name, so
+            there is no single file to compare with. Reads only.
+        '404':
+          description: The version or the file is not in Backups
+        '409':
+          description: No reader is installed on the media server
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/restore/plan:
+    post:
+      tags: [Backups]
+      summary: Preview a restore of one or more versions. Reads only; the same plan runs it
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capture_ids]
+              properties:
+                capture_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items: { type: string }
+                files:
+                  type: array
+                  items: { type: string }
+                  description: >-
+                    Only with exactly one version: paths inside it. Omit the key
+                    to mean every file. An EMPTY LIST is rejected.
+      responses:
+        '200':
+          description: >-
+            The plan. `operations` carry each file's target, its library path
+            and `replaces` (null when the slot is empty). `versions` is the plan
+            per version. `displaced` lists the library files that will be
+            swapped out and kept. `blocked` is set with a reason when the
+            restore cannot run. `instant` is true when every move is a rename;
+            `method` is `rename` or `copy`.
+        '400':
+          description: Nothing chosen, more than 200 versions, or an invalid selection
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/restore:
+    post:
+      tags: [Backups]
+      summary: Restore one or more versions as one Backup Engine run
+      description: >-
+        A swap. The file the library holds now becomes a new version (reason
+        `restore_swap`) and the chosen version's files move back to the path
+        each had; the restored version leaves Backups. Several versions are all
+        or nothing: if one move fails, what already moved is put back. Not a
+        transfer: it takes no transfer slot and is not listed in Transfers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capture_ids]
+              properties:
+                capture_ids: { type: array, items: { type: string } }
+                files: { type: array, items: { type: string } }
+                ignore_playback:
+                  type: boolean
+                  description: Restore even while a file it replaces is being watched.
+      responses:
+        '200':
+          description: >-
+            The plan's fields plus `run_id`, `state` (`completed`, `partial`,
+            `running`, `rehearsed`), `swapped_into` (the new versions holding
+            what was swapped out) and `undo`. `running: true` when the folders
+            are on different disks and the copy carries on in the background.
+            `rehearsed: true` in test mode.
+        '400':
+          description: >-
+            Blocked, outside the library folders, the folder is busy, or a file
+            it replaces is being watched (`plan.playback: "watched"`, with
+            `plan.watching`). Carries `message`, `plan` and `run_id`. Nothing
+            was moved.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /backups/captures/{capture_id}/plan:
     post:
       tags: [Backups]
-      summary: Preview a restore. Reads only; the same planner runs it
+      summary: Preview a restore of one version. See /backups/restore/plan
       parameters:
         - name: capture_id
           in: path
@@ -3331,15 +3475,12 @@ paths:
                   type: array
                   items: { type: string }
                   description: >-
-                    Paths inside the capture. Omit the key entirely to mean
+                    Paths inside the version. Omit the key entirely to mean
                     every file. An EMPTY LIST is rejected — ticking nothing is
                     not a request to restore everything.
       responses:
         '200':
-          description: >-
-            The plan. Each operation carries the target path and `replaces`,
-            which is null when the slot is empty. `blocked` is set with a reason
-            when the restore cannot run at all.
+          description: The plan, as /backups/restore/plan
         '400':
           description: Empty selection, or a path that failed traversal checks
         '401':
@@ -3348,14 +3489,7 @@ paths:
   /backups/captures/{capture_id}/restore:
     post:
       tags: [Backups]
-      summary: Start a restore
-      description: >-
-        Returns as soon as the run is accepted; it proceeds as a queued transfer
-        with progress and logs. The file each restored file replaces is stored as
-        a new version of the same slot FIRST, so a restore can itself be undone.
-        Refuses rather than queueing silently when the destination is busy, when
-        every transfer slot is taken, or when the same version is already being
-        restored.
+      summary: Restore one version. See /backups/restore
       parameters:
         - name: capture_id
           in: path
@@ -3371,18 +3505,113 @@ paths:
                 files:
                   type: array
                   items: { type: string }
+                ignore_playback: { type: boolean }
       responses:
         '200':
-          description: Accepted; includes the transfer id
+          description: As /backups/restore
         '400':
           description: Blocked, refused, or an invalid selection
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/runs:
+    get:
+      tags: [Backups]
+      summary: The Backup Engine's runs, newest first
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: kind, in: query, schema: { type: string }, description: "One kind or several separated by commas (sync, explore, repair, track_edit, track_rename, file_delete, restore, undo, auto_delete, manual_delete, pickup, rebuild, check, leftovers)" }
+        - { name: state, in: query, schema: { type: string }, description: "One state or several separated by commas (waiting, running, completed, partial, failed, refused, rehearsed, interrupted)" }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: library, in: query, schema: { type: string } }
+        - { name: title, in: query, schema: { type: string } }
+        - { name: season, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: >-
+            `runs`, `total`, `limit`, `offset`. Each run carries its kind and
+            state with labels, who asked, the title it is about, the expected,
+            done, failed and skipped file counts, a `stages` map of stage to
+            status, and on a restore `undo`.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/runs/{run_id}:
+    get:
+      tags: [Backups]
+      summary: One run in full — its seven stages, its records and one line per file
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: >-
+            `run` with `stages` (status, summary, and how the stage applies to
+            this kind), `events` (event name, outcome, reason, message, data)
+            and `items` (per file: library, library path, title, season,
+            episode, role, where it moved from and to, the version, the method).
+        '404':
+          description: No such run
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/runs/{run_id}/undo:
+    post:
+      tags: [Backups]
+      summary: Undo a restore — every file goes back to where it was before it
+      description: >-
+        Offered only while the library still holds exactly what the restore put
+        there and the swapped-out version is still in Backups. It is a run of
+        its own (kind `undo`).
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ignore_playback: { type: boolean }
+      responses:
+        '200':
+          description: "Undone; carries the undo run's `run_id`, `restore_run` and `state`"
+        '400':
+          description: Not available, with the reason as `message`
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/engine:
+    get:
+      tags: [Backups]
+      summary: The engine's flow as data — stages, kinds of run, states, reasons and record names
+      responses:
+        '200':
+          description: The catalogue
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/engine/coverage:
+    get:
+      tags: [Backups]
+      summary: Which records have really been written on this machine, and which never have
+      responses:
+        '200':
+          description: "Per record name, how often and how each time ended; and runs per kind"
         '401':
           $ref: '#/components/responses/Unauthorized'
 
   /backups/captures/{capture_id}/pin:
     post:
       tags: [Backups]
-      summary: Pin or unpin a version. Pinned versions are never removed by retention
+      summary: Pin or unpin a version. Pinned versions are never removed by auto-delete
+      description: The pin is written to the index and to the version's manifest.
       parameters:
         - name: capture_id
           in: path
@@ -3410,19 +3639,36 @@ paths:
         Remove a version's files and its index entry, always together. The library is
         not touched
       description: >-
-        There is no record-only option. The index is derived from the backup tree, so
-        removing a row on its own frees no space and the entry returns at the next
-        rebuild. Any `delete_files` or `delete_record` flag in the body is ignored.
+        One Backup Engine run. There is no record-only option: the index comes
+        from the Backups tree, so removing a row alone frees no space and the
+        entry returns at the next rebuild. Naming one version is choosing it,
+        pinned or not.
       parameters:
         - name: capture_id
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seen_link]
+              properties:
+                seen_link:
+                  type: string
+                  description: The restore-link state the screen showed for this version.
       responses:
         '200':
-          description: Deleted
+          description: "Deleted, with `run_id`. In test mode `rehearsed: true` and nothing is deleted"
         '400':
-          description: Not found, or the files could not be removed
+          description: >-
+            `seen_link` is missing, or the version was left alone, with the
+            reason: its restore link is different now, its library cannot be
+            read, a restore or an undo is using it, or its folder cannot be read
+        '404':
+          description: Not found
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -3436,30 +3682,27 @@ paths:
           application/json:
             schema:
               type: object
-              description: At least one of capture_ids or slot_keys is required.
+              required: [capture_ids]
+              description: A delete names its versions; there is no delete by movie or episode.
               properties:
-                capture_ids: { type: array, items: { type: string } }
-                slot_keys: { type: array, items: { type: string } }
-                keep_newest:
-                  type: integer
-                  description: With slot_keys, leave the most recent N of each.
+                capture_ids: { type: array, items: { type: string }, minItems: 1 }
                 include_pinned: { type: boolean, default: false }
       responses:
         '200':
           description: Candidates, count, total size and how many pins were held back
         '400':
-          description: Nothing was selected
+          description: Nothing was selected, or the body is not a JSON object
         '401':
           $ref: '#/components/responses/Unauthorized'
 
   /backups/delete:
     post:
       tags: [Backups]
-      summary: Remove several versions at once — the space-reclaiming action
+      summary: Remove several versions at once, as one Backup Engine run
       description: >-
         Pinned versions are held back unless include_pinned is set, and the
         number held back is reported. Removes the files and the index entry
-        together, prunes the folders it emptied, and never touches the library.
+        together, tidies the folders it emptied, and never touches the library.
         This has no undo — those files are the last copy of that version.
       requestBody:
         required: true
@@ -3467,82 +3710,266 @@ paths:
           application/json:
             schema:
               type: object
+              required: [capture_ids, seen_links]
               properties:
-                capture_ids: { type: array, items: { type: string } }
-                slot_keys: { type: array, items: { type: string } }
-                keep_newest: { type: integer }
+                capture_ids: { type: array, items: { type: string }, minItems: 1 }
                 include_pinned: { type: boolean, default: false }
+                seen_links:
+                  type: object
+                  additionalProperties: { type: string }
+                  description: >-
+                    Version id to the restore-link state the screen showed.
+                    Must name every id in capture_ids. A version whose state
+                    is different now, or whose library cannot be read, is
+                    held back.
       responses:
         '200':
-          description: What was deleted and how much was reclaimed
+          description: >-
+            What was deleted and how much was reclaimed, with `run_id`.
+            `held_back` names each version left alone and why. In test
+            mode `rehearsed: true` and nothing is deleted.
         '400':
-          description: Nothing was selected
+          description: >-
+            Nothing was selected, the body is not a JSON object, or
+            `seen_links` is not an object of strings naming every id.
+            Nothing is deleted
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /backups/unsorted/delete:
+  /backups/keep-newest/preview:
     post:
       tags: [Backups]
-      summary: Throw away everything that could not be identified
+      summary: What "keep the newest N" would delete out of the ticked versions. Reads only
+      description: >-
+        The auto-delete count, run by hand over a selection. Only versions in
+        capture_ids can be listed, but every version counts: a newer version
+        that was not ticked still fills one of the N places. Counted per movie
+        and episode, like for like, from what each folder holds on disk. A
+        pinned version and one an Undo still needs stay. The grace period and
+        the other parts of the saved rule do not apply.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [confirm]
+              required: [capture_ids, keep]
               properties:
-                confirm: { type: boolean }
+                capture_ids: { type: array, items: { type: string }, minItems: 1 }
+                keep: { type: integer, minimum: 1, maximum: 50 }
       responses:
         '200':
-          description: What was removed
+          description: >-
+            `keep`, `selected`, `candidates` (each with `rule` and `why`),
+            `candidate_count`, `candidate_size`, `staying` and `test_mode`.
         '400':
-          description: Not confirmed
+          description: The body is not a JSON object, no version was ticked, or `keep` is not a whole number from 1 to 50
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/keep-newest/apply:
+    post:
+      tags: [Backups]
+      summary: Delete what the keep-newest preview listed, as one Backup Engine run
+      description: >-
+        A version is removed only when it is in approved, in capture_ids, and
+        still chosen at that moment. Each is counted again on disk as its turn
+        comes. In test mode nothing is deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capture_ids, keep, approved]
+              properties:
+                capture_ids: { type: array, items: { type: string }, minItems: 1 }
+                keep: { type: integer, minimum: 1, maximum: 50 }
+                approved:
+                  type: array
+                  items: { type: string }
+                  description: The ids the preview showed.
+      responses:
+        '200':
+          description: >-
+            `ran`, `run_id`, `deleted`, `deleted_count`, `reclaimed`,
+            `held_back` and `not_previewed` (versions that would go now and
+            were not in approved; left alone).
+        '400':
+          description: As the preview, or `approved` is not a list
         '401':
           $ref: '#/components/responses/Unauthorized'
 
   /backups/rebuild:
     post:
       tags: [Backups]
-      summary: Regenerate the index by walking the backup tree
+      summary: Write the index again by reading the Backups tree, as one Backup Engine run
       description: >-
-        The tree is the source of truth; this index is a view over it. Writes no
-        files and deletes no media, and is idempotent. Pins, displacement reasons
-        and transfer provenance are carried forward, because a path cannot hold
-        them.
+        The tree is the source of truth; this index is a view over it. Moves no
+        file and deletes no media, and running it twice leaves the same index.
+        Each version's facts come from its manifest; for a version with no
+        manifest, the pin, the reason and the transfer behind it are carried
+        over from the index as it was. When the Backups folder holds none of
+        its own folders while versions are listed (a disk that is not
+        mounted), nothing is changed unless accept_empty is true.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accept_empty: { type: boolean, default: false }
       responses:
         '200':
-          description: Counts of what was indexed and what stale entries went
+          description: >-
+            Counts of what was indexed and what stale entries went, with
+            `run_id`. Or `status: needs_confirm` with `listed` (how many
+            versions the index holds) when the folder looks unmounted and
+            accept_empty was not sent.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/index:
+    get:
+      tags: [Backups]
+      summary: Every kept version with its files, their place in the library, and its restore link
+      parameters:
+        - { name: library, in: query, schema: { type: string, enum: [movies, shows, anime] } }
+        - { name: state, in: query, schema: { type: string, enum: [replaces, slot_empty, title_files, same_as_library, title_gone, unidentified, library_offline] }, description: A restore-link state }
+        - { name: group, in: query, schema: { type: string, enum: [ok, review, reclaim, unknown] } }
+        - { name: reason, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string, enum: [slot, extras, unsorted] } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: media_title_id, in: query, schema: { type: integer } }
+        - { name: pinned, in: query, schema: { type: string, enum: ['1'] }, description: Only pinned versions }
+        - { name: title, in: query, schema: { type: string }, description: The title's folder name }
+        - { name: season, in: query, schema: { type: integer } }
+        - { name: episode, in: query, schema: { type: string }, description: "`S01E02`, `movie` or `extras`. A file holding several episodes matches each" }
+        - { name: same_as, in: query, schema: { type: string }, description: A version id. Every version of its movie or episode. Never paged }
+        - { name: sort, in: query, schema: { type: string, enum: [recent, size], default: recent }, description: Applied over everything that matches, before paging }
+        - { name: titles_limit, in: query, schema: { type: integer, maximum: 500 }, description: Page by whole titles. A title's versions are never split across pages }
+        - { name: titles_offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, default: 500, maximum: 2000 }, description: Without titles_limit. Counts versions }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '400':
+          description: "`sort` is not `recent` or `size`"
+        '200':
+          description: >-
+            `versions[]` (each with `link` and `files[]`), `total` (every
+            version that matches, whatever the page), with titles_limit also
+            `titles_total`, `titles_offset` and `titles_shown`, `counts`
+            (`by_state`, `by_group`, `by_flag`, `by_library`, each with
+            `versions` and `size`, over every version whatever the filters;
+            `pinned`; and `by_season`, per season number, for the season filter),
+            `states` (every link state, flag and leftover kind in words) and
+            `check` (when the index was last compared with the folder). The
+            link is worked out from the library as it is now and is never
+            stored.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/review:
+    get:
+      tags: [Backups]
+      summary: What needs an admin's look in the Backups folder
+      description: >-
+        Versions with no clean place to go back to, versions that are the same
+        file the library holds, and leftovers (things in the folder that are no
+        kept version). Reads only. Nothing listed is removed by itself.
+      responses:
+        '200':
+          description: >-
+            `groups[]` (`id`, `label`, `explain`, `group`, `size`, `versions[]`),
+            `leftovers[]` (`path`, `kind`, `label`, `size`, `files`,
+            `is_folder`, `modified_at`, `removable`, `why_not`), `totals`,
+            `check`, `test_mode`.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /backups/check:
+    post:
+      tags: [Backups]
+      summary: Compare the Backups folder with the index now, as one Backup Engine run
+      description: >-
+        Adds version folders the index does not list, drops entries whose
+        folder is really gone, reads changed folders again and fills in each
+        file's links. Writes only this instance's index, and a manifest for a
+        version folder that has none (never in test mode). Moves and deletes
+        no file.
+      responses:
+        '200':
+          description: "`ok`, `summary`, `changed`, `versions`, `added[]`, `dropped[]`, `reread[]`, `links`, `manifests`, `not_listed[]`, `run_id`"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The Backups folder is missing or looks offline. The index was left as it is
+
+  /backups/leftovers/delete:
+    post:
+      tags: [Backups]
+      summary: Remove chosen leftovers from the Backups folder, as one Backup Engine run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paths, confirm]
+              properties:
+                paths: { type: array, items: { type: string }, description: Paths inside the Backups folder, as `/backups/review` listed them }
+                confirm: { type: boolean }
+      responses:
+        '200':
+          description: >-
+            `removed[]`, `refused[]` (`path`, `why`), `errors[]`, `reclaimed`,
+            `rehearsed`, `run_id`. Each path is read again on disk; one that is
+            no longer a leftover, was written to in the last 15 minutes, or is
+            a kept version is refused. Test mode removes nothing.
+        '400':
+          description: Nothing selected, a path outside the folder, or not confirmed
         '401':
           $ref: '#/components/responses/Unauthorized'
 
   /backups/retention:
     get:
       tags: [Backups]
-      summary: The retention rule and backup-disk usage
+      summary: The auto-delete rule and Backups disk usage
       responses:
         '200':
           description: >-
-            Rule and disk usage. `retention.editable` is false when there is no
-            database store, in which case the rule is env-file only.
+            `retention` holds the whole rule (`enabled`, `keep`, `grace_hours`,
+            `keep_movies`, `keep_shows`, `keep_anime`, `max_age_days`,
+            `extras_days`, `unidentified_days`, `max_gb`, `daily`) and
+            `in_words`, the rule explained in sentences. A part set to 0 is
+            off. `editable` is false when there is no database store.
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Backups]
-      summary: Save the retention rule
+      summary: Save the auto-delete rule
       description: >-
-        Written to the app_settings table, not the env file — the only store
-        that both survives a restart and is visible to the background thread
-        that applies the rule after a transfer.
+        Written to the app_settings table, not the env file, so it survives a
+        restart and the background work that applies it can read it. Only what
+        is sent is written.
       requestBody:
         content:
           application/json:
             schema:
               type: object
               properties:
+                enabled: { type: boolean }
+                daily: { type: boolean, description: Also run once a day }
                 keep: { type: integer, minimum: 1, maximum: 50 }
                 grace_hours: { type: integer, minimum: 0 }
-                enabled: { type: boolean }
+                keep_movies: { type: integer, minimum: 0 }
+                keep_shows: { type: integer, minimum: 0 }
+                keep_anime: { type: integer, minimum: 0 }
+                max_age_days: { type: integer, minimum: 0 }
+                extras_days: { type: integer, minimum: 0 }
+                unidentified_days: { type: integer, minimum: 0 }
+                max_gb: { type: integer, minimum: 0 }
       responses:
         '200':
           description: The saved rule
@@ -3551,39 +3978,88 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /backups/retention/queue:
+    get:
+      tags: [Backups]
+      summary: What the saved rule removes on its next run, and within the next days. Reads only
+      description: >-
+        The rule's own answer: the same choice a run makes, taken now and again
+        `days` from now if nothing in Backups changed until then. Answers for
+        the rule as saved even when it is switched off.
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 0, maximum: 90, default: 7 } }
+      responses:
+        '200':
+          description: >-
+            `rule`, `days`, `items` (each `version`, `rule`, `why`, `due_now`
+            and `eligible_at`; due now first), `due_now_count`, `soon_count`,
+            `total_size` and `test_mode`.
+        '400':
+          description: "`days` is not a whole number"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /backups/retention/preview:
     post:
       tags: [Backups]
-      summary: Which versions keep-N would remove. Reads only
+      summary: Which versions the rule would remove now. Reads only
       requestBody:
         content:
           application/json:
             schema:
               type: object
+              description: Any of the rule's numbers, tried in place of the saved value. Nothing is saved.
               properties:
                 keep: { type: integer }
                 grace_hours: { type: integer }
+                keep_movies: { type: integer }
+                keep_shows: { type: integer }
+                keep_anime: { type: integer }
+                max_age_days: { type: integer }
+                extras_days: { type: integer }
+                unidentified_days: { type: integer }
+                max_gb: { type: integer }
       responses:
         '200':
-          description: Candidates and the space they hold
+          description: >-
+            `candidates`, each with the part of the rule that picks it (`rule`,
+            `why`); `candidate_count`, `candidate_size` and `by_rule`.
+        '400':
+          description: Invalid value
         '401':
           $ref: '#/components/responses/Unauthorized'
 
   /backups/retention/apply:
     post:
       tags: [Backups]
-      summary: Remove them, reporting what went and how much was reclaimed
+      summary: Run the auto-delete rule now, as one Backup Engine run
+      description: >-
+        Runs even when the rule is switched off. Never runs in test mode.
+        Removes only the versions the preview listed (`approved`), and only
+        the ones the rule still picks.
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               type: object
+              required: [approved]
+              description: As /backups/retention/preview, plus approved.
               properties:
+                approved:
+                  type: array
+                  items: { type: string }
+                  description: The ids of the versions the preview listed.
                 keep: { type: integer }
                 grace_hours: { type: integer }
       responses:
         '200':
-          description: What was deleted
+          description: >-
+            `ran`, `why` when it did not run, `run_id`, what was deleted and how
+            much was reclaimed, `held_back`, and `not_previewed` (versions the
+            rule picks now that were not in approved; left alone)
+        '400':
+          description: Invalid value, or `approved` is not a list
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -5251,29 +5727,6 @@ paths:
       responses:
         '200':
           description: Runs, newest first
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /explore/backups/{media_type}/{folder}:
-    get:
-      tags: [Explore]
-      summary: Copies an earlier sync moved aside for this series or season; backup_id is the capture id used by the /backups restore endpoints
-      parameters:
-        - name: media_type
-          in: path
-          required: true
-          schema: { type: string }
-        - name: folder
-          in: path
-          required: true
-          schema: { type: string }
-        - name: season
-          in: query
-          required: false
-          schema: { type: string }
-      responses:
-        '200':
-          description: "Backup runs; shown_count/shown_size describe what survives the season filter"
         '401':
           $ref: '#/components/responses/Unauthorized'
 

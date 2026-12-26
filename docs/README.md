@@ -27,7 +27,8 @@ map; `INDEX.md` is the catalogue.
 | You are working on | Read first | Then |
 |---|---|---|
 | A specific feature (transfers, backups, renames, webhooks, auth, notifications, integrations, explore, queue, auto-sync, simulation) | `features/<area>/README.md` | The `Related` links at the bottom of that doc |
-| Why a sync did what it did — any webhook, transfer, restart, restore or scan, stage by stage — or the alerts, the scheduler and the auto-scanner | `features/sync-engine/README.md` | `features/queue/README.md` |
+| Why a sync did what it did — any webhook, transfer, restart or scan, stage by stage — or the alerts, the scheduler and the auto-scanner | `features/sync-engine/README.md` | `features/queue/README.md` |
+| Anything that keeps a file, restores one, undoes a restore or deletes a kept version: the one flow, its seven stages, its records, the auto-delete rule, the handshake with the Sync Engine | `features/backup-engine/README.md` | `features/backups/README.md` |
 | Anything touching rsync, progress, pause/resume | `features/transfers/README.md` | `features/queue/README.md` |
 | Why a transfer was fast or slow, or the transfer server on the media host | `features/fast-transfers/README.md` | `plans/fast-transport.md` |
 | Browsing the library, comparing it with the remote, or planning a sync | `features/explore/README.md` | `features/transfers/README.md` |

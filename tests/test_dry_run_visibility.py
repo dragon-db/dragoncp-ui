@@ -72,31 +72,37 @@ class WhyAVersionExistsTests(unittest.TestCase):
         self.assertEqual(reason_from(location('RESTORE')), RESTORE_REASON)
 
     def test_the_interface_has_a_label_for_every_reason_produced(self):
-        # A reason with no label falls back to "Displaced by a sync", which is
-        # how repair captures were being described.
+        # A reason with no label falls back to "Kept by DragonCP", which says
+        # nothing about why the version is there.
+        from services.backup_engine import stages as backup_stages
+        from services.backups.indexer import (
+            FILE_MANAGER_REASON, REPAIR_REASON, TRACK_EDIT_REASON,
+        )
         labels = (REPO_ROOT / 'frontend' / 'src' / 'lib' / 'backup-types.ts').read_text()
-        produced = {DEFAULT_REASON, RESTORE_REASON, 'explore_prune', 'explore_repair',
-                    'track_edit'}
+        produced = {DEFAULT_REASON, RESTORE_REASON, FILE_MANAGER_REASON, REPAIR_REASON,
+                    TRACK_EDIT_REASON, *backup_stages.REASON_FOR_KIND.values()}
         for reason in produced:
+            self.assertIn(reason, backup_stages.REASON_LABELS,
+                          f'{reason} has no label on the server')
             self.assertIn(f'{reason}:', labels, f'{reason} has no label in the interface')
 
 
 class TestModeIsVisibleTests(unittest.TestCase):
     def test_a_rehearsed_restore_does_not_claim_to_have_restored(self):
-        from services.backups import restore as restore_module
-
-        source = (REPO_ROOT / 'services' / 'backups' / 'restore.py').read_text()
-        run = source.split('def run(')[1].split('\n    def ')[0]
-        # The dry-run answer comes BEFORE the ordinary success line, so a
-        # rehearsal can never fall through to "Restored N file(s)".
-        self.assertIn('Test mode: nothing was written', run)
-        self.assertLess(
-            run.index('Test mode: nothing was written'),
-            run.index('return True, f"Restored'),
-            'the dry-run message must be returned before the success one',
-        )
-        self.assertIn("summary['dry_run'] = dry_run", run)
-        self.assertTrue(hasattr(restore_module, 'test_mode_enabled'))
+        source = (REPO_ROOT / 'services' / 'backup_engine' / 'swap.py').read_text()
+        restore = source.split('    def restore(')[1].split('\n    def _claim(')[0]
+        # The rehearsal answers and returns inside the Guard stage, before any
+        # lock is taken and before the swap, so it can never fall through to
+        # "Restored ...".
+        said = 'Test mode: rehearsed a restore of'
+        self.assertIn(said, restore)
+        self.assertLess(restore.index(said), restore.index('self._claim(ids'),
+                        'the rehearsal must answer before anything is claimed or moved')
+        self.assertLess(restore.index(said), restore.index('self._swap_in('))
+        self.assertIn('rehearsed=True, dry_run=True', restore)
+        swap_in = source.split('    def _swap_in(')[1].split('\n    def _take_back(')[0]
+        self.assertIn('f"Restored {plan.label}."', swap_in)
+        self.assertNotIn('Test mode', swap_in)
 
     def test_a_rehearsed_transfer_says_so_in_its_own_row(self):
         source = (REPO_ROOT / 'services' / 'transfer_service.py').read_text()
@@ -137,8 +143,10 @@ class TestModeIsVisibleTests(unittest.TestCase):
         self.assertNotIn('sm:inline-flex', classes)
 
     def test_a_rehearsed_restore_is_not_toasted_as_a_success(self):
-        page = (REPO_ROOT / 'frontend' / 'src' / 'components' / 'pages' / 'backups.tsx').read_text()
-        self.assertIn('result.dry_run', page)
+        pop = (REPO_ROOT / 'frontend' / 'src' / 'components' / 'backups'
+               / 'restore-dialog.tsx').read_text()
+        # A rehearsal is a warning, in words that say nothing moved.
+        self.assertIn('if (result.rehearsed) toast.warning(', pop)
 
 
 class DryRunThatDidNotFinishTests(unittest.TestCase):

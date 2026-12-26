@@ -11,6 +11,97 @@ Newest first.
 
 ---
 
+## 2.4.6
+
+The Backup Engine: one flow for everything that keeps a file, puts one back
+or deletes a kept version. Backups is the shelf; the engine does every move.
+
+- **One Backup Engine does every keep, restore and delete.** A sync, Explore,
+  a repair, Edit tracks, a delete in the file manager and the Backups page
+  all go through the same seven steps, with the same checks.
+- **Every kept file knows where it came from.** Its library, its full path,
+  its title, season and episode are stored with it, beside the file on disk
+  and in the database.
+- **The new file arrives first, the old one is kept after.** Explore now works
+  the way a sync does: nothing leaves the library until the download is in. A
+  copy that fails or is cancelled leaves every file where it was.
+- **Restore is an instant swap, with Undo.** The file in the library and the
+  kept version change places; nothing is copied through a transfer. Several
+  versions can be restored in one go, all or nothing. Undo swaps them back.
+- **Restores show on Backups and in Explore, not in Transfers.** A restore
+  takes no transfer slot and sends no message. It is refused, with the reason,
+  while a copy is writing to that folder or someone is watching the file.
+- **Auto-delete defaults to a 7-day grace period, with new optional parts and an upfront
+  preview.** By default, auto-delete keeps the 2 newest backups per movie or episode
+  and protects any backup younger than 7 days (168 hours). Optional limits include a
+  keep count per library, a maximum age, ages for artwork and for unidentified files,
+  a size limit and a daily run (all off until set). The top of Backups previews which
+  backups will be eligible for auto-delete in the next run or next 3/7/14/30 days, with
+  a 1-click Pin button on each row. That list is the rule's own answer, so it
+  matches what a run really removes.
+- **A subtitle, a trailer or an empty file never pushes out the only video.**
+  "Keep the 2 newest" counts like for like: videos against videos, side files
+  against side files. A kept video that was renamed or cut short inside
+  Backups is neither counted nor removed until "Check now" has looked at it.
+- **"Run now" removes exactly the list you saw.** If more versions match by
+  the time you press it, they are left alone and the answer says how many.
+- **Every run is on record.** Backups lists each keep, restore, undo and
+  delete with every step it took, what moved where, and who asked.
+- **The list of kept files always matches the Backups folder.** DragonCP
+  checks the folder at startup, every six hours and when the Backups page
+  opens. A version the list was missing is added; one whose folder is gone is
+  dropped. The live server and the test server now show the same versions.
+- **Every backup says whether it can go back.** The unified Backups tab lists
+  each backup grouped by title across all libraries with its path, season and
+  episode, restore status, Newest/Largest sort, Pinned filter, and multi-select
+  restore or delete. A season filter appears for a title with several seasons.
+  Sorting covers the whole list and "Show more titles" reaches every backup,
+  however many there are.
+- **"Keep newest…" clears older backups in one go.** Tick backups, choose how
+  many to keep of each movie and episode, and check the list before anything
+  is deleted. Pinned backups and ones an Undo needs always stay.
+- **Explore opens Backups where you were.** The kept-versions pop-up links to
+  the Backups page showing just that title, season or episode.
+- **A Review tab shows what is worth a look.** Versions with no clean place
+  to go back to, versions that are the very file the library already holds,
+  and leftovers in the Backups folder. Nothing there is removed unless you
+  choose it.
+- **Pinned versions can be listed on their own.** A Pinned filter on the Backups
+  tab shows only what auto-delete never removes.
+- **One side-by-side file compare everywhere a backup appears.** Opening a
+  backup on the Backups page (Backups or Review) or in Explore offers a direct
+  Compare view modelled on File details: verdict first, then picture
+  (resolution, HDR, codec, frame rate), video/audio/total bitrate with a
+  shared-scale bar, language-aligned audio and subtitle tracks, and extras.
+  When a movie or episode holds several backups, you can switch between them in
+  place and restore directly from the compare view.
+- **A disk that cannot be read is never treated as empty.** If the Backups
+  folder or a library is offline, or one folder cannot be opened, nothing is
+  dropped from the list, auto-delete removes nothing for that movie or
+  episode, and a restore that a restart cut short waits until the disk is
+  back. A restore into a library that is offline, and a delete of its
+  backups, are refused until it can be read again.
+- **Restore, Undo and Compare agree on which file is which.** Two backups of
+  the same episode cannot be restored together, also after the title's folder
+  was renamed. Undo is refused when it would leave an episode in the library
+  twice. Compare shows the file a restore would really swap with, not a
+  trailer that sorts first.
+- **A file holding several episodes leaves only when all of them arrived.**
+  When Explore replaces one file of episodes 1 to 3 with three single
+  episodes, the old file is kept in Backups once, after the last one is in.
+- **A restore that a restart cut short is finished or put back at the next
+  start.** If every file had moved, it is completed. If not, the files go back
+  where they were, before any waiting sync copies into the folder.
+- **An episode title that starts with a number is one episode.** A file named
+  like "S01E01 - 12 Examples" used to count as episodes 1 and 12, so a sync
+  could set aside the wrong file or leave two files of one episode. Syncs,
+  Explore, renames and Backups now read a name the same way, and a range
+  ("S01E01-E03") counts for every episode in it.
+- **Backups sits under Library in the menu.**
+- **The test server only rehearses.** Every flow runs its checks and records
+  what it would do. Nothing kept is moved or deleted there, and auto-delete
+  does not run.
+
 ## 2.4.5
 
 The sync engine, round two: steadier copies, less waiting, and Jellyfin kept

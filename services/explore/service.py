@@ -35,10 +35,9 @@ from . import compare as cmp
 from . import dryrun
 from . import planner
 from . import repair as repair_mod
-from services.backups import identity as backups_identity
+from services.backup_engine import stages as backup_stages
 from services.media_files import recorder as media_files_recorder
 from .executor import ExploreExecutor, build_execution_spec
-from .identity import season_number_from_folder
 from .inventory import LocalInventory, RemoteInventory
 from .store import ExploreStore
 
@@ -554,7 +553,7 @@ class ExploreService:
         # Under BACKUP_PATH via the layout, so it fails closed with the rest of
         # the backup area rather than falling back to a temporary directory the
         # OS may clear.
-        work_dir = self.coordinator.backups.layout.plans_dir('dryrun')
+        work_dir = self.coordinator.backup_engine.plans_dir('dryrun')
         os.makedirs(work_dir, exist_ok=True)
         path = os.path.join(work_dir, f"{plan_id}-{index}.txt")
         with open(path, 'w', encoding='utf-8') as handle:
@@ -713,34 +712,33 @@ class ExploreService:
                 'Every file here already has another copy in place. Choose which '
                 'copy to keep for at least one of them.', 400)
 
-        # Collected by the keep-a-copy callback below, so the versions this
-        # repair creates appear in the backup history alongside the ones a sync
-        # makes. Without it a file can only be found by someone who already
-        # knows a repair happened.
-        kept: List[str] = []
+        # Every file this repair removes goes through the Backup Engine, as
+        # one run: the versions it makes are listed and restorable like the
+        # ones a sync makes, and the run says which repair made them.
         kept_from: Dict[str, str] = {}
+        engine = getattr(self.coordinator, 'backup_engine', None)
+        session = engine.keeping(
+            backup_stages.REPAIR, label=folder, source_ref=folder,
+            summary=f"A repair of {folder} kept the file(s) it removed, "
+                    'which are now restorable') if engine is not None else None
         try:
             # Test mode rehearses: the same checks and the same report, and no
             # file in the library is moved, kept, replaced or removed.
             result = repair_mod.apply_repair(
                 local_root, plan, self.config.get_all_allowed_paths(),
                 decisions=decisions,
-                keep_a_copy=self._keep_a_copy(media_type, kept, kept_from),
+                keep_a_copy=self._keep_a_copy(session, kept_from),
                 dry_run=test_mode_enabled(),
             )
         except PathTraversalError as error:
             raise ExploreError(str(error), 400) from error
+        finally:
+            if session is not None:
+                session.close()
         if not result.get('dry_run'):
             self._record_repair(local_root, result, kept_from)
-
-        backups = getattr(self.coordinator, 'backups', None)
-        if backups is not None and kept:
-            backups.record_captures_created(
-                kept,
-                f"A repair of {folder} kept {len(kept)} file(s) it removed, "
-                'which are now restorable',
-                source=folder,
-            )
+        if session is not None and session.run_id:
+            result['backup_run_id'] = session.run_id
 
         result['scope'] = scope
         result['blocked'] = [b.as_dict() for b in plan.blocked]
@@ -762,52 +760,36 @@ class ExploreService:
                           os.path.join(local_root, entry['destination']),
                           actor=actor, summary='Moved by an Explore repair')
 
-    def _keep_a_copy(self, media_type: str, kept: Optional[List[str]] = None,
-                     kept_from: Optional[Dict[str, str]] = None):
+    @staticmethod
+    def _keep_a_copy(session, kept_from: Optional[Dict[str, str]] = None):
         """
-        Hands the repair a way to preserve a file it is about to remove.
+        Hands the repair a way to take a file out of the library and keep it.
 
-        Routed through the backups service rather than reimplemented, so a file
-        deleted here lands in the same tree, is indexed the same way, and comes
-        back through the same restore as anything else. Without a backups
-        service there is nothing to preserve into, and refusing is the only safe
-        answer — a delete that cannot be undone is not one this offers.
+        The Backup Engine does the move: the file leaves the library and
+        becomes a kept version in one step, so the repair removes nothing
+        itself. Without the engine there is nowhere to keep it, and refusing
+        is the only safe answer: a delete that cannot be undone is not one
+        this offers.
         """
-        backups = getattr(self.coordinator, 'backups', None)
-        library = backups_identity.library_for_media_type(media_type) if backups else None
-
         def keep(relative_path: str, absolute_path: str):
-            if backups is None or not library:
+            if session is None:
                 return False, 'the backup area is not available'
-            ok, message, capture_id = backups.capture_library_file(
-                library, relative_path, absolute_path, 'explore_repair')
-            if ok and capture_id and kept is not None:
-                kept.append(capture_id)
-            if ok and capture_id and kept_from is not None:
-                kept_from[os.path.normpath(absolute_path)] = capture_id
-            if not ok:
-                return ok, message
+            step = session.keep([absolute_path])
+            path = os.path.normpath(absolute_path)
+            version = step['kept'].get(path)
+            if not version:
+                return False, step['failed'].get(path) or step.get('message') or 'not kept'
+            if kept_from is not None:
+                kept_from[path] = version
 
-            def undo(because: str = 'the file it was kept from is still there'):
-                """
-                Give the kept copy back if the removal does not happen.
+            def undo(because: str = 'the step it made room for did not happen') -> bool:
+                """Put the file back where it was. True when it is back."""
+                returned = session.put_back([absolute_path], because)
+                if returned and kept_from is not None:
+                    kept_from.pop(path, None)
+                return returned
 
-                A file is kept by giving it a SECOND NAME, on the promise that
-                the caller destroys the first one immediately. A caller whose
-                delete fails has to withdraw that, or the library file stays
-                welded to an indexed backup and any in-place edit rewrites both.
-                """
-                if not capture_id:
-                    return
-                # Only drop it from the audit list if it really went. A capture
-                # whose files could not be removed still exists and is still
-                # indexed, so quietly forgetting it here would hide the one
-                # thing somebody needs to go and deal with.
-                if backups.discard_capture(capture_id, because):
-                    if kept is not None and capture_id in kept:
-                        kept.remove(capture_id)
-
-            return ok, message, undo
+            return True, 'kept', undo
 
         return keep
 
@@ -849,28 +831,6 @@ class ExploreService:
 
     # ---- history ----------------------------------------------------------
 
-    def backups(self, media_type: str, folder: str,
-                season_label: Optional[str] = None) -> List[Dict]:
-        """
-        What has been backed up for this series, or for one of its seasons.
-
-        Read-only. Restoring is the Backups page's job — this is here so you can
-        see, while looking at a season, that a previous sync moved something
-        aside and that it is still recoverable.
-        """
-        if media_type not in MEDIA_TYPES:
-            raise ExploreError(f"Unknown library '{media_type}'", 404)
-        if not validate_path_component(folder):
-            raise ExploreError('Invalid folder name', 400)
-        if season_label and not validate_path_component(season_label):
-            raise ExploreError('Invalid season name', 400)
-
-        season_number = season_number_from_folder(season_label) if season_label else None
-        # A movie folder has no season layer; its pseudo-season must not filter.
-        if media_type == 'movies':
-            season_number, season_label = None, None
-
-        return self.store.backups(media_type, folder, season_number, season_label)
 
     def history(self, media_type: str, folder: str,
                 season_name: Optional[str] = None) -> List[Dict]:

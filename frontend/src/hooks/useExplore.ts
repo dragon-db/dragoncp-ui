@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import type {
-  ExploreBackupRun,
   ExploreDryRun,
   ExploreHistoryRun,
   ExplorePlan,
@@ -174,30 +173,6 @@ export function useExploreRepair(mediaType: string) {
   });
 }
 
-/**
- * Copies moved aside by an earlier sync for this series, or one of its seasons.
- *
- * Restoring one goes through the Backups endpoints, which own matching the
- * saved copy back to a destination file and confirming the replacement.
- */
-export function useExploreBackups(
-  mediaType: string,
-  folder: string | null,
-  season?: string | null
-) {
-  return useQuery({
-    queryKey: ["explore", "backups", mediaType, folder, season ?? null],
-    queryFn: async () => {
-      const response = await api.get<{ backups: ExploreBackupRun[] }>(
-        `/explore/backups/${mediaType}/${encodeURIComponent(folder!)}`,
-        { params: season ? { season } : undefined }
-      );
-      return response.data.backups;
-    },
-    enabled: !!mediaType && !!folder,
-  });
-}
-
 export interface PlanRequest {
   media_type: string;
   operation: "sync_series" | "sync_season" | "sync_seasons" | "download" | "replace";
@@ -253,9 +228,9 @@ export function useExploreExecute(mediaType: string) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["transfers"] });
       queryClient.invalidateQueries({ queryKey: ["explore", "history"] });
-      // A run that replaces or removes anything creates a backup, so the
-      // panel listing them is stale the moment one starts.
-      queryClient.invalidateQueries({ queryKey: ["explore", "backups"] });
+      // A run that replaces or removes anything keeps the old file, so the
+      // kept-version markers are stale the moment one starts.
+      queryClient.invalidateQueries({ queryKey: ["backups", "for-media"] });
       queryClient.invalidateQueries({ queryKey: ["explore", "tree", mediaType] });
     },
   });

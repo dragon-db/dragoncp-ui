@@ -56,6 +56,27 @@ class SeasonPairingTests(unittest.TestCase):
         self.assertEqual(series.status, SYNCED)
 
 
+class NumberFirstTitleTests(unittest.TestCase):
+    """ "S01E01 - 12 Examples" is episode 1, on either side."""
+
+    def named(self, code_and_title, quality='WEBDL-1080p'):
+        return (f"Example Show/Season 01/Example Show - {code_and_title} "
+                f"[{quality}][HONE-Dragon DB].mkv")
+
+    def test_it_is_not_an_upgrade_of_the_episode_its_title_names(self):
+        diff = build(
+            'tvshows',
+            [(self.named('S01E01 - 12 Examples', 'Bluray-1080p'), 3 * GB, 100),
+             (self.named('S01E12 - Lima'), 2 * GB, 100)],
+            [(self.named('S01E01 - 12 Examples'), 2 * GB, 90),
+             (self.named('S01E12 - Lima'), 2 * GB, 100)],
+        )
+        season = diff.find('Example Show').seasons[0]
+        self.assertEqual(season.counts.upgraded, 1)
+        labels = {episode.key.episode: episode.label for episode in season.episodes}
+        self.assertEqual(labels, {1: UPGRADED, 12: IN_SYNC})
+
+
 class LabelTests(unittest.TestCase):
     def test_remote_grew_so_the_new_episodes_are_missing(self):
         # Your scenario A: remote went 5 -> 10, local still has the first 5.

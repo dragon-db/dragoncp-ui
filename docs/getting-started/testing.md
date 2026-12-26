@@ -556,9 +556,9 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_activity.py` | 33 | "Attribution: every consequential action has someone answerable for it." |
 | `test_admin_accounts.py` | 47 | "Named administrator accounts, and the two properties that make them worth having." |
 | `test_auth_routes.py` | 28 | "The sign-in HTTP layer: logging in, changing your own password, and being shut out." |
-| `test_backup_preserve.py` | 14 | "Hardlink where it is safe, copy where it is not." |
-| `test_backup_routes.py` | 30 | "The Backups HTTP layer, end to end." |
-| `test_backups.py` | 126 | "Backups — slots, versions, and putting a version back." |
+| `test_backup_engine.py` | 124 | "The Backup Engine: every way a file gets into Backups, comes back out of it, or is deleted from it." Real temporary folders and a real database; also the shared fixture the Explore, Edit tracks and file manager suites use to get a real engine |
+| `test_backup_routes.py` | 41 | "The Backups HTTP layer, end to end." |
+| `test_backups.py` | 58 | "Backups: the shelf. Identity, the folder tree, and the index rebuilt from it." |
 | `test_connector_routes.py` | 21 | "The connector HTTP layer." |
 | `test_connectors.py` | 85 | "The connector layer: one way to talk to an outside service." |
 | `test_dry_run_visibility.py` | 15 | "Saying what actually happened." |
@@ -567,7 +567,6 @@ first line of each module's own docstring, not a review of what it covers.
 | `test_library_rules.py` | 59 | "The Library list's verdicts, the detail view behind each card, and the History and Queue rows — through the HTTP layer, against a fake Sonarr and Radarr." |
 | `test_media_library_routes.py` | 27 | "The library and history HTTP layer." |
 | `test_remote_daemon.py` | 66 | "The transfer server on the remote host." |
-| `test_restore_safety.py` | 12 | "A restore must never leave a live library file welded to a stored backup." |
 | `test_settings_boundary.py` | 51 | "The settings boundary: two stores, and only two." |
 | `test_transfer_routing.py` | 13 | "Which route a transfer takes, and what that changes about the command." |
 | `test_timeutil.py` | 25 | "One time layer: one reader, one wire format, one way to print a time." Also fails the build when a source file formats a clock time outside `timeutil.py` |
@@ -631,10 +630,13 @@ still is not. The sync engine's and alert service's socket emits are not
 exercised: every test builds both without a socket.
 
 `services/backups/` is covered by `test_backups.py` (identity, sorting into the
-tree, the index and its rebuild, restore, retention) and
-`test_backup_routes.py` (the HTTP layer, against real files on a temp disk).
-Both use real directories and a real database; only auth and the transfer queue
-are stood in for.
+tree, the index and its rebuild). `services/backup_engine/` is covered by
+`test_backup_engine.py` (keeping after a sync and after an Explore download,
+keep sessions, restore as a swap, Undo, delete, the auto-delete rule, pin,
+rebuild, pickup, and the records every run writes). `test_backup_routes.py`
+covers the HTTP layer against real files on a temp disk. All three use real
+directories and a real database; only auth and the transfer queue are stood in
+for.
 
 The rsync command Explore builds is asserted on indirectly — the dry run runs
 the same command builder — but no test launches rsync or opens an SSH

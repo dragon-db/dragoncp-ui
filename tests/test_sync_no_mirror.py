@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -32,13 +33,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from models.media_title import MediaTitleStore
-from services.notification_service import REPLACED_PREFIX, copied_files, synced_lines
+from services import transfer_resume
+from services.notification_service import REPLACED_PREFIX
 from services.sync_engine import stages as S
 from services.sync_engine.engine import SETTLE_SECONDS, SyncRequest
-from services.sync_engine.replacements import carry_out, plan
+from services.sync_engine.replacements import inherit, plan
 from services.sync_engine.units import Unit, settle_destination
 from services.transfer_coordinator import TransferCoordinator
 from services.transfer_service import SSH, TransferRoute, TransferService
+from tests.test_backup_engine import Stack
+from tests.test_pause_resume import FakeModel
 from tests.test_sync_engine import REMOTE_MOVIES, REMOTE_TV, EngineTestCase
 from tests.test_transfer_routing import FakeConfig as TransferConfig
 
@@ -92,6 +96,49 @@ class PlanTests(unittest.TestCase):
         double = 'Example Show - S01E01-E02 - Alpha + Bravo [Bluray-1080p].mkv'
         result = self.series([double], [OLD_E01, E02])
         self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01, E02])
+
+    def test_a_title_that_starts_with_a_number_is_one_episode(self):
+        # "S01E01 - 12 Examples" arriving is episode 1. The library's episode
+        # 12 is not replaced by it.
+        new = 'Example Show - S01E01 - 12 Examples [Bluray-1080p].mkv'
+        e12 = 'Example Show - S01E12 - Lima [WEBDL-1080p].mkv'
+        result = self.series([new], [OLD_E01, e12])
+        self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01])
+        self.assertEqual(result['kept'], [e12])
+
+    def test_an_old_file_whose_title_starts_with_a_number_is_replaced(self):
+        # Read as episodes 1 and 12, it was never covered by a new episode 1
+        # and stayed beside it: two files of one episode.
+        old = 'Example Show - S01E01 - 12 Examples [WEBDL-720p].mkv'
+        result = self.series([NEW_E01], [old])
+        self.assertEqual([item['old'] for item in result['replaced']], [old])
+        self.assertEqual(result['kept'], [])
+
+    def test_a_range_replaces_the_episode_in_its_middle(self):
+        triple = 'Example Show - S01E01-E03 - Alpha + Bravo + Charlie [Bluray-1080p].mkv'
+        e03 = 'Example Show - S01E03 - Charlie [WEBDL-1080p].mkv'
+        result = self.series([triple], [OLD_E01, E02, e03, E11])
+        self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01, E02, e03])
+        self.assertEqual(result['kept'], [E11])
+
+    def test_a_code_the_title_quotes_replaces_nothing_more(self):
+        new = 'Example Show - S01E02 - S01E11 Commentary [Bluray-1080p].mkv'
+        result = self.series([new], [E02, E11])
+        self.assertEqual([item['old'] for item in result['replaced']], [E02])
+        self.assertEqual(result['kept'], [E11])
+
+    def test_a_retry_drops_a_line_planned_when_names_were_read_differently(self):
+        # Before 2.4.6 "S01E01 - 11 Examples" counted as episode 11 too, and a
+        # failed sync may have that on record. Its retry reads the names again.
+        new = 'Example Show - S01E01 - 11 Examples [Bluray-1080p].mkv'
+        earlier = self.series([new], [OLD_E01])
+        earlier['replaced'].append({'old': E11, 'by': [new], 'sidecars': []})
+        retry = self.series([], [OLD_E01, E11])
+
+        result = inherit(retry, earlier)
+
+        self.assertEqual([item['old'] for item in result['replaced']], [OLD_E01])
+        self.assertEqual(result['kept'], [E11])
 
     def test_one_half_arriving_does_not_replace_a_double_episode(self):
         double = 'Example Show - S01E01-E02 - Alpha + Bravo [WEBDL-1080p].mkv'
@@ -191,86 +238,6 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(result['kept'], [])
 
 
-class CarryOutTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.dest = os.path.join(self.tmp.name, 'tv', 'Example Show', 'Season 01')
-        self.staging = os.path.join(self.tmp.name, 'backups', '.staging', 't1')
-        self.old = write(os.path.join(self.dest, OLD_E01), 'old')
-        self.srt = write(os.path.join(self.dest, OLD_E01[:-4] + '.en.srt'), 'subs')
-        self.kept = write(os.path.join(self.dest, E02), 'keep')
-        self.plan = plan([NEW_E01], [OLD_E01, OLD_E01[:-4] + '.en.srt', E02],
-                         media_type='tvshows', dest_path=self.dest)
-        # The plan is made before the copy; the copy lands after it.
-        self.plan['planned_at'] = time.time() - 60
-
-    def test_the_old_file_moves_once_its_replacement_is_here(self):
-        write(os.path.join(self.dest, NEW_E01), 'new')
-        lines = []
-        result = carry_out(self.plan, self.dest, self.staging, say=lines.append)
-        self.assertEqual(result['moved'], [OLD_E01])
-        self.assertEqual(result['errors'], [])
-        self.assertEqual(names(self.dest), sorted([NEW_E01, E02]))
-        # Same layout rsync's --backup-dir leaves, so Backups files it the same way.
-        self.assertEqual(names(self.staging), sorted([OLD_E01, OLD_E01[:-4] + '.en.srt']))
-        self.assertEqual(lines, [REPLACED_PREFIX + OLD_E01])
-
-    def test_nothing_moves_when_the_replacement_did_not_arrive(self):
-        # A failed, cancelled or partial copy: the episode keeps its file.
-        result = carry_out(self.plan, self.dest, self.staging)
-        self.assertEqual(result['moved'], [])
-        self.assertEqual(result['left'][0]['old'], OLD_E01)
-        self.assertTrue(os.path.exists(self.old))
-        self.assertFalse(os.path.exists(self.staging))
-
-    def test_a_file_that_was_already_here_before_the_plan_is_not_an_arrival(self):
-        write(os.path.join(self.dest, NEW_E01), 'new')
-        self.plan['planned_at'] = time.time() + 3600
-        result = carry_out(self.plan, self.dest, self.staging)
-        self.assertEqual(result['moved'], [])
-        self.assertTrue(os.path.exists(self.old))
-
-    def test_a_replacement_carried_from_an_earlier_try_uses_that_trys_time(self):
-        from services.sync_engine.replacements import inherit
-        write(os.path.join(self.dest, NEW_E01), 'new')   # arrived in the first try
-        retry_plan = plan([E11], [OLD_E01, E02], media_type='tvshows', dest_path=self.dest)
-        retry_plan['planned_at'] = time.time() + 3600    # made after the file arrived
-        merged = inherit(retry_plan, self.plan)
-        self.assertEqual(merged['kept'], [E02])
-        result = carry_out(merged, self.dest, self.staging)
-        self.assertEqual(result['moved'], [OLD_E01])
-        # Without the earlier try, the same retry leaves it alone.
-        other = os.path.join(self.tmp.name, 'elsewhere')
-        self.assertEqual(inherit(dict(retry_plan), dict(self.plan, dest_path=other)),
-                         retry_plan)
-
-    def test_a_rehearsal_moves_nothing(self):
-        # A rehearsed copy writes nothing: the new file is not on disk.
-        lines = []
-        result = carry_out(self.plan, self.dest, self.staging, rehearsal=True,
-                           say=lines.append)
-        self.assertEqual(result['moved'], [])
-        self.assertTrue(os.path.exists(self.old))
-        self.assertEqual(result['left'], [], 'not a warning: nothing was meant to arrive')
-        self.assertEqual(lines, [f"🧪 Would move the old version to Backups: {OLD_E01}"])
-
-    def test_a_plan_for_another_folder_moves_nothing(self):
-        write(os.path.join(self.dest, NEW_E01), 'new')
-        other = os.path.join(self.tmp.name, 'tv', 'Example Show', 'Season 02')
-        write(os.path.join(other, OLD_E01), 'old')
-        write(os.path.join(other, NEW_E01), 'new')
-        result = carry_out(self.plan, other, self.staging)
-        self.assertEqual(result['moved'], [])
-        self.assertTrue(result['errors'])
-
-    def test_the_log_line_reads_back_as_a_replaced_file(self):
-        copied, removed = copied_files([NEW_E01, REPLACED_PREFIX + OLD_E01])
-        self.assertEqual(copied, [NEW_E01])
-        self.assertEqual(removed, [OLD_E01])
-        self.assertIn('upgrade', synced_lines(copied, removed)[0])
-
-
 @unittest.skipUnless(shutil.which('rsync'), 'rsync is not installed')
 class RealRsyncTests(unittest.TestCase):
     """The transfer service's own commands, run between two local folders."""
@@ -359,6 +326,20 @@ class RealRsyncTests(unittest.TestCase):
         self.assertIn('did not finish', result['reason'])
         self.assertIsNone(result['replace_plan'])
 
+    def settle(self, replace_plan):
+        """What the Backup Engine does once the copy has ended."""
+        transfers = MagicMock()
+        transfers.get.return_value = {
+            'transfer_id': 't1', 'status': 'completed', 'dest_path': self.dest,
+            'media_type': 'tvshows', 'folder_name': 'Example Show',
+            'season_name': 'Season 01', 'operation_type': 'folder', 'is_simulation': 0}
+        stack = Stack(self.tmp.name, transfers,
+                      {'TVSHOW_DEST_PATH': os.path.join(self.tmp.name, 'tv')},
+                      os.path.join(self.tmp.name, 'backups'))
+        with patch.dict(os.environ, {'TEST_MODE': '0'}):
+            return stack, stack.engine.settle_transfer('t1', 'completed',
+                                                       replace_plan=replace_plan)
+
     def test_end_to_end_only_the_upgraded_episode_is_replaced(self):
         result = self.dry_run()
         done = subprocess.run(self.copy_command(), capture_output=True, text=True)
@@ -369,19 +350,21 @@ class RealRsyncTests(unittest.TestCase):
         self.assertIn(NEW_E01, names(self.dest))
         self.assertIn(E02, names(self.dest))
 
-        moved = carry_out(result['replace_plan'], self.dest, self.staging)
+        stack, moved = self.settle(result['replace_plan'])
         self.assertEqual(moved['moved'], [OLD_E01])
         self.assertEqual(names(self.dest),
                          sorted([NEW_E01, E11, E02, E02[:-4] + '.nfo']))
-        staged = [n for n in names(self.staging) if not n.startswith('.rsync-partial')]
-        self.assertEqual(staged, sorted([OLD_E01, OLD_E01[:-4] + '.en.srt']))
+        self.assertEqual(stack.kept_files(), sorted(
+            f"Example Show/Season 01/{name}"
+            for name in (OLD_E01, OLD_E01[:-4] + '.en.srt')))
 
     def test_a_copy_that_fails_leaves_every_file_in_place(self):
         result = self.dry_run()
         # The copy never ran: nothing arrived.
-        moved = carry_out(result['replace_plan'], self.dest, self.staging)
+        stack, moved = self.settle(result['replace_plan'])
         self.assertEqual(moved['moved'], [])
         self.assertEqual(len(names(self.dest)), 4)
+        self.assertEqual(stack.kept_files(), [])
 
 
 class EnginePlanTests(EngineTestCase):
@@ -500,28 +483,36 @@ class EnginePlanTests(EngineTestCase):
 
 
 class CoordinatorStepTests(unittest.TestCase):
-    """`_replace_old_versions`, the step between the copy and the Backups sort."""
+    """`_settle_backups`, the handshake between the two engines once a copy has ended."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.dest = os.path.join(self.tmp.name, 'tv', 'Example Show', 'Season 01')
+        self.tv = os.path.join(self.tmp.name, 'tv')
+        self.dest = os.path.join(self.tv, 'Example Show', 'Season 01')
         self.staging = os.path.join(self.tmp.name, 'backups', '.staging', 't1')
         write(os.path.join(self.dest, OLD_E01), 'old')
         self.plan = plan([NEW_E01], [OLD_E01], media_type='tvshows', dest_path=self.dest)
         self.plan['planned_at'] = time.time() - 60
         write(os.path.join(self.dest, NEW_E01), 'new')
         self.transfer = {'transfer_id': 't1', 'status': 'completed', 'dest_path': self.dest,
+                         'media_type': 'tvshows', 'folder_name': 'Example Show',
+                         'season_name': 'Season 01',
                          'operation_type': 'folder', 'is_simulation': 0}
         self.me = MagicMock()
         self.me.transfer_model.get.side_effect = lambda _id: dict(self.transfer)
         self.me.sync_engine.replace_plan_for.return_value = self.plan
-        self.me._staging_dir.return_value = self.staging
         self.me._result_line = TransferCoordinator._result_line
+        # The Backup Engine is the real one: it is what moves the files.
+        self.stack = Stack(self.tmp.name, self.me.transfer_model,
+                           {'TVSHOW_DEST_PATH': self.tv},
+                           os.path.join(self.tmp.name, 'backups'))
+        self.me.backup_engine = self.stack.engine
 
     def run_step(self, test_mode=False):
-        with patch('services.transfer_coordinator.test_mode_enabled', return_value=test_mode):
-            return TransferCoordinator._replace_old_versions(self.me, 't1')
+        with patch('services.transfer_coordinator.test_mode_enabled', return_value=test_mode), \
+                patch.dict(os.environ, {'TEST_MODE': '1' if test_mode else '0'}):
+            return TransferCoordinator._settle_backups(self.me, 't1', self.transfer['status'])
 
     def test_a_completed_folder_sync_moves_the_old_version(self):
         result = self.run_step()
@@ -529,6 +520,9 @@ class CoordinatorStepTests(unittest.TestCase):
         self.assertEqual(names(self.dest), [NEW_E01])
         self.me.transfer_model.add_log.assert_called_once_with('t1', REPLACED_PREFIX + OLD_E01)
         self.me.sync_engine.note_replacements.assert_called_once()
+        # Kept as a version that knows the path it had, not left in the tray.
+        self.assertEqual(self.stack.kept_files(), [f"Example Show/Season 01/{OLD_E01}"])
+        self.assertFalse(os.path.exists(self.staging))
 
     # -- the transfer's last message (2.4.5) ---------------------------------
     # Each "Old version moved to Backups: <file>" line is written through the
@@ -607,8 +601,9 @@ class CoordinatorStepTests(unittest.TestCase):
         self.assertEqual(names(self.dest), [OLD_E01])
 
     def test_no_backup_folder_means_nothing_leaves_the_library(self):
-        self.me._staging_dir.return_value = None
-        self.run_step()
+        self.stack.config.values['BACKUP_PATH'] = ''
+        result = self.run_step()
+        self.assertEqual(result['moved'], [])
         self.assert_untouched()
 
     def test_explore_single_file_and_simulation_copies_are_left_alone(self):
@@ -821,6 +816,196 @@ class WebhookAllowlistTests(EngineTestCase):
         self.assertEqual(self.routes.SYNC_EVENT_TYPES, frozenset({'Download'}))
         with self.client.application.test_request_context():
             self.assertIsNone(self.routes._not_a_download('Download', 'Example Show', 'tvshows'))
+
+
+@unittest.skipUnless(shutil.which('rsync'), 'rsync is not installed')
+class SecondPassTests(unittest.TestCase):
+    """
+    One Replace is often several rsync passes into one tray. Real rsync, real
+    bytes: whatever the passes are, the tray ends with the ORIGINAL file and
+    the library with the new one.
+    """
+
+    BIG = 12 * 1024 * 1024
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {'TEST_MODE': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+        self.remote = os.path.join(tmp.name, 'remote', 'Example Show', 'Season 01')
+        self.dest = os.path.join(tmp.name, 'tv', 'Example Show', 'Season 01')
+        self.tray = os.path.join(tmp.name, 'backups', '.staging', 't1')
+        plan_dir = os.path.join(tmp.name, 'plan')
+        for name in (OLD_E01, E02):
+            write(os.path.join(self.remote, name), f"new {name}")
+            write(os.path.join(self.dest, name), f"original {name}")
+        # What Explore writes for "Replace": the list, and the mark that says
+        # these files are fetched again over files of the same name.
+        self.files_from = write(os.path.join(plan_dir, 'files.txt'), f"{OLD_E01}\n{E02}\n")
+        write(os.path.join(plan_dir, 'refetch.txt'), f"{OLD_E01}\n{E02}\n")
+        self.model = FakeModel(status='running', operation_type='explore_replace',
+                               explore_files_from=self.files_from, explore_mode='replace')
+        self.service = TransferService(TransferConfig({}), MagicMock(), self.model, None, None)
+        self.flags = []
+        self.service.resolve_route = lambda source, trailing_slash=True: TransferRoute(
+            SSH, source.rstrip('/') + '/', list(self.flags))
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        process = self.service.transfers.get('t1')
+        if process is not None and process.poll() is None:
+            process.kill()
+
+    def command(self):
+        os.makedirs(self.tray, exist_ok=True)
+        return self.service.build_explore_rsync_command(
+            self.remote, self.dest, self.tray, self.files_from, 'replace',
+            TransferRoute(SSH, self.remote + '/', []))
+
+    def content(self, folder, name):
+        with open(os.path.join(folder, name), encoding='utf-8', errors='replace') as handle:
+            return handle.read(200)
+
+    def assertOriginalsAreInTheTray(self, *names_):
+        for name in names_:
+            self.assertEqual(self.content(self.tray, name), f"original {name}")
+            self.assertTrue(self.content(self.dest, name).startswith(f"new {name}"))
+
+    def first_pass(self):
+        command = self.command()
+        subprocess.run(command, check=True, capture_output=True)
+        self.assertOriginalsAreInTheTray(OLD_E01, E02)
+        return command
+
+    def test_a_second_pass_after_a_complete_one(self):
+        command = self.first_pass()
+        attempt = self.service._begin_attempt('t1')
+        process = self.service._start_the_rest('t1', (command, None), attempt)
+        output, _ = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, output)
+        self.assertOriginalsAreInTheTray(OLD_E01, E02)
+
+    def test_the_fallback_to_ssh_after_the_fast_route_failed(self):
+        command = self.first_pass()
+        attempt = self.service._begin_attempt('t1')
+        process = self.service._fall_back_to_ssh('t1', command, 10, [], attempt)
+        output, _ = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, output)
+        self.assertOriginalsAreInTheTray(OLD_E01, E02)
+
+    def test_a_pause_in_the_middle_of_a_file_then_a_resume(self):
+        # Episode 1 lands at once. Episode 2 is slow, and is paused half-way.
+        write(os.path.join(self.remote, E02), f"new {E02}" + 'x' * self.BIG)
+        self.flags = ['--bwlimit=4000']
+        self.model.update('t1', {'status': 'pending'})
+        self.assertTrue(self.service.start_rsync_process(
+            't1', self.remote, self.dest, 'explore_replace', self.tray))
+        attempt = self.service.current_attempt('t1')
+        deadline = time.monotonic() + 20
+        while not os.path.isfile(os.path.join(self.tray, OLD_E01)):
+            self.assertLess(time.monotonic(), deadline, 'episode 1 never landed')
+            time.sleep(0.05)
+        time.sleep(0.8)
+        ok, message = self.service.pause_transfer('t1')
+        self.assertTrue(ok, message)
+        self.assertEqual(self.content(self.dest, E02), f"original {E02}", 'paused too late')
+        self.assertOriginalsAreInTheTray(OLD_E01)
+
+        # The resume finishes episode 2 in a pass of its own, then runs the
+        # whole list again: both files, with --ignore-times.
+        self.flags = []
+        commands = []
+        real = subprocess.Popen
+
+        def popen(args, **kwargs):
+            commands.append(list(args))
+            return real(args, **kwargs)
+        self.model.update('t1', {'status': 'pending'})
+        with patch('services.transfer_service.subprocess.Popen', side_effect=popen):
+            self.assertTrue(self.service.start_rsync_process(
+                't1', self.remote, self.dest, 'explore_replace', self.tray))
+            attempt = self.service.current_attempt('t1')
+            self.assertTrue(attempt.done.wait(60), 'the resumed copy did not finish')
+        self.assertEqual((attempt.outcome, len(commands)), ('completed', 2))
+        self.assertOriginalsAreInTheTray(OLD_E01, E02)
+
+    def test_names_that_look_like_patterns(self):
+        odd = ['Example Show - S01E03 - [x] *.mkv', 'Example Show - S01E04 - a\\b?.mkv',
+               'Example Show - S01E05 - d\\e.mkv']
+        for name in odd:
+            write(os.path.join(self.remote, name), f"new {name}")
+            write(os.path.join(self.dest, name), f"original {name}")
+        write(self.files_from, ''.join(f"{name}\n" for name in odd))
+        command = self.command()
+        for _pass in range(2):
+            done = subprocess.run(transfer_resume.guard_tray(command), capture_output=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertOriginalsAreInTheTray(*odd)
+
+    def test_a_copy_to_the_tray_that_was_cut_off_is_not_the_original(self):
+        # Backups on another disk: rsync was killed while copying the old file
+        # over, so the library still has it whole and the tray holds a piece.
+        os.makedirs(self.tray)
+        original = os.path.join(self.dest, OLD_E01)
+        time.sleep(0.01)
+        piece = write(os.path.join(self.tray, OLD_E01), 'orig')
+        later = os.stat(original).st_ctime + 60
+        real = os.stat
+
+        def stat(path, *args, **kwargs):
+            found = real(path, *args, **kwargs)
+            if path == piece:
+                values = MagicMock(wraps=found, st_dev=found.st_dev, st_ino=found.st_ino,
+                                   st_size=found.st_size, st_ctime=later, st_mode=found.st_mode)
+                return values
+            return found
+        with patch('services.transfer_resume.os.stat', side_effect=stat):
+            command = transfer_resume.guard_tray(self.command())
+        self.assertEqual([arg for arg in command if arg.startswith('--exclude')], [])
+        subprocess.run(command, check=True, capture_output=True)
+        self.assertOriginalsAreInTheTray(OLD_E01)
+        self.assertIn('orig', [self.content(self.tray, name) for name in os.listdir(self.tray)
+                               if name.endswith('.dragoncp-part')])
+
+
+class CrashBeforeTheSettleTests(unittest.TestCase):
+    """DragonCP stopped between "completed" being saved and the old files moving."""
+
+    setUp = CoordinatorStepTests.setUp
+
+    def run_recovery(self, state):
+        from services.sync_engine.recovery import recover_after_restart
+        self.stack.engine.coordinator = self.me
+        self.me.queue_manager = None
+        self.me.settle_backups_again = \
+            lambda transfer_id, status: TransferCoordinator._settle_backups(
+                self.me, transfer_id, status)
+        engine = MagicMock(coordinator=self.me)
+        engine.store.in_states.side_effect = lambda states: [
+            {'run_id': 'r1', 'transfer_id': 't1', 'state': state}] if state in states else []
+        there = []
+        engine.on_transfer_finished.side_effect = \
+            lambda *_args: there.append(names(self.dest))
+        with patch('services.transfer_coordinator.test_mode_enabled', return_value=False), \
+                patch.dict(os.environ, {'TEST_MODE': '0'}):
+            recover_after_restart(engine)
+        return there
+
+    def test_the_old_version_is_kept_before_the_sync_is_closed(self):
+        self.transfer['end_time'] = datetime.now().isoformat()
+        for state in (S.TRANSFERRING, S.QUEUED):
+            self.assertEqual(self.run_recovery(state), [[NEW_E01]])
+        self.assertEqual(self.stack.kept_files(), [f"Example Show/Season 01/{OLD_E01}"])
+        run, = self.stack.runs()        # done once, and found done the second time
+        self.assertEqual(run['state'], 'completed')
+
+    def test_a_replacement_that_is_not_there_moves_nothing(self):
+        os.remove(os.path.join(self.dest, NEW_E01))
+        self.transfer['end_time'] = datetime.now().isoformat()
+        self.assertEqual(self.run_recovery(S.FINISHING), [[OLD_E01]])
+        self.assertEqual(self.stack.kept_files(), [])
 
 
 if __name__ == '__main__':

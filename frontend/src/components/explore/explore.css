@@ -782,8 +782,14 @@
 .ex-path > div:first-child {
   flex: 1 1 10rem;
 }
-.ex-path > div:last-child {
+.ex-path > div:last-child:not(.ex-path-secondary) {
   margin-left: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.ex-path .ex-path-pinned,
+.ex-path .ex-path-secondary {
   max-width: 100%;
   flex-wrap: wrap;
   gap: 0.375rem;
@@ -1137,7 +1143,8 @@
   .ex-table :is(.ex-seasons, .ex-episodes):not(.ex-compare) :is(th, td):nth-last-child(3) {
     display: none;
   }
-  .ex-path > div:last-child > span {
+  .ex-path > div:last-child > span,
+  .ex-path .ex-path-count {
     display: none;
   }
 }
@@ -1233,11 +1240,31 @@
   .ex-table .ex-local-compare td:nth-child(4) {
     display: none;
   }
-  .ex-path > div:last-child {
-    margin: 0 0 0 auto;
+  .ex-path {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    gap: 0.375rem;
+    overflow: visible;
+    max-height: none;
   }
-  .ex-path > div:last-child:has(.ex-modes) {
+  .ex-path .ex-path-crumb {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .ex-path .ex-path-pinned {
+    display: none;
+  }
+  .ex-path .ex-path-secondary {
+    grid-column: 1;
+    grid-row: 2;
     width: 100%;
+    margin: 0;
+    justify-content: flex-end;
   }
   .ex-path .ex-modes {
     order: -1;
@@ -1786,32 +1813,11 @@
 .ex-path .ex-upload:hover:not(:disabled) {
   background: rgb(167 139 250 / 0.2);
 }
-/* On two-line toolbars, keep Upload beside the destination path. */
-@container files (width < 42rem) {
-  .ex-path:has(.ex-upload) {
-    position: relative;
-  }
-  .ex-path:has(.ex-upload) > div:first-child {
-    flex-basis: 100%;
-    padding-right: 5.75rem;
-  }
-  .ex-path .ex-upload {
-    position: absolute;
-    right: 0.75rem;
-    top: 0.375rem;
-  }
-  @media (min-width: 64rem) and (pointer: fine) {
-    .ex-path .ex-upload {
-      top: 0.25rem;
-    }
-  }
+.ex-path .ex-backups {
+  color: var(--color-violet-200);
+  border-color: rgb(167 139 250 / 0.28);
 }
-@container files (width < 27rem) {
-  .ex-path:has(.ex-upload) > div:first-child {
-    padding-right: 2.625rem;
-  }
-}
-@container files (width < 27rem) or (42rem <= width < 50rem) {
+@container files (42rem <= width < 50rem) {
   .ex-path .ex-upload span {
     display: none;
   }

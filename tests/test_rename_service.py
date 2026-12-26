@@ -98,6 +98,30 @@ class RenameServiceTests(unittest.TestCase):
         self.assertTrue(os.path.exists(self.new_local_path))
         self.assertEqual(result.get('success_count'), 1)
 
+    def test_a_new_title_that_starts_with_a_number_still_finds_its_file(self):
+        """The file is here under a name Sonarr does not remember, so it is
+        found by its episode. A new title "12 Examples" is not episode 12."""
+        folder = os.path.dirname(self.previous_local_path)
+        os.remove(self.previous_local_path)
+        here = os.path.join(folder, 'Example Show - S01E01 - TBA [WEBDL-1080p].mkv')
+        with open(here, 'w', encoding='utf-8') as handle:
+            handle.write('test payload')
+        new_relative = 'Season 01/Example Show - S01E01 - 12 Examples [WEBDL-1080p].mkv'
+        entry = self.webhook_data['renamedEpisodeFiles'][0]
+        entry['previousRelativePath'] = 'Season 01/Example Show - S01E01 [WEBDL-1080p].mkv'
+        entry['previousPath'] = f"{self.series_path}/{entry['previousRelativePath']}"
+        entry['relativePath'] = new_relative
+        entry['path'] = f"{self.series_path}/{new_relative}"
+
+        with patch.dict(os.environ, {'TEST_MODE': '0'}):
+            success, result = self.service.process_rename_webhook(self.webhook_data, 'anime')
+
+        self.assertTrue(success)
+        self.assertFalse(os.path.exists(here))
+        self.assertTrue(os.path.exists(
+            os.path.join(self.anime_dest, self.series_folder, new_relative)))
+        self.assertEqual(result.get('success_count'), 1)
+
     def test_process_rename_webhook_persists_completed_at(self):
         success, result = self.service.process_rename_webhook(self.webhook_data, 'anime')
 

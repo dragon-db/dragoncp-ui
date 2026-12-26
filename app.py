@@ -405,6 +405,9 @@ explore_service.set_session(remote_session)
 # its own.
 media_tools_service = MediaToolsService(config, remote_session)
 init_media_tools_routes(media_tools_service)
+# The Backup Engine reads a kept file with the same tools, to compare it with
+# the file the library holds now.
+transfer_coordinator.backup_engine.media_tools = media_tools_service
 
 # Track edits from Explore: tidy track names, remove subtitle tracks. The one
 # writing part of the media tools, on the media server only. A rewritten file's
@@ -455,8 +458,12 @@ jellyfin_service = JellyfinService(db_manager, secret=app.config['SECRET_KEY'])
 jellyfin_refresh = LibraryRefresher(jellyfin_service.adapter, config.get_destination_paths)
 transfer_coordinator.sync_engine.jellyfin_refresh = jellyfin_refresh
 # And who is watching: a sync does not replace a file someone is playing.
-transfer_coordinator.sync_engine.playback_guard = PlaybackGuard(
-    jellyfin_service.adapter, config.get_destination_paths)
+playback_guard = PlaybackGuard(jellyfin_service.adapter, config.get_destination_paths)
+transfer_coordinator.sync_engine.playback_guard = playback_guard
+# The Backup Engine asks the same two: it moves no file someone is watching,
+# and it has Jellyfin read a library again after it put a file there.
+transfer_coordinator.backup_engine.playback_guard = playback_guard
+transfer_coordinator.backup_engine.jellyfin_refresh = jellyfin_refresh
 # Uploads and track edits reach the same one, so a sync and an upload into one
 # library within a few seconds still ask for a single scan.
 jellyfin_refresh_registry.configure(jellyfin_refresh)
@@ -504,7 +511,7 @@ init_remote_space_routes(remote_space)
 local_files = LocalFiles(config, LocalFilesStore(db_manager),
                          coordinator=transfer_coordinator,
                          media_titles=MediaTitleStore(db_manager), socketio=socketio,
-                         backups=transfer_coordinator.backups,
+                         backups=transfer_coordinator.backup_engine,
                          snapshots=ExploreStore(db_manager))
 local_files.recover()
 init_local_files_routes(local_files)

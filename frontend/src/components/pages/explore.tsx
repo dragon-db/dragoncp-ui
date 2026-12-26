@@ -1,10 +1,9 @@
 import { Action, Facts } from "@/components/explore/inspector-bits";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   IconAlertTriangle,
-  IconArchive,
   IconArrowLeft,
   IconChevronRight,
   IconDots,
@@ -17,7 +16,6 @@ import {
   IconPlayerPlay,
   IconLoader2,
   IconPlugConnected,
-  IconRestore,
   IconServer2,
   IconTag,
   IconTestPipe,
@@ -31,7 +29,6 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import {
-  useExploreBackups,
   useExploreCheck,
   useExploreConnect,
   useExploreDryRun,
@@ -59,9 +56,10 @@ import { NestedBanner, TitlesBanner, TitlesLibraryStrip } from "@/components/exp
 import { useTitleRenames } from "@/components/explore/use-title-renames";
 import { hasTitles, useSeasonTitles } from "@/hooks/useRenames";
 import { namedFor, titleCounts, type NamedTba, type TitleStatus } from "@/lib/rename-types";
-import { RestoreDialog } from "@/components/backups/restore-dialog";
-import { refusedForPlayback, usePlanRestore, useRestoreCapture } from "@/hooks/useBackups";
-import type { RestorePlan } from "@/lib/backup-types";
+import { KeptSummary, KeptVersionsPop } from "@/components/backups/kept-versions";
+import { useBackupRunEvents, useBackupsForMedia } from "@/hooks/useBackups";
+import { episodeKey, type MediaVersions } from "@/lib/backup-types";
+import { VIDEO_FILE, type KeptScope } from "@/lib/kept-versions";
 import {
   CountChips,
   NestedTag,
@@ -71,7 +69,6 @@ import {
 } from "@/components/explore/explore-bits";
 import { formatBytes } from "@/lib/explore-format";
 import type {
-  ExploreBackupRun,
   ExploreCounts,
   ExploreDryRunReport,
   ExploreEpisode,
@@ -202,7 +199,6 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [lastIndex, setLastIndex] = useState<number | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const [showBackups, setShowBackups] = useState(false);
   const [pane, setPane] = useState<Pane>(initialSeason ? "table" : "tree");
   const [inspectorOpen, setInspectorOpen] = useState(false);
   // The row cursor belongs to whichever node is open, so changing selection
@@ -220,10 +216,8 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
   const [dryRun, setDryRun] = useState<ExploreDryRunReport | null>(null);
   const [dryRunError, setDryRunError] = useState<string | null>(null);
 
-  // The version being put back, and what the planner says that would do. Held
-  // separately because the plan arrives after the dialog opens — the dialog
-  // shows its own loading state rather than delaying the click.
-  const [restoreTarget, setRestoreTarget] = useState<ExploreBackupRun | null>(null);
+  // The file (or whole title) whose kept versions are open in a pop-up.
+  const [keptScope, setKeptScope] = useState<KeptScope | null>(null);
   // What's inside one file. The episode outlives `open` so the window keeps
   // its content while it closes.
   const [details, setDetails] = useState<ExploreEpisode | null>(null);
@@ -232,8 +226,6 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     setDetails(episode);
     setDetailsOpen(true);
   }, []);
-  const [restorePlan, setRestorePlan] = useState<RestorePlan | null>(null);
-  const restoreRequest = useRef<string | null>(null);
 
   const isMobile = useIsMobile();
   // The actions panel is pinned open on a wide screen; below that it is a
@@ -299,21 +291,17 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     selectedSeason
   );
   /*
-   * Loaded with the selection, not on opening the section.
-   *
-   * Gating this on `showBackups` meant the count on the header was unknown
-   * until you clicked it — so the one question it answers at a glance ("is
-   * there anything to put back here?") required the click that only makes
-   * sense once you already know the answer. It is one small index read per
-   * selection, and it makes opening the section instant as well.
+   * Kept versions of the open title: one request per title, never one per
+   * row. The rows read their markers out of it, and the side panel its count.
+   * A restore that finishes in the background says so over the socket, which
+   * refreshes this and the listing.
    */
-  const backupsQuery = useExploreBackups(mediaType, selectedSeries, selectedSeason);
+  const keptQuery = useBackupsForMedia(mediaType, selectedSeries);
+  useBackupRunEvents();
 
   const planMutation = useExplorePlan();
   const dryRunMutation = useExploreDryRun();
   const execute = useExploreExecute(mediaType);
-  const planRestore = usePlanRestore();
-  const restore = useRestoreCapture();
   // Episode titles for files still named TBA. The Local view has the same
   // tool for every title; here it covers the titles this view lists.
   const titleTools = useTitleRenames(mediaType);
@@ -612,77 +600,42 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     [execute, plan]
   );
 
-  /**
-   * Putting a stored version back, from the season you are looking at.
-   *
-   * The planner is the same one the Backups page uses, so the preview names the
-   * exact library file this replaces before anything moves. A run that is
-   * narrowed to a season here still restores the whole capture — the capture is
-   * what was saved, and restoring half of it would leave the slot in a state
-   * nothing else on either page can describe.
-   */
-  const openRestore = useCallback(
-    (run: ExploreBackupRun) => {
-      // Which capture the dialog is currently asking about. Opening one
-      // version, closing it and opening another before the first answer lands
-      // would otherwise show the first version's file list under the second
-      // one's heading — and that list is the whole confirmation, so it has to
-      // describe what the button will actually do. A ref rather than state:
-      // the answer arrives outside React's render cycle and only needs
-      // comparing, never rendering.
-      restoreRequest.current = run.backup_id;
-      setRestoreTarget(run);
-      setRestorePlan(null);
-      planRestore.mutate(
-        { captureId: run.backup_id },
-        {
-          onSuccess: (plan) => {
-            if (restoreRequest.current !== run.backup_id) return;
-            setRestorePlan(plan);
-          },
-          onError: (error: unknown) => {
-            if (restoreRequest.current !== run.backup_id) return;
-            toast.error(messageFrom(error, "Could not work out what this restore would do."));
-            restoreRequest.current = null;
-            setRestoreTarget(null);
-          },
-        }
-      );
+  /** Open the kept versions of one file, or of the whole open title. */
+  const openKept = useCallback(
+    (episode: ExploreEpisode | null) => {
+      if (!selectedSeries) return;
+      if (!episode) {
+        setKeptScope({ mediaType, folder: selectedSeries, key: null, label: selectedSeries });
+        return;
+      }
+      const key = isMovies ? "movie" : episodeKey(episode.season, episode.episode);
+      if (!key) return;
+      setKeptScope({
+        mediaType,
+        folder: selectedSeries,
+        key,
+        label: isMovies ? selectedSeries : `${selectedSeries} · ${key}`,
+      });
     },
-    [planRestore]
+    [isMovies, mediaType, selectedSeries]
   );
 
-  const confirmRestore = useCallback(() => {
-    if (!restoreTarget) return;
-    const captureId = restoreTarget.backup_id;
-    const start = (ignorePlayback: boolean) =>
-      restore.mutate(
-        { captureId, ignorePlayback },
-        {
-          onSuccess: (result) => {
-            // A rehearsal does not get a tick here either — this page can start
-            // exactly the same restore as the Backups page.
-            if (result.dry_run) toast.warning(result.message);
-            else toast.success(result.message);
-            restoreRequest.current = null;
-            setRestoreTarget(null);
-            setRestorePlan(null);
-          },
-          onError: (error: unknown) => {
-            const message = messageFrom(error, "Restore could not be started.");
-            // Someone is watching a file this replaces: the admin may still
-            // decide to go ahead.
-            if (!ignorePlayback && refusedForPlayback(error)) {
-              toast.error(message, {
-                duration: 20000,
-                action: { label: "Restore anyway", onClick: () => start(true) },
-              });
-            } else toast.error(message);
-          },
-        }
-      );
-    start(false);
-  }, [restore, restoreTarget]);
+  /** How many versions are kept for one row of the open title. */
+  const keptEpisodes = keptQuery.data?.episodes;
+  const keptFor = useCallback(
+    (episode: ExploreEpisode): number => {
+      if (!keptEpisodes) return 0;
+      if (isMovies) {
+        // One movie, many files in its folder: the marker goes on the video.
+        return episode.local_name && VIDEO_FILE.test(episode.local_name)
+          ? (keptEpisodes.movie?.versions ?? 0)
+          : 0;
+      }
+      const key = episodeKey(episode.season, episode.episode);
+      return key ? (keptEpisodes[key]?.versions ?? 0) : 0;
+    },
+    [isMovies, keptEpisodes]
+  );
 
   const primaryAction = useCallback(() => {
     if (!selectedSeries) return;
@@ -945,7 +898,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
       if ((event.key === " " || event.key === "Enter") && isInteractive(target)) return;
       // The actions sheet covers the console below 2xl; the shortcuts underneath
       // it are not what the keyboard is aimed at while it is open.
-      if (planOpen || inspectorOpen || detailsOpen || restoreTarget || titleTools.busy || isMobile)
+      if (planOpen || inspectorOpen || detailsOpen || keptScope || titleTools.busy || isMobile)
         return;
       if (event.key === "i" && !event.metaKey && !event.ctrlKey && !event.altKey) {
         const row = pane === "table" && selectedSeason ? episodes[cursor] : undefined;
@@ -998,7 +951,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     episodes,
     pane,
     planOpen,
-    restoreTarget,
+    keptScope,
     primaryAction,
     rowCount,
     selectSeason,
@@ -1315,6 +1268,8 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
                 titles={seasonTitles.data}
                 onDetails={openDetails}
                 menuFor={episodeMenu}
+                keptFor={keptFor}
+                onKept={openKept}
               />
             ) : activeSeries && !isMovies ? (
               <SeasonRows
@@ -1356,12 +1311,9 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
               showHistory={showHistory}
               onToggleHistory={() => setShowHistory((value) => !value)}
               history={historyQuery.data}
-              showBackups={showBackups}
-              onToggleBackups={() => setShowBackups((value) => !value)}
-              backups={backupsQuery.data}
-              backupsLoading={backupsQuery.isLoading}
-              onRestore={openRestore}
-              restoringId={restore.isPending ? (restoreTarget?.backup_id ?? null) : null}
+              kept={keptQuery.data}
+              keptLoading={keptQuery.isLoading}
+              onOpenKept={() => openKept(null)}
               onRepair={openLocalAt}
               onClearPick={() => setPicked(new Set())}
               onFocusTable={() => setPane("table")}
@@ -1461,12 +1413,9 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
           showHistory={showHistory}
           onToggleHistory={() => setShowHistory((value) => !value)}
           history={historyQuery.data}
-          showBackups={showBackups}
-          onToggleBackups={() => setShowBackups((value) => !value)}
-          backups={backupsQuery.data}
-          backupsLoading={backupsQuery.isLoading}
-          onRestore={openRestore}
-          restoringId={restore.isPending ? (restoreTarget?.backup_id ?? null) : null}
+          kept={keptQuery.data}
+          keptLoading={keptQuery.isLoading}
+          onOpenKept={() => openKept(null)}
           onRepair={openLocalAt}
           onClearPick={() => setPicked(new Set())}
           onFocusTable={() => {
@@ -1526,20 +1475,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
         onConfirm={confirmPlan}
       />
 
-      <RestoreDialog
-        className="ex-dialog"
-        open={Boolean(restoreTarget)}
-        plan={restorePlan}
-        loading={planRestore.isPending && !restorePlan}
-        submitting={restore.isPending}
-        onOpenChange={(open) => {
-          if (open) return;
-          restoreRequest.current = null;
-          setRestoreTarget(null);
-          setRestorePlan(null);
-        }}
-        onConfirm={confirmRestore}
-      />
+      <KeptVersionsPop scope={keptScope} onClose={() => setKeptScope(null)} />
 
       {titleTools.dialogs}
     </div>
@@ -1588,14 +1524,12 @@ interface InspectorProps {
   showHistory: boolean;
   history?: ReturnType<typeof useExploreHistory>["data"];
   onToggleHistory: () => void;
-  showBackups: boolean;
-  onRestore: (run: ExploreBackupRun) => void;
-  restoringId: string | null;
+  /** Every version kept for the open title. */
+  kept?: MediaVersions;
+  keptLoading?: boolean;
+  onOpenKept: () => void;
   /** Repair is in the Local view: open it on this series or season. */
   onRepair: (folder: string, season: string | null) => void;
-  backups?: ExploreBackupRun[];
-  backupsLoading?: boolean;
-  onToggleBackups: () => void;
   onClearPick: () => void;
   onClearSeasons: () => void;
   onFocusTable: () => void;
@@ -1616,13 +1550,10 @@ function Inspector({
   showHistory,
   history,
   onToggleHistory,
-  showBackups,
-  onRestore,
-  restoringId,
+  kept,
+  keptLoading,
+  onOpenKept,
   onRepair,
-  backups,
-  backupsLoading,
-  onToggleBackups,
   onClearPick,
   onClearSeasons,
   onFocusTable,
@@ -1924,179 +1855,11 @@ function Inspector({
             )}
           </section>
 
-          <BackupSection
-            open={showBackups}
-            onToggle={onToggleBackups}
-            onRestore={onRestore}
-            restoringId={restoringId}
-            runs={backups}
-            loading={backupsLoading}
-            scope={season && !isMovies ? season.name : series.name}
-          />
+          <KeptSummary data={kept} loading={keptLoading} onOpen={onOpenKept} />
         </div>
       </ScrollArea>
     </>
   );
-}
-
-/**
- * What an earlier sync moved aside here, and whether it is still recoverable.
- *
- * This answers the question you actually have while looking at a season — "I
- * replaced that episode, can I get the old one back?" — and now answers it in
- * place. The confirmation is the Backups page's own restore dialog, driven by
- * the same planner, so the file being replaced is named here exactly as it is
- * named there. Anything larger than one version — pinning, retention, deleting
- * — still belongs on the Backups page, which is why the link stays.
- */
-function BackupSection({
-  open,
-  onToggle,
-  runs,
-  loading,
-  scope,
-  onRestore,
-  restoringId,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  runs?: ExploreBackupRun[];
-  /** Still being fetched, which is not the same as "there are none". */
-  loading?: boolean;
-  scope: string;
-  onRestore: (run: ExploreBackupRun) => void;
-  restoringId: string | null;
-}) {
-  const total = runs?.reduce((sum, run) => sum + run.shown_count, 0) ?? 0;
-
-  return (
-    <section className="flex flex-col gap-2">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="flex items-center gap-2 text-[0.8125rem] font-medium text-foreground-2 hover:text-foreground"
-      >
-        <IconArchive className="size-3.5" />
-        Backups
-        {/* Three states, not two: a count, a placeholder while it is being
-            fetched, and nothing at all when there genuinely are none. A bare
-            absence during loading reads as "no backups here", which is the one
-            wrong answer this badge can give. */}
-        {loading ? (
-          <span className="rounded-full bg-elevated px-1.5 text-[0.8125rem] text-foreground-3">
-            …
-          </span>
-        ) : (
-          total > 0 && (
-            <span className="rounded-full bg-brand/15 px-1.5 text-[0.8125rem] text-brand-foreground">
-              {total}
-            </span>
-          )
-        )}
-        <IconChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} />
-      </button>
-
-      {open && (
-        <div className="flex flex-col gap-2">
-          {loading ? (
-            <p className="text-[0.8125rem] text-muted-foreground">Checking what was kept here…</p>
-          ) : !runs?.length ? (
-            <p className="text-[0.8125rem] text-muted-foreground">
-              Nothing has been replaced or removed in {scope}, so there is nothing to put back.
-            </p>
-          ) : (
-            <>
-              {runs.map((run) => (
-                <div key={run.backup_id} className="rounded-md border border-border p-2.5">
-                  <p className="flex items-center gap-2 text-[0.8125rem]">
-                    <span className="font-medium text-foreground">
-                      {run.shown_count} file{run.shown_count === 1 ? "" : "s"}
-                    </span>
-                    <span className="font-mono text-[0.8125rem] text-muted-foreground">
-                      {formatBytes(run.shown_size)}
-                    </span>
-                    <span
-                      className={cn(
-                        "ml-auto rounded-full px-1.5 py-px font-mono text-[0.8125rem]",
-                        run.status === "restored"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : run.status === "files_removed"
-                            ? "bg-rose-500/15 text-rose-300"
-                            : "bg-elevated text-foreground-3"
-                      )}
-                    >
-                      {run.status === "files_removed" ? "files gone" : run.status}
-                    </span>
-                  </p>
-                  <p className="mt-0.5 font-mono text-[0.8125rem] text-muted-foreground">
-                    {dateTime(run.created_at) || "—"}
-                    {run.shown_count < run.file_count && ` · ${run.file_count} in the whole run`}
-                  </p>
-
-                  <ul className="mt-1.5 flex flex-col gap-0.5">
-                    {run.files.slice(0, 6).map((file) => (
-                      <li
-                        key={file.relative_path}
-                        className="flex items-center gap-2 text-[0.8125rem]"
-                      >
-                        {file.code && (
-                          <span className="flex-none font-mono text-[0.8125rem] font-medium text-brand-hover">
-                            {file.code}
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1 truncate text-foreground-2">
-                          {baseName(file.relative_path)}
-                        </span>
-                        <span className="flex-none font-mono text-[0.8125rem] text-muted-foreground">
-                          {formatBytes(file.file_size)}
-                        </span>
-                      </li>
-                    ))}
-                    {run.files.length > 6 && (
-                      <li className="text-[0.8125rem] text-muted-foreground">
-                        and {run.files.length - 6} more
-                      </li>
-                    )}
-                  </ul>
-
-                  {run.status === "files_removed" ? (
-                    <p className="mt-2 text-[0.8125rem] text-muted-foreground">
-                      The saved copies were deleted — only the record is left.
-                    </p>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={Boolean(restoringId)}
-                      onClick={() => onRestore(run)}
-                      className="mt-2 h-6 w-full px-2 text-[0.8125rem]"
-                    >
-                      <IconRestore className="mr-1.5 size-3.5" />
-                      {restoringId === run.backup_id ? "Restoring…" : "Restore this version"}
-                    </Button>
-                  )}
-                </div>
-              ))}
-              <p className="text-[0.8125rem] text-muted-foreground">
-                Restoring shows you the exact library file it replaces first, and saves that file
-                before overwriting it. Pinning, retention and deleting live on the{" "}
-                <Link to="/backups" className="underline underline-offset-2 hover:text-foreground">
-                  Backups page
-                </Link>
-                .
-              </p>
-            </>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function baseName(path: string): string {
-  const parts = path.split("/");
-  return parts[parts.length - 1] || path;
 }
 
 function MisplacedWarning({ count, onRepair }: { count: number; onRepair: () => void }) {

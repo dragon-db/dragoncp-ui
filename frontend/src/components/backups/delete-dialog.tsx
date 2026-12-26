@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { IconAlertTriangle, IconPinFilled, IconTrash } from "@tabler/icons-react";
+import { IconFlask, IconPinFilled, IconRestore, IconStack2, IconTrash } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -13,54 +12,44 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatBytes } from "@/lib/explore-format";
 import { FullPath } from "@/components/layout/full-path";
-import { RealDataWarning } from "@/components/backups/real-data-warning";
 import type { DeleteCandidate, DeletePreview } from "@/lib/backup-types";
 import { dateTime } from "@/lib/time";
 
 /**
  * The confirmation for reclaiming space.
  *
- * Deleting a version is the one action on this page with no undo — those files
- * are the last copy of it — so it leads with the count and the size, and never
- * quietly takes a pinned version.
- *
- * It also names the files. This dialog used to show a friendly label and a
- * number, which asked an operator to authorise a permanent deletion without
- * ever being shown what leaves the disk: "Show · Season 1 · Episode 2" matches
- * every copy of that episode, and the one being deleted is a specific file in a
- * specific folder.
+ * Deleting a version has no undo, so the count, size and exact paths on disk
+ * are always shown before anything happens.
  */
 
 const LISTED = 100;
 
 function CandidateRow({ candidate }: { candidate: DeleteCandidate }) {
-  // Never assumed present. A server that has not been restarted since the file
-  // detail was added answers without it, and this dialog guards a deletion with
-  // no undo — falling back to the capture folder tells the operator less, but
-  // crashing tells them nothing and strands the action entirely.
   const files = candidate.files ?? [];
   const media = files.filter((file) => file.is_media);
   const sidecars = files.length - media.length;
 
   return (
-    <li className="border-b border-border/50 px-3.5 py-3 last:border-b-0">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="min-w-0 text-[12.5px] font-medium break-all">{candidate.display}</span>
+    <li className="border-b border-border/60 px-4 py-3.5 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="min-w-0 text-[14px] font-semibold break-words text-foreground">
+          {candidate.display}
+        </span>
         {candidate.pinned && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-brand/40 bg-brand/15 px-1.5 text-[9px] font-bold text-brand-foreground uppercase">
-            <IconPinFilled className="size-2.5" />
+          <span className="inline-flex items-center gap-1 rounded-full border border-brand/40 bg-brand/15 px-2 py-0.5 text-[11.5px] font-semibold text-brand-foreground">
+            <IconPinFilled className="size-3" />
             Pinned
           </span>
         )}
-        <span className="ml-auto flex-none font-mono text-[10.5px] text-muted-foreground tabular-nums">
+        <span className="ml-auto flex-none font-mono text-[13px] text-foreground-2 tabular-nums">
           {formatBytes(candidate.total_size)}
         </span>
       </div>
-      <div className="mt-0.5 text-[11px] text-muted-foreground">
-        kept {dateTime(candidate.captured_at) || "—"}
+      <div className="mt-0.5 text-[13px] text-foreground-2">
+        Kept {dateTime(candidate.captured_at) || "—"}
       </div>
 
-      <div className="mt-2 space-y-2">
+      <div className="mt-2.5 space-y-2.5 rounded-lg border border-border/70 bg-well/60 p-3">
         {media.map((file) => (
           <FullPath
             key={file.relative_path}
@@ -73,8 +62,6 @@ function CandidateRow({ candidate }: { candidate: DeleteCandidate }) {
             tone="danger"
           />
         ))}
-        {/* Where it came from. The library keeps its current file either way —
-            this says which episode the deleted copy was a copy OF. */}
         {media.map(
           (file) =>
             file.original_path && (
@@ -85,9 +72,6 @@ function CandidateRow({ candidate }: { candidate: DeleteCandidate }) {
               />
             )
         )}
-        {/* Keyed on the media files, not on the file list: a version holding
-            only sidecars has files but nothing above would draw a path, and the
-            confirmation would name no location at all. */}
         {!media.length && (
           <FullPath
             label="Deleting from the backup disk"
@@ -96,7 +80,7 @@ function CandidateRow({ candidate }: { candidate: DeleteCandidate }) {
           />
         )}
         {sidecars > 0 && (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[13px] text-foreground-2">
             and {sidecars} sidecar file{sidecars === 1 ? "" : "s"} in the same folder
           </p>
         )}
@@ -111,9 +95,7 @@ type DeleteDialogProps = {
   preview: DeletePreview | null;
   loading: boolean;
   submitting: boolean;
-  /** What was selected, in words: "3 versions", "everything in 2 items". */
   scope: string;
-  /** Test mode is on — the one state in which this dialog needs to say it is real. */
   testMode: boolean;
   onConfirm: () => void;
 };
@@ -121,29 +103,13 @@ type DeleteDialogProps = {
 export function DeleteDialog({ open, onOpenChange, ...body }: DeleteDialogProps) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      {/*
-        The width classes carry the same `data-[size=…]` prefix the base uses.
-        Without it a plain `sm:max-w-2xl` never applies: the base sets
-        `data-[size=default]:sm:max-w-sm`, which is the more specific selector
-        AND a different key to tailwind-merge, so the caller's width is dropped.
-        This dialog was already losing that argument — it asked for `sm:max-w-lg`
-        and rendered at `sm:max-w-sm`, which is why a list of paths had nowhere
-        to go.
-      */}
-      <AlertDialogContent className="flex max-h-[85vh] flex-col data-[size=default]:max-w-[calc(100vw-2rem)] data-[size=default]:sm:max-w-2xl">
+      <AlertDialogContent className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden bg-card p-0 text-sm data-[size=default]:max-w-[calc(100vw-2rem)] max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none max-sm:data-[size=default]:max-w-full data-[size=default]:sm:max-w-2xl">
         <DeleteDialogBody {...body} />
       </AlertDialogContent>
     </AlertDialog>
   );
 }
 
-/**
- * Everything inside the dialog, as its own component so the test-mode tick
- * starts unticked every time. The content unmounts when the dialog closes, and
- * the page closes it by clearing its selection rather than through the
- * dialog — state held one level up would carry yesterday's tick into today's
- * deletion.
- */
 function DeleteDialogBody({
   preview,
   loading,
@@ -152,172 +118,188 @@ function DeleteDialogBody({
   testMode,
   onConfirm,
 }: Omit<DeleteDialogProps, "open" | "onOpenChange">) {
-  const [acknowledged, setAcknowledged] = useState(false);
-  // No preview counts as nothing to do, not as something to do. The optional
-  // chain made a failed or absent preview leave the button enabled, so a
-  // permanent deletion could be confirmed against numbers that never arrived.
   const nothingToDo = !loading && !preview?.count;
   const shown = (preview?.captures ?? []).slice(0, LISTED);
   const beyondListed = (preview?.count ?? 0) - shown.length;
   const beyondDetailed = shown.length - (preview?.detailed ?? shown.length);
-  const blockedByTestMode = testMode && !acknowledged;
 
   return (
     <>
-      <AlertDialogHeader>
-        <AlertDialogTitle>Delete {scope}?</AlertDialogTitle>
-        <AlertDialogDescription className="text-[12.5px]">
+      <AlertDialogHeader className="shrink-0 place-items-start gap-1.5 border-b border-border bg-sidebar px-5 pt-5 pb-4 text-left max-sm:px-4 max-sm:pt-4 max-sm:pb-3">
+        <AlertDialogTitle className="font-display text-lg font-semibold">
+          Delete {scope}?
+        </AlertDialogTitle>
+        <AlertDialogDescription className="text-[14px] text-pretty text-foreground-2">
           {loading
-            ? "Working out what this would remove…"
+            ? "Calculating files to remove…"
             : nothingToDo
               ? "Nothing would be removed."
-              : `This permanently removes ${preview?.count ?? 0} stored version(s) from the backup disk, freeing ${formatBytes(preview?.total_size)}. Your media library is not touched, and this cannot be undone.`}
+              : testMode
+                ? `Test mode: rehearses removing ${preview?.count ?? 0} backup(s) (${formatBytes(preview?.total_size)}). Nothing is deleted.`
+                : `Permanently deletes ${preview?.count ?? 0} backup(s) from the backup disk, freeing ${formatBytes(preview?.total_size)}. Library files are untouched. This cannot be undone.`}
         </AlertDialogDescription>
       </AlertDialogHeader>
 
-      {testMode && !nothingToDo && (
-        <RealDataWarning
-          consequence="delete real backups"
-          acknowledgement="I understand these backups are deleted for real"
-          acknowledged={acknowledged}
-          onAcknowledge={setAcknowledged}
-        />
-      )}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4 max-sm:px-4 max-sm:py-3.5">
+        {testMode && !nothingToDo && !loading && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[13px] text-amber-200">
+            <IconFlask className="mt-0.5 size-4 flex-none text-amber-400" />
+            <span className="text-pretty">
+              Test mode: backups stay on disk and the rehearsal is recorded as a run.
+            </span>
+          </div>
+        )}
 
-      {loading ? (
-        <div className="space-y-2">
-          {[0, 1, 2].map((row) => (
-            <Skeleton key={row} className="h-16 w-full" />
-          ))}
-        </div>
-      ) : (
-        <>
-          {(preview?.skipped_pinned ?? 0) > 0 && (
-            <div className="flex items-start gap-2 rounded-lg border border-brand/35 bg-brand/[0.08] px-3 py-2 text-[12px] text-brand-foreground">
-              <IconPinFilled className="mt-px size-3.5 flex-none" />
-              <span>
-                {preview!.skipped_pinned} pinned version(s) will be left alone. Unpin them first if
-                you want them gone.
-              </span>
-            </div>
-          )}
+        {loading ? (
+          <div className="space-y-2.5">
+            {[0, 1, 2].map((row) => (
+              <Skeleton key={row} className="h-20 w-full rounded-lg" />
+            ))}
+          </div>
+        ) : (
+          <>
+            {(preview?.skipped_pinned ?? 0) > 0 && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-brand/35 bg-brand/10 px-3.5 py-2.5 text-[13px] text-brand-foreground">
+                <IconPinFilled className="mt-0.5 size-4 flex-none text-brand-hover" />
+                <span>
+                  {preview!.skipped_pinned} pinned backup(s) will be skipped. Unpin them first to
+                  delete.
+                </span>
+              </div>
+            )}
 
-          {shown.length > 0 && (
-            <ul className="min-h-0 flex-1 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border">
-              {shown.map((candidate) => (
-                <CandidateRow key={candidate.capture_id} candidate={candidate} />
-              ))}
-            </ul>
-          )}
+            {shown.length > 0 && (
+              <ul className="divide-y divide-border/60 rounded-xl border border-border bg-background/50">
+                {shown.map((candidate) => (
+                  <CandidateRow key={candidate.capture_id} candidate={candidate} />
+                ))}
+              </ul>
+            )}
 
-          {/* Both limits are stated. A list that silently stops reads as the
-              whole set, and the total above would then look wrong. */}
-          {beyondListed > 0 && (
-            <p className="text-[11px] text-muted-foreground">
-              …and {beyondListed} more version(s) not listed here, all included in the total above.
-            </p>
-          )}
-          {beyondDetailed > 0 && (
-            <p className="text-[11px] text-muted-foreground">
-              File paths are shown for the first {preview?.detailed} version(s).
-            </p>
-          )}
-        </>
-      )}
+            {beyondListed > 0 && (
+              <p className="text-[13px] text-foreground-2">
+                …and {beyondListed} more backup(s) not listed, included in the total above.
+              </p>
+            )}
+            {beyondDetailed > 0 && (
+              <p className="text-[13px] text-foreground-2">
+                File paths shown for the first {preview?.detailed} backup(s).
+              </p>
+            )}
+          </>
+        )}
+      </div>
 
-      <AlertDialogFooter className="gap-2">
-        <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
+      <AlertDialogFooter className="mx-0 mb-0 shrink-0 gap-2 rounded-none border-t border-border bg-sidebar/80 px-5 py-3.5 max-sm:flex-row max-sm:items-center max-sm:px-4 max-sm:py-3">
+        <AlertDialogCancel
+          disabled={submitting}
+          className="h-9 text-[13.5px] max-sm:h-11 max-sm:flex-1"
+        >
+          Cancel
+        </AlertDialogCancel>
         <Button
-          variant="destructive"
-          disabled={loading || submitting || nothingToDo || blockedByTestMode}
+          variant={testMode ? "default" : "destructive"}
+          disabled={loading || submitting || nothingToDo}
           onClick={onConfirm}
+          className="h-9 text-[13.5px] max-sm:h-11 max-sm:flex-1"
         >
           <IconTrash className="size-4" />
-          {submitting ? "Deleting…" : `Delete ${formatBytes(preview?.total_size)}`}
+          {submitting
+            ? testMode
+              ? "Rehearsing…"
+              : "Deleting…"
+            : testMode
+              ? "Rehearse delete"
+              : `Delete ${formatBytes(preview?.total_size)}`}
         </Button>
       </AlertDialogFooter>
     </>
   );
 }
 
-/**
- * The strip that appears once anything is ticked.
- *
- * Says what it will delete, not just how many things are ticked. The page has
- * two selections that mean different things — whole items in the list, and
- * specific versions in the inspector — and a bar reading "5 selected" over a
- * permanent deletion does not say which.
- */
+/** The strip that appears once anything is ticked. */
 export function SelectionBar({
   count,
   noun,
   onDelete,
   onClear,
+  onRestore,
+  onKeepNewest,
+  restoreLabel,
+  restoring = false,
   docked = true,
 }: {
   count: number;
-  /** What one of them is: "item", "version". */
   noun: string;
   onDelete: () => void;
   onClear: () => void;
-  /**
-   * Fixed above the mobile navigation. False inside a sheet, which scrolls in
-   * its own right and where a viewport-docked bar would float over the page
-   * behind it.
-   */
+  onRestore?: () => void;
+  /** Opens "keep the newest N, delete older" for what is ticked. */
+  onKeepNewest?: () => void;
+  restoreLabel?: string;
+  restoring?: boolean;
   docked?: boolean;
 }) {
   if (count === 0) return null;
   return (
-    /*
-     * Docked to the viewport on a phone, sticky within its card from `lg` up.
-     *
-     * `sticky bottom-0` only pins against a scrolling ancestor. On mobile the
-     * card flows with the page instead of being height-constrained, so the bar
-     * sat at the very bottom of a long list — you could tick five items and the
-     * action to do anything with them was a screen and a half away.
-     */
     <div
       className={
         docked
-          ? "fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-40 flex flex-wrap items-center gap-2 border-y border-border bg-card/95 px-4 py-2.5 backdrop-blur-md lg:sticky lg:inset-x-auto lg:bottom-0 lg:z-20 lg:border-y-0 lg:border-t"
-          : "sticky bottom-0 z-20 flex flex-wrap items-center gap-2 border-t border-border bg-card/95 px-4 py-2.5 backdrop-blur-md"
+          ? "fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-40 flex flex-wrap items-center gap-2.5 border-y border-border bg-elevated/95 px-4 py-3 shadow-lg backdrop-blur-md lg:sticky lg:inset-x-auto lg:bottom-0 lg:z-20 lg:border-y-0 lg:border-t lg:shadow-none"
+          : "sticky bottom-0 z-20 flex flex-wrap items-center gap-2.5 border-t border-border bg-elevated/95 px-5 py-3 backdrop-blur-md"
       }
     >
-      <span className="text-[12.5px] font-medium">
+      <span className="text-[14px] font-semibold text-foreground">
         {count} {noun}
         {count === 1 ? "" : "s"} selected
       </span>
-      <div className="ml-auto flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={onClear}>
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onClear}
+          className="h-9 text-[13.5px] max-sm:h-11"
+        >
           Clear
         </Button>
-        <Button variant="destructive" size="sm" onClick={onDelete}>
+        {onRestore && (
+          <Button
+            size="sm"
+            onClick={onRestore}
+            disabled={restoring}
+            className="h-9 text-[13.5px] max-sm:h-11"
+          >
+            <IconRestore className="size-4" />
+            {restoreLabel ?? `Restore ${count}`}
+          </Button>
+        )}
+        {onKeepNewest && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onKeepNewest}
+            title="Of each movie or episode ticked, keep the newest and delete the older ones"
+            className="h-9 text-[13.5px] max-sm:h-11"
+          >
+            <IconStack2 className="size-4" />
+            Keep newest…
+          </Button>
+        )}
+        <Button
+          variant="destructive"
+          size="sm"
+          onClick={onDelete}
+          className="h-9 text-[13.5px] max-sm:h-11"
+        >
           <IconTrash className="size-4" />
-          Delete {count} {noun}
-          {count === 1 ? "" : "s"}
+          Delete {count}
+          <span className="max-sm:hidden">
+            {" "}
+            {noun}
+            {count === 1 ? "" : "s"}
+          </span>
         </Button>
       </div>
     </div>
-  );
-}
-
-/** Shown on the unidentified section — the least painful thing to lose. */
-export function ClearUnsortedButton({
-  count,
-  size,
-  onClick,
-  busy,
-}: {
-  count: number;
-  size: number;
-  onClick: () => void;
-  busy: boolean;
-}) {
-  return (
-    <Button variant="outline" size="sm" onClick={onClick} disabled={busy}>
-      <IconAlertTriangle className="size-4" />
-      {busy ? "Removing…" : `Delete all ${count} (${formatBytes(size)})`}
-    </Button>
   );
 }

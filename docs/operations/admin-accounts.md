@@ -243,7 +243,7 @@ Behind a reverse proxy the address is taken from the first entry of `X-Forwarded
 
 ## Automated actors
 
-Most of what this application does is not started by a person: download-manager webhooks queue syncs, the scheduler batches seasons, retention prunes old restore points, simulations create their own traffic. `actor.py` gives all of it a name so none of it is recorded as anonymous.
+Most of what this application does is not started by a person: download-manager webhooks queue syncs, the scheduler batches seasons, auto-delete removes old kept versions, simulations create their own traffic. `actor.py` gives all of it a name so none of it is recorded as anonymous.
 
 Every action has an actor, and an actor is one of three kinds:
 

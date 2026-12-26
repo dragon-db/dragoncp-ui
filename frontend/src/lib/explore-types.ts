@@ -225,39 +225,6 @@ export interface ExploreDryRun {
   report: ExploreDryRunReport;
 }
 
-/** A copy that was moved aside before a sync overwrote or removed it. */
-export interface ExploreBackupFile {
-  relative_path: string;
-  original_path: string;
-  file_size: number;
-  modified_time: number;
-  season: number | null;
-  episode: number | null;
-  /** `S04E03`, or null for artwork and metadata that carry no episode. */
-  code: string | null;
-  context_display: string | null;
-}
-
-export interface ExploreBackupRun {
-  backup_id: string;
-  transfer_id: string;
-  media_type: string;
-  folder_name: string;
-  season_name: string | null;
-  backup_path: string;
-  dest_path: string;
-  status: string;
-  created_at: string;
-  restored_at: string | null;
-  /** Totals for the whole run, which may span more than the season shown. */
-  file_count: number;
-  total_size: number;
-  /** Totals for what is shown here, after narrowing to this season. */
-  shown_count: number;
-  shown_size: number;
-  files: ExploreBackupFile[];
-}
-
 /** A copy of the same episode or film already sitting where it belongs. */
 export interface ExploreRepairRival {
   relative_path: string;

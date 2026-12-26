@@ -117,7 +117,8 @@ What asks:
 
 | What happened | Where it says so |
 | --- | --- |
-| A sync completed (webhook, auto-scanner, manual, Explore, restore, retry) | Lines on the sync's **Finish** stage |
+| A sync completed (webhook, auto-scanner, manual, Explore, retry) | Lines on the sync's **Finish** stage |
+| A restore or an Undo put a file into a library | A record on the Backup Engine run's **Finish** stage |
 | A file was uploaded in Explore (Local): video, subtitle, picture, any kind | The upload's result line |
 | **Edit tracks** changed a video file, or **Undo** put one back | The end of the edit's summary |
 
@@ -187,14 +188,15 @@ plays nor a page open.
 
 **When it is asked.** A sync asks before it is queued, once more when its
 copy is about to start after waiting in the queue or being paused, and again
-before old versions are moved after the copy. An Explore plan asks before any
-of its files move. A restore asks when it is started and again before each
-file is replaced, and is refused, not held.
+before old versions are moved after the copy (that last question is the
+Backup Engine's). An Explore plan asks before it is queued, and the Backup
+Engine asks again before it moves what the plan replaced. A restore and an
+Undo ask before anything moves, and are refused, not held.
 
 What the sync does with each answer, the moments it asks, and what Go now
 does are in [the sync engine's safety check](../sync-engine/README.md#5-safety-check--dry-run-first)
 and [its queue](../sync-engine/README.md#6-queue--wait-for-a-turn); restores are
-in [backups](../backups/README.md#5-restore).
+in [the Backup Engine](../backup-engine/README.md#restore-is-a-swap).
 All of it is between DragonCP and Jellyfin on the media server; the remote
 server is not asked anything while a sync waits.
 

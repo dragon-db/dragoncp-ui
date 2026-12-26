@@ -24,6 +24,8 @@ export interface FileEntry {
   items: number | null;
   modified: string | null;
   video: boolean;
+  /** Every episode a video holds, as the server reads its name: `["S01E01", "S01E02"]`. */
+  episodes?: string[];
   /** A poster, backdrop or thumbnail: a file the Local view can show. */
   picture: boolean;
   /** What a move to another disk left behind when it was cut short. */

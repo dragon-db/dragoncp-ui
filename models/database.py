@@ -689,6 +689,7 @@ class DatabaseManager:
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_placeholder '
                      'ON media_file (media_type) WHERE placeholder = 1')
         self._mark_placeholders(conn)
+        self._align_episode_reading(conn)
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_title '
                      'ON media_file (media_title_id, season, episode)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_media_file_slot ON media_file (slot_key)')
@@ -763,6 +764,54 @@ class DatabaseManager:
             flag = 1 if names_placeholder(row[1]) else 0
             if flag != row[2]:
                 conn.execute('UPDATE media_file SET placeholder = ? WHERE id = ?', (flag, row[0]))
+
+    @staticmethod
+    def _align_episode_reading(conn):
+        """Bring what was stored from a file's name in line with how names are read.
+
+        A number that starts an episode's title is no second episode (2.4.6).
+        Rows written before that may say otherwise, in two places:
+
+        - `media_file.episode_last`: a kept version of an episode in between
+          would be linked to the wrong library file. The links already made to
+          such a row are cleared, and the next index check makes them again.
+        - `backup_capture_key`: a kept version would count as a version of an
+          episode it does not hold, and "keep the newest N" would count it.
+
+        Only rows that name more than one episode are read.
+        """
+        from services.explore.identity import parse_episode_keys, season_number_from_folder
+        rows = conn.execute(
+            'SELECT id, rel_path, episode_last FROM media_file WHERE episode_last IS NOT NULL'
+        ).fetchall()
+        for row in rows:
+            parts = (row[1] or '').replace('\\', '/').split('/')
+            hint = season_number_from_folder(parts[1]) if len(parts) >= 3 else None
+            keys = parse_episode_keys(parts[-1], hint)
+            last = keys[-1].episode if len(keys) > 1 else None
+            if last != row[2]:
+                conn.execute('UPDATE media_file SET episode_last = ? WHERE id = ?', (last, row[0]))
+                conn.execute('UPDATE backup_capture_file SET media_file_id = NULL '
+                             'WHERE media_file_id = ?', (row[0],))
+
+        several = conn.execute(
+            'SELECT capture_id FROM backup_capture_key GROUP BY capture_id HAVING COUNT(*) > 1'
+        ).fetchall()
+        for (capture_id,) in several:
+            own = conn.execute('SELECT slot_key, season_number FROM backup_capture '
+                               'WHERE capture_id = ?', (capture_id,)).fetchone()
+            names = [(r[0] or '').replace('\\', '/').rsplit('/', 1)[-1] for r in conn.execute(
+                'SELECT relative_path FROM backup_capture_file '
+                'WHERE capture_id = ? AND is_media = 1', (capture_id,)).fetchall()]
+            if not own or not names:
+                continue
+            held = {str(key) for name in names for key in parse_episode_keys(name, own[1])}
+            for (slot_key,) in conn.execute(
+                    'SELECT slot_key FROM backup_capture_key WHERE capture_id = ?',
+                    (capture_id,)).fetchall():
+                if slot_key != own[0] and (slot_key or '').rsplit('|', 1)[-1] not in held:
+                    conn.execute('DELETE FROM backup_capture_key '
+                                 'WHERE capture_id = ? AND slot_key = ?', (capture_id, slot_key))
 
     def _create_title_tables(self, conn):
         """Renames from Explore (TASK-028): titles, where they came from, who ran what."""
@@ -969,6 +1018,147 @@ class DatabaseManager:
                 checked_at TEXT NOT NULL
             )
         ''')
+
+    def _create_backup_engine_tables(self, conn):
+        """The Backup Engine's memory: every run through the backup flow.
+
+        One `backup_run` is one pass: a sync's old files being kept, a restore,
+        an undo, an auto-delete sweep. `backup_run_stage` holds where each of
+        the seven stages got to and why. `backup_run_event` is the records: a
+        fixed event name, an outcome (ok / failed / skipped) and the facts.
+        `backup_run_item` has one row per FILE the run touched: its library,
+        its exact path inside it, title, season and episode, and where it
+        went. That table is both halves of every swap, which is what makes a
+        restore undoable.
+        """
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS backup_run (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT UNIQUE NOT NULL,
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                current_stage TEXT,
+                outcome TEXT,
+                outcome_message TEXT,
+                label TEXT,
+                library TEXT,
+                title TEXT,
+                season_number INTEGER,
+                media_title_id INTEGER,
+                source_ref TEXT,
+                transfer_id TEXT,
+                sync_run_id TEXT,
+                parent_run_id TEXT,
+                undone_by_run_id TEXT,
+                requested_by_kind TEXT,
+                requested_by_name TEXT,
+                requested_by_account_id INTEGER,
+                rehearsal INTEGER NOT NULL DEFAULT 0,
+                expected_files INTEGER NOT NULL DEFAULT 0,
+                actual_files INTEGER NOT NULL DEFAULT 0,
+                failed_files INTEGER NOT NULL DEFAULT 0,
+                skipped_files INTEGER NOT NULL DEFAULT 0,
+                bytes_moved INTEGER NOT NULL DEFAULT 0,
+                options TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS backup_run_stage (
+                run_id TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT,
+                detail TEXT,
+                started_at TEXT,
+                finished_at TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (run_id, stage)
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS backup_run_event (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                event TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                reason TEXT,
+                level TEXT NOT NULL DEFAULT 'info',
+                message TEXT NOT NULL,
+                data TEXT,
+                created_at TEXT NOT NULL
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS backup_run_item (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'planned',
+                reason TEXT,
+                library TEXT,
+                library_path TEXT,
+                title TEXT,
+                season_number INTEGER,
+                episode_number INTEGER,
+                role TEXT,
+                size INTEGER,
+                from_path TEXT,
+                to_path TEXT,
+                capture_id TEXT,
+                method TEXT,
+                placed_size INTEGER,
+                placed_mtime INTEGER,
+                data TEXT,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_state ON backup_run(state)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_kind ON backup_run(kind, id DESC)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_transfer ON backup_run(transfer_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_title '
+                     'ON backup_run(library, title, season_number)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_event_run '
+                     'ON backup_run_event(run_id, id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_event_name '
+                     'ON backup_run_event(event, outcome)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_item_run '
+                     'ON backup_run_item(run_id, seq)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_run_item_capture '
+                     'ON backup_run_item(capture_id)')
+
+        # What each kept version and each kept file IS, written by the engine.
+        # `run_id` and `origin` say which run made the version and which part
+        # of DragonCP asked. `swap` holds, for a version a restore pushed out,
+        # the details of the version that took its place (so Undo can give it
+        # its old place, date and pin back). Per file: the exact path it had
+        # inside its library, what it is, and its season and episode.
+        self._ensure_column(conn, 'backup_capture', 'run_id', "TEXT")
+        self._ensure_column(conn, 'backup_capture', 'origin', "TEXT")
+        self._ensure_column(conn, 'backup_capture', 'swap', "TEXT")
+        self._ensure_column(conn, 'backup_capture_file', 'library_path', "TEXT")
+        self._ensure_column(conn, 'backup_capture_file', 'role', "TEXT")
+        self._ensure_column(conn, 'backup_capture_file', 'season_number', "INTEGER")
+        self._ensure_column(conn, 'backup_capture_file', 'episode_number', "INTEGER")
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_capture_run ON backup_capture(run_id)')
+
+        # The links of the index (2.4.6). `checked_at`: when this version's
+        # folder was last compared with its row. Per file: the row of the
+        # media file index it stands behind (this database's own id), whether
+        # its library path was written down when it was kept ('recorded') or
+        # worked out afterwards from the folder it sits in ('derived'), and
+        # its quick fingerprint, which is what proves "same as the file in
+        # the library".
+        self._ensure_column(conn, 'backup_capture', 'checked_at', "TEXT")
+        self._ensure_column(conn, 'backup_capture_file', 'media_file_id', "INTEGER")
+        self._ensure_column(conn, 'backup_capture_file', 'path_source', "TEXT")
+        self._ensure_column(conn, 'backup_capture_file', 'quick_hash', "TEXT")
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_backup_capture_file_media '
+                     'ON backup_capture_file(media_file_id)')
 
     def _create_sync_engine_tables(self, conn):
         """The sync engine's memory: every pass through the pipeline, stage by stage.
@@ -1742,6 +1932,7 @@ class DatabaseManager:
 
             self._create_title_tables(conn)
             self._create_sync_engine_tables(conn)
+            self._create_backup_engine_tables(conn)
             self._create_jellyfin_tables(conn)
             self._create_seerr_tables(conn)
             self._create_media_edit_tables(conn)

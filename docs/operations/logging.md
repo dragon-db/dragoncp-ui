@@ -259,8 +259,9 @@ stages.
 
 A transfer id names the kind of sync that made it: `series_webhook_...` (a
 Sonarr batch), `webhook_...` (Radarr), `transfer_...` (a press of Sync),
-`scanner_...` (the auto-scanner), and `explore_...`, `restore_...` and
-`simulation_...`; a restart keeps the id of the transfer it retries. Before
+`scanner_...` (the auto-scanner), and `explore_...` and `simulation_...`
+(a `restore_...` id is a restore from before 2.4.6; a restore is a Backup
+Engine run now, with a run id of its own); a restart keeps the id of the transfer it retries. Before
 2.3.0 a webhook's transfer id embedded the notification id, so grepping a
 notification id found its transfer; it no longer does - use the lookup above.
 

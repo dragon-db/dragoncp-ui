@@ -16,7 +16,7 @@ from env_flags import test_mode_enabled
 
 # Import services
 from services.backups import BackupsService
-from services.backups.layout import BackupPathNotConfigured
+from services.backups.layout import BackupFolderGone, BackupPathNotConfigured
 from services.transfer_service import TransferService
 from services.notification_service import NotificationService
 from services.webhook_service import WebhookService
@@ -25,9 +25,11 @@ from services.media_index import MediaIndex
 from services.scheduler import SchedulerService
 from services.alert_service import AlertService
 from services.sync_engine.engine import SyncEngine
-from services.sync_engine.replacements import carry_out as carry_out_replacements
+from services.backup_engine.engine import BackupEngine
+from services.backup_engine.intake import WATCHED as LEFT_WATCHED
 from models.alert import AlertStore
 from models.sync_run import SyncRunStore
+from models.backup_run import BackupRunStore
 from services.sync_logger import log_sync, log_validation, log_state_change
 from services.queue_manager import QueueManager
 from services.path_service import PathService
@@ -82,6 +84,12 @@ class TransferCoordinator:
             config, db_manager, self.capture_model, self.transfer_model,
             socketio=socketio, coordinator=self, settings=self.settings_service,
         )
+        # The Backup Engine: the one door for everything that keeps a file,
+        # puts one back or deletes a kept version. `self.backups` is the tree
+        # and its index; only the engine changes them.
+        self.backup_engine = BackupEngine(
+            BackupRunStore(db_manager), self.backups, config, coordinator=self,
+            settings=self.settings_service, socketio=socketio, db_manager=db_manager)
         # The transfer server on the remote host — the fast route past SSH's own
         # speed limit. Built here rather than in the application so that the
         # transfers and the Settings panel share ONE instance: it caches the
@@ -119,6 +127,8 @@ class TransferCoordinator:
                                         config, alerts=self.alerts)
         self.scheduler = SchedulerService(db_manager, alerts=self.alerts)
         for job in self.auto_scanner.jobs():
+            self.scheduler.register(job)
+        for job in self.backup_engine.scheduler_jobs():
             self.scheduler.register(job)
         self.alerts.scheduler = self.scheduler
         self.queue_manager.set_coordinator(self)
@@ -162,6 +172,12 @@ class TransferCoordinator:
         # queued transfer — which recovery would then take for one a restart
         # cut off. So the engine looks before anything is allowed to move.
         self.sync_engine.start()
+        # Then the Backup Engine closes what the restart cut short and picks
+        # up what an ended copy left in its tray.
+        try:
+            self.backup_engine.start()
+        except Exception as error:  # noqa: BLE001 - start-up must survive this
+            print(f"⚠️  The Backup Engine could not start its housekeeping: {error}")
         for transfer_id in self._resumed_transfer_ids or []:
             self._watch(transfer_id)
         # Half-copied pieces of old failed copies that nobody retried.
@@ -336,7 +352,7 @@ class TransferCoordinator:
             if backup_dir is None:
                 self.transfer_model.update(transfer_id, {
                     'status': 'failed',
-                    'progress': (
+                    'progress': self._why_no_staging(
                         'BACKUP_PATH is not configured. Set it before syncing — a '
                         'sync can replace or delete files, and without a backup '
                         'location those copies cannot be recovered.'
@@ -424,37 +440,20 @@ class TransferCoordinator:
 
     def _record_what_changed(self, transfer_id: str, status: str) -> None:
         """
-        File what a finished transfer displaced into Backups, then write its
-        files into the master media table. Both read the destination folder,
-        so this runs before the folder is given to the next transfer. Neither
-        step can fail the transfer.
+        Hand what a finished transfer replaced to the Backup Engine, then write
+        its files into the master media table. Both read the destination
+        folder, so this runs before the folder is given to the next transfer.
+        Neither step can fail the transfer.
         """
-        # First, the old versions of what just arrived: moved into the same
-        # staging folder rsync's --backup-dir fills, so the sorting below
-        # files them into Backups with everything else.
-        if status == 'completed':
-            try:
-                self._replace_old_versions(transfer_id)
-            except Exception as re:  # noqa: BLE001 - the copy already succeeded
-                print(f"⚠️  Could not replace old versions for {transfer_id}: {re}")
-
-        # File whatever this transfer displaced into the backup tree,
-        # index it, and apply retention. A transfer that displaced
-        # nothing finds an empty staging folder and creates nothing.
         try:
-            summary = self.backups.sort_after_transfer(transfer_id)
-            if summary.get('captures'):
-                print(
-                    f"💾 Backed up {summary['files']} file(s) into "
-                    f"{summary['captures']} version(s)"
-                )
-            for error in summary.get('errors', []):
-                print(f"⚠️  Backup sorting: {error}")
-        except Exception as be:
-            print(f"⚠️  Backup sorting error for {transfer_id}: {be}")
+            self._settle_backups(transfer_id, status)
+        except Exception as be:  # noqa: BLE001 - the copy already ended
+            print(f"⚠️  Backup Engine error for {transfer_id}: {be}")
+            import traceback
+            traceback.print_exc()
 
         # The master media table: what this transfer put here, replaced or
-        # removed. After the backup sorting, so each line can point at the
+        # removed. After the Backup Engine, so each line can point at the
         # copy Backups kept. Reads only the local folder.
         if status == 'completed':
             try:
@@ -464,54 +463,48 @@ class TransferCoordinator:
             except Exception as fe:
                 print(f"⚠️  File history error for {transfer_id}: {fe}")
 
-    def _replace_old_versions(self, transfer_id: str) -> Dict:
+    def _settle_backups(self, transfer_id: str, status: str) -> Dict:
         """
-        The last step of a folder sync: move the old version of each episode
-        or film that just arrived out of the library and into Backups.
+        The handshake between the two engines, once per ended copy.
+
+        The Sync Engine says WHICH old file each new file replaces: that is its
+        safety check (`services/sync_engine/replacements.py`), made before the
+        copy. The Backup Engine does everything else: it proves each new file
+        arrived, asks who is watching, moves the old files out of the library,
+        files them as versions and applies the auto-delete rule
+        (`BackupEngine.settle_transfer`). What it answers goes back onto the
+        sync, so the sync's own record says what moved and what stayed.
 
         A folder sync copies without --delete, so nothing leaves the library
-        during the copy. What leaves it here is only what the safety check
-        planned (`services/sync_engine/replacements.py`), and each file only
-        once its replacement is on disk. No plan, no backup folder, a copy of
-        named files, a simulation: nothing is moved.
+        during the copy. A copy of named files, a simulation, or one that did
+        not complete has no plan: only what rsync itself displaced is filed.
         """
         transfer = self.transfer_model.get(transfer_id) or {}
         engine = getattr(self, 'sync_engine', None)
-        if engine is None or transfer.get('status') != 'completed':
-            return {}
-        if (transfer.get('is_simulation') or transfer.get('explore_files_from')
-                or transfer.get('operation_type') != 'folder'):
-            return {}
-        plan = engine.replace_plan_for(transfer)
-        if not plan or not plan.get('replaced'):
-            return {}
-        staging = self._staging_dir(transfer_id)
-        if staging is None:
-            # Nowhere safe to keep them, so they stay in the library.
-            return {}
+        plan = None
+        if (engine is not None and status == 'completed'
+                and not transfer.get('is_simulation')
+                and not transfer.get('explore_files_from')
+                and transfer.get('operation_type') == 'folder'):
+            plan = engine.replace_plan_for(transfer)
 
         def say(line: str) -> None:
             self.transfer_model.add_log(transfer_id, line)
 
-        # One more look at who is watching, now that the copy is in: it may
-        # have run long enough for someone to have started one of these since
-        # the sync was let through. A file being watched stays; the next sync
-        # of the folder moves it (`SyncEngine.left_while_watched`).
-        watched = [] if test_mode_enabled() else engine.watched_among(
-            transfer.get('dest_path') or '', [item.get('old') for item in plan['replaced']])
-        waiting = [item for item in plan['replaced'] if item.get('old') in watched]
-        if waiting:
-            plan = dict(plan, replaced=[item for item in plan['replaced']
-                                        if item.get('old') not in watched])
-            for item in waiting:
-                say(f"Left in place, it is being watched: {item.get('old')}")
+        result = self.backup_engine.settle_transfer(transfer_id, status, plan, say)
+        if result.get('versions'):
+            print(f"💾 Backed up {result['files']} file(s) into "
+                  f"{result['versions']} version(s)")
+        for error in result.get('errors', []):
+            print(f"⚠️  Backup Engine: {error}")
+        if not plan or not plan.get('replaced') or engine is None:
+            return result
 
-        result = carry_out_replacements(
-            plan, transfer.get('dest_path') or '', staging,
-            rehearsal=test_mode_enabled(), say=say)
+        # A file being watched stays; the next sync of the folder moves it
+        # (`SyncEngine.left_while_watched`).
+        waiting = [entry['item'] for entry in result.get('left') or []
+                   if entry.get('why') == LEFT_WATCHED and entry.get('item')]
         if waiting:
-            result.setdefault('left', []).extend(
-                {'old': item.get('old'), 'why': 'it is being watched'} for item in waiting)
             engine.left_while_watched(transfer, waiting, plan.get('planned_at'))
         if result.get('moved'):
             print(f"♻️  {transfer_id}: moved {len(result['moved'])} old version(s) to Backups")
@@ -524,6 +517,13 @@ class TransferCoordinator:
             else self._result_line(finished, result)})
         engine.note_replacements(transfer, result)
         return result
+
+    def settle_backups_again(self, transfer_id: str, status: str) -> None:
+        """
+        The end of a copy that a crash cut off before its old files were kept.
+        Asked for by the Backup Engine, with the plan its sync saved.
+        """
+        self._record_what_changed(transfer_id, status)
 
     @staticmethod
     def _result_line(finished: str, result: Dict) -> str:
@@ -776,6 +776,13 @@ class TransferCoordinator:
                 # A queued or paused transfer has no completion watcher, so nothing
                 # else would ever close its run.
                 if before.get('status') in ('queued', 'paused', 'pending'):
+                    # Nor would anything settle what it had already set aside
+                    # or displaced: a paused copy has a tray, and an Explore
+                    # download waits with a list of files to keep.
+                    try:
+                        self._settle_backups(transfer_id, 'cancelled')
+                    except Exception as error:  # noqa: BLE001 - the cancel stands
+                        print(f"⚠️  Backup Engine error for {transfer_id}: {error}")
                     self._hook('on_transfer_finished', transfer_id, 'cancelled')
 
             return result
@@ -883,13 +890,14 @@ class TransferCoordinator:
 
         backup_dir = self._staging_dir(transfer_id)
         if backup_dir is None:
+            why = self._why_no_staging('BACKUP_PATH is not configured; refusing to resume')
             self.transfer_model.update(transfer_id, {
                 'status': 'paused',
-                'progress': 'BACKUP_PATH is not configured; refusing to resume',
+                'progress': why,
                 'paused_at': datetime.now().isoformat(),
             })
             self.queue_manager.unregister_transfer(transfer_id, transfer['dest_path'])
-            return False, 'BACKUP_PATH is not configured; refusing to resume'
+            return False, why
 
         transfer = self.transfer_model.get(transfer_id)
         self._hook('on_transfer_resumed', transfer_id, 'running')
@@ -1007,7 +1015,8 @@ class TransferCoordinator:
         if backup_dir is None:
             self.transfer_model.update(transfer_id, {
                 'status': 'failed',
-                'progress': 'BACKUP_PATH is not configured; refusing to restart',
+                'progress': self._why_no_staging(
+                    'BACKUP_PATH is not configured; refusing to restart'),
                 'end_time': datetime.now().isoformat()})
             self.queue_manager.unregister_transfer(transfer_id, dest_path)
             return False, 'failed'
@@ -1042,13 +1051,23 @@ class TransferCoordinator:
                 # A rehearsal keeps everything inside its sandbox, including
                 # the half-copied file a pause leaves behind.
                 return simulation_staging_dir(transfer_id)
-            return self.backups.staging_dir(transfer_id)
+            return self.backup_engine.tray(transfer_id)
         except BackupPathNotConfigured as error:
             print(f"🛑 {error}")
             return None
         except Exception as error:  # noqa: BLE001
             print(f"🛑 Could not prepare the backup staging directory: {error}")
             return None
+
+    def _why_no_staging(self, otherwise: str) -> str:
+        """Why there is no tray: Backups looks offline, or `otherwise` (not set)."""
+        try:
+            self.backup_engine.tray('any')
+        except BackupFolderGone as error:
+            return str(error)
+        except Exception:  # noqa: BLE001 - only the wording of a refusal
+            pass
+        return otherwise
     
     def get_transfer_status(self, transfer_id: str) -> Optional[Dict]:
         """Get transfer status from database"""
@@ -1128,7 +1147,8 @@ class TransferCoordinator:
         if backup_dir is None:
             self.transfer_model.update(transfer_id, {
                 'status': 'failed',
-                'progress': 'BACKUP_PATH is not configured; refusing to start',
+                'progress': self._why_no_staging(
+                    'BACKUP_PATH is not configured; refusing to start'),
                 'end_time': datetime.now().isoformat(),
             })
             # The sync is told before the folder is handed to the next transfer.
@@ -1232,6 +1252,12 @@ class TransferCoordinator:
                 'progress': row.get('progress') or 'The transfer could not start',
                 'end_time': datetime.now().isoformat(),
             })
+        # No rsync ran, so nothing was replaced. But an Explore download waits
+        # with files it set aside, and they go back now.
+        try:
+            self._settle_backups(transfer_id, 'failed')
+        except Exception as error:  # noqa: BLE001 - the queue must move on
+            print(f"⚠️  Backup Engine error for {transfer_id}: {error}")
         if row.get('sync_run_id') and getattr(self, 'sync_engine', None):
             self._hook('on_transfer_finished', transfer_id, 'failed')
             return
