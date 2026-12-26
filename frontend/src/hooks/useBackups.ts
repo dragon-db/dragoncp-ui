@@ -652,11 +652,17 @@ export function useRetentionPreview() {
   });
 }
 
-/** Run the rule now, by hand. Works even when auto-delete is switched off. */
+/**
+ * Run the rule now, by hand. Works even when auto-delete is switched off.
+ *
+ * `approved` is the list the preview showed. The server removes only those,
+ * and only the ones the rule still chooses: a backup that arrived after the
+ * preview is never removed by this click.
+ */
 export function useRetentionApply() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: RetentionInput) => {
+    mutationFn: async (input: RetentionInput & { approved: string[] }) => {
       const response = await api.post<RetentionRunResult>("/backups/retention/apply", input);
       return response.data;
     },

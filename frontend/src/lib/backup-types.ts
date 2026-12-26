@@ -620,6 +620,8 @@ export interface RetentionRunResult {
   why: string;
   run_id: string | null;
   deleted: string[];
+  /** Chosen by the rule now, but not in the list that was approved. Left alone. */
+  not_previewed?: string[];
   deleted_count: number;
   reclaimed: number;
   errors: string[];

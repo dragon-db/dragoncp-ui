@@ -160,6 +160,18 @@ class BackupRouteTests(unittest.TestCase):
 
     # ---- fixtures ----
 
+    def seen(self, *versions):
+        """What the screen shows for these versions right now, as a delete sends it."""
+        ids = [v['capture_id'] if isinstance(v, dict) else v for v in versions]
+        return {capture_id: self.engine.link_of(self.captures.get(capture_id))['state']
+                for capture_id in ids}
+
+    def delete_one(self, version, **more):
+        capture_id = version['capture_id'] if isinstance(version, dict) else version
+        return self.client.post(f"/api/backups/captures/{capture_id}/delete",
+                                json=dict({'seen_link': self.seen(capture_id)[capture_id]},
+                                          **more))
+
     def displace(self, filename, transfer_id='transfer_1', size=1024):  # noqa: D401
         """Put a file where rsync would, then settle the copy the way the
         transfer pipeline does."""
@@ -405,9 +417,9 @@ class BackupRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {'TEST_MODE': '1'}):
             restored = self.restore(capture).get_json()
             deleted = self.client.post('/api/backups/delete', json={
-                'capture_ids': [capture['capture_id']]}).get_json()
-            single = self.client.post(
-                f"/api/backups/captures/{capture['capture_id']}/delete", json={}).get_json()
+                'capture_ids': [capture['capture_id']],
+                'seen_links': self.seen(capture)}).get_json()
+            single = self.delete_one(capture).get_json()
         self.assertTrue(restored['rehearsed'])
         self.assertEqual(os.listdir(self.season_dir), [])
         for body in (deleted, single):
@@ -418,13 +430,16 @@ class BackupRouteTests(unittest.TestCase):
     def test_a_version_in_use_is_not_deleted_and_the_answer_says_why(self):
         capture = self.displace(f"{SHOW} - S01E01 - Old.mkv")
         capture_id = capture['capture_id']
+        seen = self.seen(capture_id)
         self.engine._claim([capture_id], 'another-run')
-        many = self.client.post('/api/backups/delete', json={'capture_ids': [capture_id]})
+        many = self.client.post('/api/backups/delete', json={'capture_ids': [capture_id],
+                                                             'seen_links': seen})
         self.assertEqual(many.status_code, 200)
         self.assertEqual(many.get_json()['deleted'], [])
         self.assertEqual(many.get_json()['held_back'][0]['capture_id'], capture_id)
         self.assertIn('being restored', many.get_json()['message'])
-        single = self.client.post(f"/api/backups/captures/{capture_id}/delete", json={})
+        single = self.client.post(f"/api/backups/captures/{capture_id}/delete",
+                                  json={'seen_link': seen[capture_id]})
         self.assertEqual(single.status_code, 400)
         self.assertIn('being restored', single.get_json()['message'])
         self.assertIsNotNone(self.captures.get(capture_id))
@@ -483,15 +498,14 @@ class BackupRouteTests(unittest.TestCase):
 
     def test_deleting_removes_the_files_and_the_entry(self):
         capture = self.displace(f"{SHOW} - S01E01 - A.mkv")
-        response = self.client.post(
-            f"/api/backups/captures/{capture['capture_id']}/delete", json={}
-        )
+        response = self.delete_one(capture)
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(self.captures.get(capture['capture_id']))
 
     def test_deleting_something_that_is_gone_is_404(self):
         """Matching the pin and detail routes, which already answer 404."""
-        response = self.client.post('/api/backups/captures/nope/delete', json={})
+        response = self.client.post('/api/backups/captures/nope/delete',
+                                    json={'seen_link': 'library_empty'})
         self.assertEqual(response.status_code, 404)
 
     def test_the_entry_cannot_be_dropped_while_the_files_stay(self):
@@ -506,10 +520,7 @@ class BackupRouteTests(unittest.TestCase):
 
         current = self.displace(f"{SHOW} - S01E01 - A.mkv")
         where = layout.absolute(current['capture_path'])
-        self.client.post(
-            f"/api/backups/captures/{current['capture_id']}/delete",
-            json={'delete_files': False},
-        )
+        self.delete_one(current, delete_files=False)
         self.assertFalse(os.path.exists(where), 'the files went too')
         self.assertIsNone(self.captures.get(current['capture_id']))
 
@@ -535,6 +546,7 @@ class BackupRouteTests(unittest.TestCase):
 
         body = self.client.post('/api/backups/delete', json={
             'capture_ids': [first['capture_id'], second['capture_id']],
+            'seen_links': self.seen(first, second),
         }).get_json()
         self.assertEqual(body['deleted_count'], 2)
         self.assertEqual(body['reclaimed'], 3000)
@@ -565,7 +577,7 @@ class BackupRouteTests(unittest.TestCase):
                          json={'pinned': True})
 
         body = self.client.post('/api/backups/delete', json={
-            'capture_ids': [capture['capture_id']],
+            'capture_ids': [capture['capture_id']], 'seen_links': self.seen(capture),
         }).get_json()
         self.assertEqual(body['deleted_count'], 0)
         self.assertEqual(body['skipped_pinned'], 1)
@@ -639,8 +651,10 @@ class BackupRouteTests(unittest.TestCase):
         self.assertEqual(preview['candidate_count'], 2)
         self.assertEqual(self.captures.totals()['capture_count'], 3)
 
+        approved = [entry['capture_id'] for entry in preview['candidates']]
         body = self.client.post('/api/backups/retention/apply',
-                                json={'keep': 1, 'grace_hours': 0}).get_json()
+                                json={'keep': 1, 'grace_hours': 0,
+                                      'approved': approved}).get_json()
         self.assertEqual(body['status'], 'success')
         self.assertEqual(body['deleted_count'], 2)
         self.assertEqual(self.captures.totals()['capture_count'], 1)
@@ -649,9 +663,82 @@ class BackupRouteTests(unittest.TestCase):
 
         # Nothing left to remove is an answer, not an error.
         again = self.client.post('/api/backups/retention/apply',
-                                 json={'keep': 1, 'grace_hours': 0})
+                                 json={'keep': 1, 'grace_hours': 0, 'approved': approved})
         self.assertEqual(again.status_code, 200)
         self.assertIn('Nothing was removed', again.get_json()['message'])
+
+    def test_run_now_removes_only_what_the_preview_listed(self):
+        """Another version is kept between the preview and the press of the button."""
+        for index in range(2):
+            self.displace(f"{SHOW} - S01E01 - v{index}.mkv", f"transfer_{index}")
+        rule = {'keep': 1, 'grace_hours': 0}
+        preview = self.client.post('/api/backups/retention/preview', json=rule).get_json()
+        approved = [entry['capture_id'] for entry in preview['candidates']]
+        self.assertEqual(len(approved), 1)
+
+        self.displace(f"{SHOW} - S01E01 - v2.mkv", 'transfer_2')
+        body = self.client.post('/api/backups/retention/apply',
+                                json=dict(rule, approved=approved)).get_json()
+        self.assertEqual(body['deleted'], approved)
+        self.assertEqual(len(body['not_previewed']), 1)
+        self.assertIn('1 more', body['message'])
+        self.assertIn('preview again', body['message'])
+        self.assertEqual(self.captures.totals()['capture_count'], 2)
+        self.assertIsNotNone(self.captures.get(body['not_previewed'][0]))
+
+    def test_run_now_without_a_previewed_list_is_refused(self):
+        for index in range(3):
+            self.displace(f"{SHOW} - S01E01 - v{index}.mkv", f"transfer_{index}")
+        for body in ({'keep': 1, 'grace_hours': 0},
+                     {'keep': 1, 'grace_hours': 0, 'approved': 'all'},
+                     {'keep': 1, 'grace_hours': 0, 'approved': [1, 2]}):
+            answer = self.client.post('/api/backups/retention/apply', json=body)
+            self.assertEqual(answer.status_code, 400, body)
+            self.assertIn('Preview', answer.get_json()['message'])
+        self.assertEqual(self.captures.totals()['capture_count'], 3)
+
+    def test_run_now_leaves_a_listed_version_the_rule_no_longer_chooses(self):
+        for index in range(2):
+            self.displace(f"{SHOW} - S01E01 - v{index}.mkv", f"transfer_{index}")
+        rule = {'keep': 1, 'grace_hours': 0}
+        preview = self.client.post('/api/backups/retention/preview', json=rule).get_json()
+        approved = [entry['capture_id'] for entry in preview['candidates']]
+        self.client.post(f"/api/backups/captures/{approved[0]}/pin", json={'pinned': True})
+        body = self.client.post('/api/backups/retention/apply',
+                                json=dict(rule, approved=approved)).get_json()
+        self.assertEqual(body['deleted'], [])
+        self.assertEqual(body['no_longer_chosen'], approved)
+        self.assertEqual(self.captures.totals()['capture_count'], 2)
+
+    def test_a_delete_by_id_needs_what_the_screen_showed(self):
+        """From every screen: the list, the review list and the details pop-up."""
+        capture = self.displace(f"{SHOW} - S01E01 - A.mkv")
+        capture_id = capture['capture_id']
+        other = self.displace(f"{SHOW} - S01E02 - B.mkv", 'transfer_2')
+        refused = [
+            self.client.post('/api/backups/delete', json={'capture_ids': [capture_id]}),
+            self.client.post('/api/backups/delete', json={
+                'capture_ids': [capture_id, other['capture_id']],
+                'seen_links': self.seen(other)}),
+            self.client.post(f"/api/backups/captures/{capture_id}/delete", json={}),
+            self.client.post(f"/api/backups/captures/{capture_id}/delete",
+                             json={'seen_link': 7}),
+        ]
+        for answer in refused:
+            self.assertEqual(answer.status_code, 400)
+            self.assertIn('what the list showed', answer.get_json()['message'])
+        self.assertEqual(self.captures.totals()['capture_count'], 2)
+
+    def test_the_details_delete_is_held_back_when_the_library_copy_went_away(self):
+        capture = self.displace(f"{SHOW} - S01E01 - A.mkv")
+        current = self.library_file(f"{SHOW} - S01E01 - Now.mkv")
+        seen = self.seen(capture)[capture['capture_id']]
+        os.unlink(current)
+        answer = self.client.post(f"/api/backups/captures/{capture['capture_id']}/delete",
+                                  json={'seen_link': seen})
+        self.assertEqual(answer.status_code, 400)
+        self.assertIn('changed since the list was shown', answer.get_json()['message'])
+        self.assertIsNotNone(self.captures.get(capture['capture_id']))
 
     def test_the_new_parts_of_the_rule_save_and_read_back(self):
         body = self.client.post('/api/backups/retention', json={

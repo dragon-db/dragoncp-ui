@@ -3821,5 +3821,324 @@ class DotsAndLinksTests(EngineCase):
                             'Nothing was moved.')
 
 
+# ===========================================================================
+# PR review, round one: five ways a backup could be lost
+# ===========================================================================
+
+class LikeForLikeTests(EngineCase):
+    """A video is pushed out only by newer copies of that video."""
+
+    def kept(self, path, days=None):
+        version = self.engine.displace([path], S.FILE_DELETE, label=SHOW)['versions'][0]
+        if days is not None:
+            self.age(version, self.days_ago(days))
+        return version
+
+    def film(self, name, text=None):
+        return touch(os.path.join(self.movie_root, FILM, name), text=text or name)
+
+    def test_a_subtitle_and_an_info_file_do_not_push_out_the_only_video(self):
+        video = self.kept(self.lib(episode(1, 'only')), days=10)
+        self.kept(self.lib(episode(1, 'later', 'srt')))
+        self.kept(self.lib(episode(1, 'latest', 'nfo')))
+        self.assertEqual(self.engine.auto_delete_preview()['candidate_count'], 0)
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+        self.assertTrue(os.path.isdir(self.version_dir(video)))
+
+    def test_a_poster_does_not_make_the_only_movie_file_fair_game_for_the_size_limit(self):
+        video = self.kept(self.film('Feature.mkv'), days=16)
+        self.weigh(video, 2 * 1024 ** 3)
+        self.kept(self.film('poster.jpg'))
+        self.assertEqual(self.engine.auto_delete(max_gb=1)['deleted'], [])
+        self.assertTrue(self.captures.get(video))
+
+    def test_a_trailer_and_a_sample_are_not_newer_copies_of_the_movie(self):
+        video = self.kept(self.film('Feature.mkv'), days=16)
+        self.weigh(video, 2 * 1024 ** 3)
+        for tag in ('trailer', 'sample'):
+            self.kept(self.film(f"Feature-{tag}.mkv"))
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])           # keep 2
+        self.assertEqual(self.engine.auto_delete(max_gb=1)['deleted'], [])   # size limit
+        self.assertTrue(self.captures.get(video))
+
+    def test_a_newer_version_whose_video_is_gone_from_disk_does_not_count(self):
+        video = self.kept(self.lib(episode(1, 'only')), days=30)
+        for tag in ('a', 'b'):
+            newer = self.engine.displace(
+                [self.lib(episode(1, tag)), self.lib(episode(1, tag, 'srt'))],
+                S.FILE_DELETE, label=SHOW)['versions'][0]
+            os.unlink(os.path.join(self.version_dir(newer), episode(1, tag)))
+        self.assertNotIn(video, self.engine.auto_delete()['deleted'])
+        self.assertTrue(self.captures.get(video))
+
+    def test_a_newer_video_that_was_emptied_does_not_count(self):
+        video = self.kept(self.lib(episode(1, 'only')), days=30)
+        for tag in ('a', 'b'):
+            newer = self.kept(self.lib(episode(1, tag)))
+            open(os.path.join(self.version_dir(newer), episode(1, tag)), 'wb').close()
+        self.assertEqual(self.engine.auto_delete_preview()['candidate_count'], 0)
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+        self.assertTrue(self.captures.get(video))
+
+    def test_a_newer_video_renamed_inside_its_folder_does_not_count(self):
+        video = self.kept(self.lib(episode(1, 'only')), days=30)
+        for tag in ('a', 'b'):
+            folder = self.version_dir(self.kept(self.lib(episode(1, tag))))
+            os.rename(os.path.join(folder, episode(1, tag)),
+                      os.path.join(folder, episode(2, tag)))
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+        self.assertTrue(self.captures.get(video))
+
+    def test_a_video_kept_empty_is_not_a_copy_of_the_video(self):
+        """The list and the folder agree: it was empty when it was kept."""
+        video = self.kept(self.lib(episode(1, 'only')), days=30)
+        for tag in ('a', 'b'):
+            self.kept(self.lib(episode(1, tag), size=0))
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+        self.assertTrue(self.captures.get(video))
+
+    def test_a_video_that_changed_after_the_choice_fails_the_last_look(self):
+        old = self.kept(self.lib(episode(1, 'a')), days=30)
+        newer = [self.kept(self.lib(episode(1, tag)), days=days)
+                 for tag, days in (('b', 20), ('c', 10))]
+        chosen = self.engine._select_by_rule(dict(self.engine.auto_delete_rule(), enabled=True))
+        self.assertEqual([entry['capture']['capture_id'] for entry in chosen], [old])
+        with open(os.path.join(self.version_dir(newer[0]), episode(1, 'b')), 'ab') as handle:
+            handle.truncate(10)
+        self.assertIn('newer version', self.engine._newer_gone(chosen[0], 'run'))
+
+    def test_real_newer_videos_still_push_out_the_oldest(self):
+        """The rule itself is unchanged for the ordinary case."""
+        old = self.kept(self.lib(episode(1, 'a')), days=30)
+        self.kept(self.lib(episode(1, 'b')), days=20)
+        self.kept(self.lib(episode(1, 'c')), days=10)
+        self.kept(self.lib(episode(1, 'later', 'srt')))
+        self.assertEqual(self.engine.auto_delete()['deleted'], [old])
+
+    def test_side_files_are_counted_among_their_own_kind(self):
+        """Three kept subtitles: the oldest goes. An info file is not a newer subtitle."""
+        first = self.kept(self.lib(episode(1, 'a', 'en.srt')), days=30)
+        second = self.kept(self.lib(episode(1, 'b', 'en.srt')), days=20)
+        self.kept(self.lib(episode(1, 'c', 'nfo')), days=10)
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+        self.kept(self.lib(episode(1, 'd', 'en.srt')), days=9)
+        self.assertEqual(self.engine.auto_delete()['deleted'], [first])
+        self.assertTrue(self.captures.get(second))
+
+    def test_the_last_look_counts_only_newer_versions_that_still_hold_the_video(self):
+        """Between the choice and the removal a newer version lost its video."""
+        old = self.kept(self.lib(episode(1, 'a')), days=30)
+        newer = [self.engine.displace(
+            [self.lib(episode(1, tag)), self.lib(episode(1, tag, 'srt'))],
+            S.FILE_DELETE, label=SHOW)['versions'][0] for tag in ('b', 'c')]
+        for version, days in zip(newer, (20, 10)):
+            self.age(version, self.days_ago(days))
+        chosen = self.engine._select_by_rule(dict(self.engine.auto_delete_rule(), enabled=True))
+        self.assertEqual([entry['capture']['capture_id'] for entry in chosen], [old])
+        self.assertIsNone(self.engine._newer_gone(chosen[0], 'run'))
+        os.unlink(os.path.join(self.version_dir(newer[0]), episode(1, 'b')))
+        self.assertIn('newer version', self.engine._newer_gone(chosen[0], 'run'))
+
+
+class DeleteByHandGuardTests(EngineCase):
+    """A delete by hand rests on what the screen said about the version."""
+
+    def kept(self):
+        return self.engine.displace([self.lib(episode(1, 'only'))], S.FILE_DELETE,
+                                    label=SHOW)['versions'][0]
+
+    def assertHeldBack(self, version, result, words):
+        self.assertEqual(result['deleted'], [])
+        self.assertEqual([entry['capture_id'] for entry in result['held_back']], [version])
+        self.assertIn(words, result['held_back'][0]['reason'])
+        self.assertTrue(os.path.isdir(self.version_dir(version)))
+
+    def test_it_goes_when_nothing_changed(self):
+        version = self.kept()
+        seen = self.engine.link_of(self.captures.get(version))['state']
+        result = self.engine.delete([version], seen_links={version: seen})
+        self.assertEqual(result['deleted'], [version])
+
+    def test_it_stays_when_the_library_copy_went_away_since(self):
+        version = self.kept()
+        current = self.lib(episode(1, 'now'))
+        seen = self.engine.link_of(self.captures.get(version))['state']
+        os.unlink(current)
+        self.assertHeldBack(version, self.engine.delete([version], seen_links={version: seen}),
+                            'changed since the list was shown')
+
+    def test_it_stays_when_the_library_went_away_a_moment_after_it_was_read(self):
+        """The answer "the library can be read" is a few seconds old by now."""
+        version = self.kept()
+        os.makedirs(os.path.join(self.tv_root, 'Other Show (2020)'))
+        shutil.rmtree(os.path.join(self.tv_root, SHOW))
+        self.engine.forget_links()
+        seen = self.engine.link_of(self.captures.get(version))['state']
+        self.assertEqual(seen, 'title_gone')
+        os.rename(self.tv_root, self.tv_root + '.offline')
+        self.assertHeldBack(version, self.engine.delete([version], seen_links={version: seen}),
+                            'library cannot be read')
+
+    def test_it_stays_when_the_screen_itself_showed_the_library_as_unreadable(self):
+        version = self.kept()
+        os.rename(self.tv_root, self.tv_root + '.offline')
+        self.engine.forget_links()
+        seen = self.engine.link_of(self.captures.get(version))['state']
+        self.assertEqual(seen, 'library_offline')
+        self.assertHeldBack(version, self.engine.delete([version], seen_links={version: seen}),
+                            'library cannot be read')
+
+
+class ExploreRangeTests(EngineCase):
+    """One file that holds three episodes, replaced by three single files."""
+
+    def plan(self):
+        from services.explore.executor import ExploreExecutor, build_execution_spec
+        from services.explore.planner import plan_season_sync
+        from tests.test_explore_planner import REMOTE_ROOT, diff_for, ep
+        remote = [(ep(SHOW, SEASON, f"S01E{n:02d}", 'Bluray-1080p', 'NEW'), 300, 200)
+                  for n in (1, 2, 3)]
+        local = [(ep(SHOW, SEASON, 'S01E01-E03'), 600, 100)]
+        series = diff_for(remote, local).find(SHOW)
+        plan = plan_season_sync('tvshows', series, series.seasons[0], REMOTE_ROOT, self.tv_root)
+        unit = build_execution_spec(plan)['units'][0]
+        moves = ExploreExecutor._planned_moves(unit, unit['transfers'], self.season_dir,
+                                               [self.tv_root])
+        return os.path.basename(local[0][0]), unit['transfers'], moves
+
+    def settle(self, arrivals):
+        old_name, new_names, moves = self.plan()
+        old = self.lib(old_name, size=600)
+        self.assertTrue(self.engine.expect('x1', self.season_dir, 'tvshows', moves,
+                                           label=SHOW).ok)
+        for name in new_names[:arrivals]:
+            self.lib(name, size=300)
+        self.transfer('x1', operation_type='file', explore_files_from='plan/files.txt')
+        return old, self.engine.settle_transfer('x1', 'completed')
+
+    def test_the_plan_names_the_old_file_once_with_all_three_arrivals(self):
+        old_name, new_names, moves = self.plan()
+        self.assertEqual([move['rel_path'] for move in moves], [old_name])
+        self.assertEqual(sorted(moves[0]['by']), sorted(new_names))
+
+    def test_it_stays_while_only_one_of_the_three_has_arrived(self):
+        old, result = self.settle(1)
+        self.assertTrue(os.path.isfile(old))
+        self.assertEqual(result['moved'], [])
+        self.assertEqual([entry['why'] for entry in result['left']], [NOT_ARRIVED])
+
+    def test_it_stays_while_two_of_the_three_have_arrived(self):
+        old, result = self.settle(2)
+        self.assertTrue(os.path.isfile(old))
+        self.assertEqual(result['moved'], [])
+
+    def test_it_moves_once_when_all_three_have_arrived(self):
+        old, result = self.settle(3)
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(result['moved'], [os.path.basename(old)])
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['versions'], 1)
+        self.assertEqual(self.store.get(result['run_id'])['state'], S.COMPLETED)
+
+    def test_lines_for_one_file_are_one_move_whoever_sends_them(self):
+        """An approved plan stored before this fix has one line per arrival."""
+        old = SHOW + ' - S01E01-E02 - old.mkv'
+        path = self.lib(old)
+        new = [episode(1, 'new'), episode(2, 'new')]
+        self.assertTrue(self.engine.expect(
+            'x1', self.season_dir, 'tvshows',
+            [{'rel_path': old, 'by': name} for name in new], label=SHOW).ok)
+        run = self.store.latest_for_transfer('x1', [S.EXPLORE])
+        items = self.store.items(run['run_id'])
+        self.assertEqual([(i['data']['rel'], i['data']['by']) for i in items], [(old, new)])
+        self.lib(new[0])
+        self.transfer('x1', explore_files_from='list')
+        self.engine.settle_transfer('x1', 'completed')
+        self.assertTrue(os.path.isfile(path))
+
+    def test_a_retry_beside_a_blocking_file_keeps_every_arrival_of_the_range(self):
+        old = SHOW + ' - S01E01-E02 - old.mkv'
+        path = self.lib(old)
+        block = episode(4, 'wrapper')
+        self.lib(block + '/' + block)
+        new = [episode(1, 'new'), episode(2, 'new')]
+        moves = [{'rel_path': old, 'by': new},
+                 {'rel_path': block + '/' + block, 'by': block}]
+        self.assertTrue(self.engine.expect('x1', self.season_dir, 'tvshows', moves,
+                                           label=SHOW).ok)
+        self.transfer('x1', status='failed', explore_files_from='list')
+        self.engine.settle_transfer('x1', 'failed')
+        self.assertTrue(self.engine.expect_again('x1').ok)
+        again = self.store.latest_for_transfer('x1', [S.EXPLORE])
+        by = {i['data']['rel']: i['data']['by'] for i in self.store.items(again['run_id'])}
+        self.assertEqual(by[old], new)
+        # The retry brings only the first of the two.
+        self.lib(new[0])
+        self.lib(block)
+        self.transfers.update('x1', {'status': 'completed'})
+        self.engine.settle_transfer('x1', 'completed')
+        self.assertTrue(os.path.isfile(path))
+        # A second retry brings the other: now the old file may go, once.
+        self.lib(new[1])
+        result = self.engine.settle_transfer('x1', 'completed')
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(result['errors'], [])
+
+
+class OfflineLibraryRestoreTests(EngineCase):
+    """A library folder that is missing or empty is an unmounted disk."""
+
+    def kept(self):
+        return self.engine.displace([self.lib(episode(1, 'only'))], S.FILE_DELETE,
+                                    label=SHOW)['versions'][0]
+
+    def assertNothingRestored(self, version, outcome):
+        ok, message, _detail = outcome
+        self.assertFalse(ok, message)
+        self.assertIn('cannot be read', message)
+        self.assertTrue(self.captures.get(version))
+        self.assertTrue(os.path.isfile(os.path.join(self.version_dir(version),
+                                                    episode(1, 'only'))))
+
+    def test_a_missing_library_folder_is_not_created_again(self):
+        version = self.kept()
+        os.rename(self.tv_root, self.tv_root + '.offline')
+        self.engine.forget_links()
+        self.assertEqual(self.engine.link_of(self.captures.get(version))['state'],
+                         'library_offline')
+        self.assertTrue(self.engine.plan_restore([version])['blocked'])
+        self.assertNothingRestored(version, self.engine.restore([version]))
+        self.assertFalse(os.path.exists(self.tv_root))
+
+    def test_an_empty_library_folder_is_left_empty(self):
+        """What a disk that is not mounted leaves behind."""
+        version = self.kept()
+        shutil.rmtree(self.tv_root)
+        os.makedirs(self.tv_root)
+        self.assertNothingRestored(version, self.engine.restore([version]))
+        self.assertEqual(os.listdir(self.tv_root), [])
+
+    def test_a_library_that_goes_away_after_the_folder_is_locked_is_refused_too(self):
+        version = self.kept()
+        real = self.engine._hold
+
+        def lose(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            os.rename(self.tv_root, self.tv_root + '.offline')
+            return answer
+
+        with patch.object(self.engine, '_hold', side_effect=lose):
+            self.assertNothingRestored(version, self.engine.restore([version]))
+        self.assertFalse(os.path.exists(self.tv_root))
+
+    def test_a_missing_title_in_a_library_that_can_be_read_is_still_restored(self):
+        version = self.kept()
+        os.makedirs(os.path.join(self.tv_root, 'Other Show (2020)'))
+        shutil.rmtree(os.path.join(self.tv_root, SHOW))
+        ok, message, _detail = self.engine.restore([version])
+        self.assertTrue(ok, message)
+        self.assertTrue(os.path.isfile(os.path.join(self.season_dir, episode(1, 'only'))))
+
+
 if __name__ == '__main__':
     unittest.main()

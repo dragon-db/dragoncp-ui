@@ -285,6 +285,16 @@ class SwapMixin:
                                'No folder is set for this library, so there is nowhere to '
                                'restore to.')
             return version
+        if not self._library_online(root, fresh=True):
+            # A missing or empty library folder is what an unmounted disk
+            # looks like. Restoring would create the folder again and put the
+            # file where the real library hides it once the disk is back.
+            # A title that is missing from a library that can be read is
+            # another matter: that folder is created by the restore.
+            version.blocked = ('The library folder cannot be read right now (it is missing '
+                               'or empty, as when its disk is offline), so nothing was '
+                               'restored. Try again when the library is back.')
+            return version
         try:
             capture_path = self.layout.absolute(capture['capture_path'])
         except Exception:  # noqa: BLE001 - traversal, or no Backups folder set

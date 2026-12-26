@@ -241,24 +241,35 @@ function AutoDeleteBody({
   }
 
   function runNow() {
-    apply.mutate(values, {
-      onSuccess: (result) => {
-        if (result.deleted_count) {
-          toast.success(result.message, {
-            action:
-              result.run_id && onOpenRun
-                ? { label: "View run", onClick: () => onOpenRun(result.run_id!) }
-                : undefined,
-          });
-          onClose();
-        } else {
-          toast.warning(result.message);
-          setPreviewedFor(null);
-          preview.reset();
-        }
-      },
-      onError: (error: unknown) => toast.error(errorText(error, "Auto-delete could not run.")),
-    });
+    if (!shown) return;
+    // Only what is on screen: the server removes nothing outside this list.
+    const approved = shown.candidates.map((candidate) => candidate.capture_id);
+    apply.mutate(
+      { ...values, approved },
+      {
+        onSuccess: (result) => {
+          const action =
+            result.run_id && onOpenRun
+              ? { label: "View run", onClick: () => onOpenRun(result.run_id!) }
+              : undefined;
+          if (result.not_previewed?.length) {
+            // More match the rule now than the list showed. Stay open, so the
+            // new list can be looked at before anything else is removed.
+            toast.warning(result.message, { action });
+            setPreviewedFor(null);
+            preview.reset();
+          } else if (result.deleted_count) {
+            toast.success(result.message, { action });
+            onClose();
+          } else {
+            toast.warning(result.message);
+            setPreviewedFor(null);
+            preview.reset();
+          }
+        },
+        onError: (error: unknown) => toast.error(errorText(error, "Auto-delete could not run.")),
+      }
+    );
   }
 
   const field = (key: NumberKey) => ({
@@ -597,6 +608,8 @@ function PreviewList({
   size: number;
   byRule: Record<string, { count: number; size: number }>;
 }) {
+  // "Run now" removes every version in the list, so every one can be seen.
+  const [all, setAll] = useState(false);
   if (!count) {
     return (
       <p className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13.5px] text-foreground">
@@ -626,7 +639,7 @@ function PreviewList({
         </ul>
       )}
       <ul className="max-h-64 divide-y divide-border/60 overflow-y-auto rounded-xl border border-border bg-card">
-        {candidates.slice(0, LIST_SHOWN).map((candidate) => (
+        {(all ? candidates : candidates.slice(0, LIST_SHOWN)).map((candidate) => (
           <li key={candidate.capture_id} className="px-3.5 py-2.5">
             <div className="flex items-baseline gap-2">
               <span className="min-w-0 flex-1 text-[13.5px] font-medium break-words text-foreground">
@@ -644,9 +657,14 @@ function PreviewList({
         ))}
       </ul>
       {candidates.length > LIST_SHOWN && (
-        <p className="text-[13px] text-foreground-2">
-          and {candidates.length - LIST_SHOWN} more, not listed here.
-        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setAll((value) => !value)}
+          className="h-9 text-[13px] max-sm:h-11"
+        >
+          {all ? `Show the first ${LIST_SHOWN} only` : `Show all ${candidates.length}`}
+        </Button>
       )}
     </div>
   );

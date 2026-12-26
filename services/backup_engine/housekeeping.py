@@ -39,7 +39,10 @@ from services.backups.retention import MAX_KEEP, MIN_KEEP
 from services.explore.identity import EpisodeKey
 
 from . import stages as S
-from .intake import ASIDE, KEEP, _move_name
+from services.sync_engine.replacements import _EXTRA_FOLDERS, _is_extra
+
+from .index import LINK_OFFLINE
+from .intake import _MOVIE_EXTRA, ASIDE, KEEP, _move_name
 from .swap import ALL_MOVED, NotYet
 
 REMOVE = 'remove'
@@ -50,6 +53,65 @@ RULE_MAX_AGE = 'max_age'
 RULE_EXTRAS = 'extras_age'
 RULE_UNSORTED = 'unidentified_age'
 RULE_CAP = 'storage_cap'
+
+#: What a version counts as when "keep the N newest" counts the newer ones.
+HOLDS_VIDEO = 'video'
+
+
+def _counts_as(names: Sequence[str], movie: bool = False, empty: Sequence[str] = ()) -> str:
+    """
+    What a version is a copy of, from the files in its folder.
+
+    A version with the movie or the episode itself is a copy of it. A
+    trailer, a sample or another extra is a video too, and is not: kept on
+    its own it counts only against the same kind of extra. A version with no
+    video is a copy of its side files, told apart by what those are: a kept
+    English subtitle is not a newer copy of a kept info file. An `empty`
+    video has nothing to play in it and is counted as a side file.
+    """
+    videos = [name for name in names
+              if is_media(os.path.basename(name)) and name not in empty]
+    if any(not _extra_video(name, movie) for name in videos):
+        return HOLDS_VIDEO
+    if videos:
+        return 'extras:' + '|'.join(sorted({_extra_tag(name) for name in videos}))
+    return 'files:' + '|'.join(sorted({_tail(os.path.basename(name)) for name in names}))
+
+
+def _extra_video(name: str, movie: bool) -> bool:
+    """
+    Whether a video is an extra and not the movie or the episode: by the
+    names Jellyfin uses (the Sync Engine's own test), and for a movie also by
+    the looser test the engine uses to tell a movie from what sits beside it.
+    An episode's title may end in such a word, so there only the strict test.
+    """
+    if _is_extra(name):
+        return True
+    stem = os.path.splitext(os.path.basename(name))[0]
+    return movie and bool(_MOVIE_EXTRA.search(stem))
+
+
+def _extra_tag(name: str) -> str:
+    """Which kind of extra a video is: `trailer`, `sample`, or its folder."""
+    folders = [part.lower() for part in name.split('/')[:-1] if part.lower() in _EXTRA_FOLDERS]
+    if folders:
+        return folders[-1]
+    stem = os.path.splitext(os.path.basename(name))[0].lower()
+    found = _MOVIE_EXTRA.search(stem)
+    return found.group(1).lower() if found else stem.rsplit('-', 1)[-1]
+
+
+def _tail(name: str) -> str:
+    """
+    The end of a side file's name that says what it is: `en.forced.srt`,
+    `nfo`, `jpg`. The part before it changes with the video it sits beside.
+    """
+    kept: List[str] = []
+    for part in reversed(name.lower().split('.')[1:]):
+        if len(kept) == 4 or len(part) > 8 or not part.replace('-', '').isalpha():
+            break
+        kept.append(part)
+    return '.'.join(reversed(kept)) or name.lower()
 
 #: The settings of the auto-delete rule beyond "keep N" and the grace period.
 #: 0 means "off" for every one of them, which is how they start.
@@ -180,6 +242,12 @@ class HousekeepingMixin:
         Reads only. A version is never chosen when it is pinned, when an Undo
         still needs it, or (for the count and the size limit) when it is
         younger than the grace period.
+
+        "Newer versions" are counted like for like, by what each folder holds
+        on disk now (`_held`). A video is pushed out only by newer versions
+        that hold a video for the same movie or episode; a subtitle, an info
+        file or a picture kept on its own never counts against a video, and
+        is itself pushed out only by newer versions of the same kind of file.
         """
         now = utc_now()
         young = now - timedelta(hours=rule['grace_hours'])
@@ -188,12 +256,15 @@ class HousekeepingMixin:
         # emptied one, holds nothing, and letting it fill one of the "keep N"
         # places would push out a version that does exist.
         rows, unread = [], []
+        like: Dict[str, str] = {}
+        kept_files = self.captures.all_files()
         for row in self.captures.recent(limit=1_000_000):
             if (row.get('status') or 'present') != 'present':
                 continue
-            state = self.indexer.folder_state(row.get('capture_path'))
+            state, holds = self._held(row, kept_files.get(row['capture_id'], []))
             if state == HOLDS:
                 rows.append(row)
+                like[row['capture_id']] = holds
             elif state == UNKNOWN:
                 unread.append(row)
         slot_keys = self.captures.all_slot_keys()
@@ -208,10 +279,13 @@ class HousekeepingMixin:
         # counted by name, each half would keep its own N.
         keys = {row['capture_id']: self._count_keys(row, slot_keys.get(row['capture_id']))
                 for row in rows}
-        by_slot: Dict[str, List[str]] = {}
+        # Ranked among its own kind only: (movie or episode, what it holds).
+        ranked = {capture_id: [(key, like[capture_id]) for key in mine]
+                  for capture_id, mine in keys.items()}
+        by_slot: Dict[Tuple[str, str], List[str]] = {}
         for row in rows:                               # newest first
             if row.get('kind') == 'slot':
-                for key in keys.get(row['capture_id']) or []:
+                for key in ranked.get(row['capture_id']) or []:
                     by_slot.setdefault(key, []).append(row['capture_id'])
         rank = {key: {capture_id: index for index, capture_id in enumerate(ids)}
                 for key, ids in by_slot.items()}
@@ -235,24 +309,27 @@ class HousekeepingMixin:
             # What the choice rests on: the newer versions of the same movie
             # or episode, per key, and how many of them must still be there
             # when its turn to be removed comes (`_newer_still_kept`).
-            mine = keys.get(row['capture_id']) or []
+            mine = ranked.get(row['capture_id']) or []
             chosen[row['capture_id']] = {
                 'capture': row, 'rule': rule_id, 'why': why, 'need': need if mine else 0,
+                'like': like.get(row['capture_id']),
                 'newer': [by_slot[key][:rank[key][row['capture_id']]] for key in mine
                           if row['capture_id'] in rank.get(key, {})]}
 
         for row in rows:
             if row.get('kind') != 'slot' or not older_than_grace(row):
                 continue
-            mine = keys.get(row['capture_id']) or []
+            mine = ranked.get(row['capture_id']) or []
             keep = rule.get(f"keep_{row.get('library')}") or rule['keep']
             # A double episode sits in two slots. It goes only when it has
             # fallen out of the newest N in every one of them.
             if mine and all(rank[key][row['capture_id']] >= keep for key in mine) and may_go(row):
                 thing = 'movie' if row.get('library') == 'movies' else 'episode'
+                what = ('of this one' if like[row['capture_id']] == HOLDS_VIDEO
+                        else 'holding the same kind of file')
                 choose(row, RULE_KEEP,
                        f"Keep the {keep} newest versions of each {thing}: {keep} newer "
-                       f"version{'' if keep == 1 else 's'} of this one exist.", need=keep)
+                       f"version{'' if keep == 1 else 's'} {what} exist.", need=keep)
 
         for days, kinds, rule_id, what in (
                 (rule['max_age_days'], ('slot', 'extras', 'unsorted'), RULE_MAX_AGE, 'versions'),
@@ -277,7 +354,7 @@ class HousekeepingMixin:
                     break
                 if not older_than_grace(row) or not may_go(row):
                     continue
-                mine = keys.get(row['capture_id']) or []
+                mine = ranked.get(row['capture_id']) or []
                 # Artwork, info files and unidentified files belong to no
                 # episode, so each one is the only copy of itself: the size
                 # limit never takes them. Their own age rules do.
@@ -289,6 +366,47 @@ class HousekeepingMixin:
                 total -= row.get('total_size') or 0
 
         return sorted(chosen.values(), key=lambda entry: entry['capture'].get('captured_at') or '')
+
+    def _held(self, row: Dict[str, Any],
+              files: Optional[Sequence[Dict[str, Any]]] = None) -> Tuple[str, Optional[str]]:
+        """
+        What a version's folder holds on disk right now: the folder's state,
+        and what the version counts as for "keep the N newest".
+
+        Read from the disk, not from the index: a version whose video is gone
+        and whose subtitle is still there is no longer a copy of the video,
+        whatever its index row says.
+
+        A video counts as the video only when it is the file that was kept:
+        under the name the index has for it, with the size the index has for
+        it, and not empty. A video that was renamed, cut short or swapped
+        inside the folder is something nobody has looked at, so the version is
+        not read (`UNKNOWN`): it pushes nothing out, and nothing of its movie
+        or episode is removed until "Check now" has put the list right.
+        """
+        state = self.indexer.folder_state(row.get('capture_path'))
+        if state != HOLDS:
+            return state, None
+        names, readable = file_facts.read_version(self._folder_of(row))
+        if not readable or not names:
+            return UNKNOWN, None            # it changed between the two looks
+        if files is None:
+            files = self.captures.files(row['capture_id'])
+        listed = {entry['relative_path']: entry.get('file_size') for entry in files}
+        movie = row.get('library') == 'movies'
+        empty = set()
+        for name, full in names:
+            if not is_media(os.path.basename(name)) or _extra_video(name, movie):
+                continue
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                return UNKNOWN, None
+            if name not in listed or listed[name] != size:
+                return UNKNOWN, None        # not the file that was kept
+            if not size:
+                empty.add(name)             # nothing to play in it
+        return HOLDS, _counts_as([name for name, _full in names], movie=movie, empty=empty)
 
     def _folder_of(self, row: Dict[str, Any]) -> str:
         try:
@@ -346,6 +464,7 @@ class HousekeepingMixin:
 
     def auto_delete(self, trigger: str = 'after a sync', parent_run_id: Optional[str] = None,
                     actor: Optional[Actor] = None, by_hand: bool = False,
+                    approved: Optional[Sequence[str]] = None,
                     **overrides) -> Dict[str, Any]:
         """
         Apply the auto-delete rule.
@@ -354,10 +473,18 @@ class HousekeepingMixin:
         admin pressing "Run now" (`by_hand`, which runs it even when the rule
         is switched off). It names itself in Activity, not the person whose
         sync happened to start it.
+
+        `approved` is the list an admin saw in the preview. The rule is
+        worked out again, and only a version that is both in that list and
+        still chosen is removed. What the rule chooses now and the admin did
+        not see comes back in `not_previewed`, untouched: a version that
+        arrived or aged between the preview and the click is never deleted
+        on the strength of a list that did not show it.
         """
         out: Dict[str, Any] = {'ran': False, 'why': '', 'run_id': None, 'deleted': [],
                                'deleted_items': [], 'deleted_count': 0, 'reclaimed': 0,
-                               'errors': [], 'applied': False}
+                               'errors': [], 'applied': False, 'not_previewed': [],
+                               'no_longer_chosen': []}
         if not self.is_configured():
             out['why'] = 'Backups has no folder set'
             return out
@@ -377,6 +504,16 @@ class HousekeepingMixin:
             return out
         chosen = self._select_by_rule(dict(rule, enabled=True))
         out.update(ran=True, applied=True)
+        if approved is not None:
+            seen = set(approved)
+            now = {entry['capture']['capture_id'] for entry in chosen}
+            out['not_previewed'] = sorted(now - seen)
+            out['no_longer_chosen'] = sorted(seen - now)
+            chosen = [entry for entry in chosen if entry['capture']['capture_id'] in seen]
+            if not chosen:
+                out['why'] = ('nothing in the list you saw is chosen by the rule any more'
+                              if seen else 'the list to remove was empty')
+                return out
         if not chosen:
             out['why'] = 'nothing is old enough to remove'
             return out
@@ -434,10 +571,12 @@ class HousekeepingMixin:
         """
         Delete kept versions because an admin chose them.
 
-        `seen_links` is what the review list said about each version when the
+        `seen_links` is what the screen said about each version when the
         admin chose it (`{version id: link state}`). A version whose link has
         changed since, say from "same as the library file" to "the library
-        has no file", is held back: the reason it was offered is gone.
+        has no file", is held back: the reason it was offered is gone. So is
+        one whose library cannot be read right now. Every delete an admin
+        makes by id from a screen carries it (the routes insist).
 
         `slot_keys` with `keep_newest` clears whole episodes down to their
         newest N. `unidentified` takes everything in the Unidentified area.
@@ -520,7 +659,9 @@ class HousekeepingMixin:
                 with self._swap_lock:
                     busy = self._swapping.get(capture_id, run_id) != run_id
                 kept = None if busy else self.captures.get(capture_id)
-                if kept and self.indexer.folder_state(kept.get('capture_path')) == HOLDS:
+                # Still there, and still the same kind of thing: a newer
+                # version whose video has gone is no copy of the video.
+                if kept and self._held(kept) == (HOLDS, entry.get('like')):
                     there += 1
                     if there >= need:
                         break
@@ -591,8 +732,18 @@ class HousekeepingMixin:
                     why = self._not_as_listed(fresh) \
                         or self._newer_gone(rests_on[item['capture_id']], handle.id)
                 if why is None and item['capture_id'] in seen_links:
+                    # Looked at now, not a few seconds ago: the library may have
+                    # gone away since the list was drawn.
+                    self.forget_links()
                     now = self.link_of(fresh)
-                    if now['state'] != seen_links[item['capture_id']]:
+                    if now['state'] == LINK_OFFLINE:
+                        # Whatever the list said: with the library unreadable
+                        # nobody can tell whether it still has this file, and
+                        # this version may be the only copy left.
+                        why = ('The library cannot be read right now, so it cannot be '
+                               'told whether this is the last copy. Try again when the '
+                               'library is back.')
+                    elif now['state'] != seen_links[item['capture_id']]:
                         why = (f"It changed since the list was shown. It is now: "
                                f"{now['label'].lower()}. Look at it again before deleting.")
                 if why:

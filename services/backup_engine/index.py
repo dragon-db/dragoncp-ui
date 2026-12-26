@@ -635,7 +635,7 @@ class IndexMixin:
                 'mtime': best['mtime'], 'directory': folder,
                 'library_path': os.path.relpath(best['path'], root).replace(os.sep, '/')}
 
-    def _library_online(self, root: str) -> bool:
+    def _library_online(self, root: str, fresh: bool = False) -> bool:
         """
         Whether a library folder can really be read: it is there, it lists at
         least one name, and that name can be looked at.
@@ -644,10 +644,11 @@ class IndexMixin:
         that lists but cannot be entered makes every title look missing.
         Either would call every version of the library "title gone". The
         answer is reused for a few seconds; a page asks once per version.
+        `fresh` looks again now: a restore must not act on an old answer.
         """
         cache = self.__dict__.setdefault('_online_cache', {})
         cached = cache.get(root)
-        if cached and time.monotonic() - cached[0] < 5:
+        if not fresh and cached and time.monotonic() - cached[0] < 5:
             return cached[1]
         try:
             with os.scandir(root) as entries:

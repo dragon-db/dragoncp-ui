@@ -47,7 +47,8 @@ interface Actions {
   busy: boolean;
   onRestore: (captureId: string) => void;
   onPin: (target: PinTarget) => void;
-  onDelete: (captureId: string) => void;
+  /** With the link state on screen: the server holds it back if that has changed. */
+  onDelete: (captureId: string, seenState: string) => void;
   onOpenRun: (runId: string) => void;
 }
 
@@ -393,8 +394,15 @@ function Facts({
             variant="ghost"
             size="sm"
             className="h-9 px-3 text-[13px] text-rose-300 hover:bg-rose-500/10 hover:text-rose-200 max-sm:h-10 max-sm:px-2.5 sm:ml-auto sm:text-[13.5px]"
-            disabled={busy}
-            onClick={() => onDelete(version.capture_id)}
+            // With the library unreadable nobody can tell whether it still
+            // has this file: the backup may be the only copy left.
+            disabled={busy || link.group === "unknown"}
+            title={
+              link.group === "unknown"
+                ? "The library cannot be read right now, so this cannot be deleted safely"
+                : undefined
+            }
+            onClick={() => onDelete(version.capture_id, link.state)}
             aria-label="Delete backup"
           >
             <IconTrash className="size-4" />

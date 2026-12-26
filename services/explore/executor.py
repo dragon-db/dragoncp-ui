@@ -201,7 +201,8 @@ class ExploreExecutor:
                     if not validate_relative_path(rel):
                         raise PathTraversalError(f"Unsafe remote path in plan: {rel!r}")
                     handle.write(rel + '\n')
-            again = [move['by'] for move in moves if move.get('by') == move['rel_path']]
+            # A file fetched again under the name it already has here.
+            again = [move['rel_path'] for move in moves if move['rel_path'] in move['by']]
             if again:
                 with open(os.path.join(work_dir, REFETCH_LIST), 'w', encoding='utf-8') as handle:
                     handle.write('\n'.join(again) + '\n')
@@ -275,27 +276,34 @@ class ExploreExecutor:
         The local files this season's arrivals replace, checked and not moved.
 
         Only the copy of something arriving: anything else stays where it is.
-        Each one names the file that replaces it (`by`), which is what the
-        Backup Engine proves is on disk before the old file leaves. Raises
-        PathTraversalError for a path that is not safely inside the library.
+        One line per local file, naming every file that replaces it (`by`):
+        a file that holds three episodes is replaced by three arrivals, and
+        the Backup Engine proves all of them on disk before that one file
+        leaves. Raises PathTraversalError for a path that is not safely inside
+        the library.
         """
-        moves: List[Dict] = []
+        moves: Dict[str, Dict] = {}
         for item in unit.get('backups', []):
-            if item.get('action') != 'supersede' or item.get('rel') not in rels:
+            if item.get('action') != 'supersede' or not item.get('rel'):
                 continue
             rel = item['local_rel']
             if not validate_relative_path(rel):
                 raise PathTraversalError(f"Unsafe local path in plan: {rel!r}")
             assert_path_within_bounds(os.path.join(dest_root, rel), allowed_local)
-            moves.append({
+            move = moves.setdefault(rel, {
                 'action': item['action'],
                 'rel_path': rel,
-                'by': item['rel'],
+                'by': [],
                 'size': item.get('local_size', 0),
                 'code': item.get('code'),
                 'season_label': item.get('season_label'),
             })
-        return moves
+            if item['rel'] not in move['by']:
+                move['by'].append(item['rel'])
+        # A local file none of whose replacements this copy brings is not
+        # this copy's to move. One with some of them keeps the whole list:
+        # it stays until every one has arrived.
+        return [move for move in moves.values() if any(by in rels for by in move['by'])]
 
     @staticmethod
     def _files_touched(dest_root: str, mode: str, rels: List[str],

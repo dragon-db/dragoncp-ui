@@ -517,8 +517,12 @@ def api_backups_delete(capture_id):
         label = _capture_label(capture_id)
         if not _service().captures.get(capture_id):
             return _fail('Backup not found', 404)
+        seen = (request.json or {}).get('seen_link')
+        if not isinstance(seen, str) or not seen:
+            return _fail(_NEEDS_SEEN)
         # Naming one version is choosing it, pinned or not.
-        result = _engine().delete(capture_ids=[capture_id], include_pinned=True)
+        result = _engine().delete(capture_ids=[capture_id], include_pinned=True,
+                                  seen_links={capture_id: seen})
         if result.get('rehearsed'):
             return jsonify({'status': 'success', 'message': _deleted_message(result), **result})
         if result['deleted']:
@@ -538,6 +542,11 @@ def api_backups_delete(capture_id):
 # ===========================================================================
 # Housekeeping
 # ===========================================================================
+
+#: A delete by id without the state its screen showed.
+_NEEDS_SEEN = ('This delete did not say what the list showed for each backup, so '
+               'nothing was deleted. Reload the page and try again.')
+
 
 def _id_list(payload: Dict, key: str) -> Optional[List[str]]:
     value = payload.get(key)
@@ -592,6 +601,10 @@ def api_backups_delete_many():
     Accepts explicit `capture_ids`, or `slot_keys` to clear whole items, with
     `keep_newest` to leave the most recent N of each. Pinned versions are held
     back unless `include_pinned` is set, and the count held back is reported.
+
+    With `capture_ids`, `seen_links` is required and must name every one of
+    them with the link state its screen showed. A version whose state has
+    changed since, or whose library cannot be read now, is held back.
     """
     payload = request.json or {}
     try:
@@ -605,6 +618,10 @@ def api_backups_delete_many():
     if seen is not None and not (isinstance(seen, dict) and all(
             isinstance(key, str) and isinstance(value, str) for key, value in seen.items())):
         return _fail("'seen_links' must map version ids to link states")
+    # Every version chosen by id comes with what the screen said about it, so
+    # no screen can delete on an old view of the library.
+    if capture_ids and any(capture_id not in (seen or {}) for capture_id in capture_ids):
+        return _fail(_NEEDS_SEEN)
 
     try:
         result = _engine().delete(
@@ -903,23 +920,38 @@ def api_backups_retention_preview():
 @backups_bp.route('/backups/retention/apply', methods=['POST'])
 @require_auth
 def api_backups_retention_apply():
-    """Run the rule now, by hand. Runs even when the rule is switched off."""
+    """
+    Run the rule now, by hand. Runs even when the rule is switched off.
+
+    `approved` is required: the ids of the versions the preview listed. Only
+    those are removed, and only the ones the rule still chooses. Anything the
+    rule chooses now that was not in the list is left alone and counted in
+    `not_previewed`, so the admin can preview again.
+    """
+    payload = request.json or {}
     try:
-        values = _rule_values(request.json or {}, switches=False)
+        values = _rule_values(payload, switches=False)
     except (TypeError, ValueError) as error:
         return _fail(f'Invalid value: {error}')
+    approved = payload.get('approved')
+    if not isinstance(approved, list) or not all(isinstance(i, str) for i in approved):
+        return _fail('Preview the list first. "Run now" removes only the versions '
+                     'the preview showed.')
     try:
         result = _engine().auto_delete(trigger='by an admin', by_hand=True,
-                                       actor=current_actor(), **values)
+                                       actor=current_actor(), approved=approved, **values)
+        extra = len(result.get('not_previewed') or [])
+        more = (f" {extra} more match the rule now and were not in the list you saw. "
+                f"They were left alone: preview again to see them." if extra else '')
         if not result.get('deleted_count'):
             why = (result.get('why') or (result.get('errors') or [''])[0]
                    or 'the rule selected nothing')
-            return jsonify({'status': 'success', 'message': f"Nothing was removed: {why}.",
-                            **result})
+            return jsonify({'status': 'success',
+                            'message': f"Nothing was removed: {why}.{more}", **result})
         return jsonify({
             'status': 'success',
             'message': (f"Removed {result['deleted_count']} old version(s), "
-                        f"reclaiming {result['reclaimed'] / 1e9:.2f} GB"),
+                        f"reclaiming {result['reclaimed'] / 1e9:.2f} GB.{more}"),
             **result,
         })
     except Exception as error:  # noqa: BLE001

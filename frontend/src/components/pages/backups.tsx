@@ -435,9 +435,9 @@ export function BackupsPage() {
             initialFocus={focusTitle}
             onOpenVersion={setFacts}
             onRestoreVersions={(ids) => setRestoreIds(ids)}
-            onDeleteVersions={(ids) =>
+            onDeleteVersions={(ids, seen) =>
               openDelete(
-                { capture_ids: ids },
+                { capture_ids: ids, seen_links: seen },
                 ids.length === 1 ? "1 backup" : `${ids.length} backups`
               )
             }
@@ -491,7 +491,9 @@ export function BackupsPage() {
         onClose={() => setFacts(null)}
         onRestore={(id) => setRestoreIds([id])}
         onPin={togglePin}
-        onDelete={(id) => openDelete({ capture_ids: [id] }, "this backup")}
+        onDelete={(id, seen) =>
+          openDelete({ capture_ids: [id], seen_links: { [id]: seen } }, "this backup")
+        }
         onOpenRun={setRunId}
       />
 

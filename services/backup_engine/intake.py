@@ -408,8 +408,10 @@ class IntakeMixin:
         arrivals replace. They move when the copy has ended and the new file is
         proven on disk, not now.
 
-        `moves` are {'rel_path': the local file, 'by': the file arriving},
-        both inside `dest_root`.
+        `moves` are {'rel_path': the local file, 'by': the file or files
+        arriving in its place}, all inside `dest_root`. Lines naming the same
+        local file are one move: it leaves once, and only when every file
+        that replaces it has arrived.
 
         One kind of file cannot wait: a file sitting in a folder that has the
         very name of the file arriving (`Season 01/ep.mkv/ep.mkv`). The new
@@ -417,7 +419,7 @@ class IntakeMixin:
         aside into the tray now, and put back if the copy does not bring its
         replacement.
         """
-        moves = [m for m in moves or [] if m.get('rel_path')]
+        moves = _one_move_per_file(moves)
         if not moves:
             return Expectation(True, 'nothing to keep')
         try:
@@ -463,13 +465,12 @@ class IntakeMixin:
         """Write the plan down and set aside what is in the way. Returns the problem, or ''."""
         planned = []
         for move in moves:
-            rel = move['rel_path']
-            by = move.get('by') or ''
-            if not validate_relative_path(rel) or (by and not validate_relative_path(by)):
+            rel, by = move['rel_path'], move['by']
+            if not all(validate_relative_path(name) for name in [rel] + by):
                 self._close(handle, S.REFUSED_STATE, f"Unsafe path in the plan: {rel!r}")
                 return f"Unsafe local path in plan: {rel!r}"
-            data = {'rel': rel, 'by': [by] if by else [], 'code': move.get('code'),
-                    'blocks': bool(by) and _blocks(rel, by), 'same_name': bool(by) and rel == by}
+            data = {'rel': rel, 'by': by, 'code': move.get('code'),
+                    'blocks': any(_blocks(rel, name) for name in by), 'same_name': rel in by}
             if move.get('since'):
                 data['since'] = move['since']
             planned.append(self._keep_item(os.path.join(dest_root, rel), KEEP, data=data))
@@ -534,7 +535,9 @@ class IntakeMixin:
             if item['action'] in (KEEP, ASIDE) and data.get('rel') \
                     and item['state'] in (ITEM_SKIPPED, ITEM_PLANNED) \
                     and os.path.lexists(item['from_path']):
-                moves.append({'rel_path': data['rel'], 'by': (data.get('by') or [''])[0],
+                # Every file that replaces it, not only the first: a retry
+                # that kept one of three would let the old file go too early.
+                moves.append({'rel_path': data['rel'], 'by': list(data.get('by') or []),
                               'code': data.get('code'), 'blocks': data.get('blocks'),
                               'since': data.get('since') or since})
         if not any(move['blocks'] for move in moves):
@@ -1979,6 +1982,31 @@ class IntakeMixin:
         except Exception as error:  # noqa: BLE001 - a note, never the keep
             handle.record('finish.told', f"Could not write to Activity: {error}",
                           records.FAILED, str(error))
+
+
+def _one_move_per_file(moves: Optional[Sequence[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """
+    The planned moves with one line per local file.
+
+    A file that holds several episodes is replaced by several arrivals. As
+    separate lines each arrival would be proven alone, and the file would
+    leave when the first one landed (and be "moved" again for the others).
+    `by` may be one name or a list; it comes back as a list without repeats.
+    """
+    merged: Dict[str, Dict[str, Any]] = {}
+    for move in moves or []:
+        rel = move.get('rel_path')
+        if not rel:
+            continue
+        by = move.get('by') or []
+        names = [by] if isinstance(by, str) else list(by)
+        line = merged.get(rel)
+        if line is None:
+            line = merged[rel] = dict(move, by=[])
+        elif move.get('since') and not line.get('since'):
+            line['since'] = move['since']
+        line['by'].extend(name for name in names if name and name not in line['by'])
+    return list(merged.values())
 
 
 def _blocks(old_rel: str, new_rel: str) -> bool:

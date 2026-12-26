@@ -118,7 +118,8 @@ export function IndexView({
   initialFocus?: FocusTitleRequest | null;
   onOpenVersion: (version: IndexVersion) => void;
   onRestoreVersions: (captureIds: string[]) => void;
-  onDeleteVersions: (captureIds: string[]) => void;
+  /** With what the list showed for each one: the server holds back any that changed. */
+  onDeleteVersions: (captureIds: string[], seen: Record<string, string>) => void;
 }) {
   const [filter, setFilter] = useState<string>(ALL);
   const [library, setLibrary] = useState<string>(initialFocus?.library ?? ALL);
@@ -521,7 +522,14 @@ export function IndexView({
           restoreLabel={
             restorablePicked.length === 1 ? "Restore 1" : `Restore ${restorablePicked.length}`
           }
-          onDelete={() => onDeleteVersions(activePicked)}
+          onDelete={() =>
+            onDeleteVersions(
+              activePicked,
+              Object.fromEntries(
+                activePicked.map((id) => [id, visibleMap.get(id)?.link.state ?? ""])
+              )
+            )
+          }
           onClear={() => setPicked(new Set())}
         />
       </SectionCard>
