@@ -340,13 +340,25 @@ class TrackEditFileTests(unittest.TestCase):
         return {f['path']: {'size': f['size'], 'mtime': f['mtime']} for f in preview['files']}
 
     def wait(self, job):
+        """The finished job, once its own worker has written its last record.
+
+        The job reads "done" a moment before the worker stores that and lets
+        go of the service, so the status alone is too early: the next step
+        would find the edit "still running", and tearDown would remove the
+        database under a worker that is still writing to it.
+        """
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            job = self.service.job(job['id'])
-            if job['status'] != 'running':
-                return job
+            if self.service.job(job['id'])['status'] != 'running':
+                break
             time.sleep(0.05)
-        self.fail('the job did not finish')
+        else:
+            self.fail('the job did not finish')
+        for worker in threading.enumerate():
+            if worker.name == f"track-edit-{job['id']}":
+                worker.join(max(0.0, deadline - time.monotonic()))
+                self.assertFalse(worker.is_alive(), 'the job did not finish')
+        return self.service.job(job['id'])
 
     def tracks(self, rel):
         out = subprocess.run(['mkvmerge', '-J', os.path.join(self.library, rel)],
