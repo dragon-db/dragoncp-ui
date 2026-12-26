@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   IconAdjustmentsHorizontal,
   IconChevronDown,
@@ -12,7 +12,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/explore-format";
 import { dateTime, day } from "@/lib/time";
-import { formatTimeUntil, predictUpcomingDeletes } from "@/lib/backup-upcoming";
+import { formatTimeUntil, msUntilEligible, primaryFileName } from "@/lib/backup-upcoming";
+import { useAutoDeleteQueue } from "@/hooks/useBackups";
 import { LIBRARY_LABELS, type IndexVersion, type RetentionRule } from "@/lib/backup-types";
 import type { PinTarget } from "@/components/backups/version-facts";
 
@@ -66,10 +67,12 @@ function summarizePolicy(rule: RetentionRule, testMode: boolean): string {
  * Top-of-page preview of backups currently eligible (or becoming eligible
  * within the chosen look-ahead window) under the active auto-delete policy,
  * with a 1-click Pin button on every row.
+ *
+ * The list is the rule's own answer, asked from the server. The page does not
+ * work out what is due: only the engine knows what each folder holds, which
+ * Undo still needs a version and every episode a file covers.
  */
 export function UpcomingDeletes({
-  versions,
-  loading,
   rule,
   testMode,
   busyId,
@@ -77,8 +80,6 @@ export function UpcomingDeletes({
   onOpenVersion,
   onOpenSettings,
 }: {
-  versions: IndexVersion[] | undefined;
-  loading: boolean;
   rule: RetentionRule;
   testMode: boolean;
   busyId: string | null;
@@ -90,22 +91,33 @@ export function UpcomingDeletes({
   const [expanded, setExpanded] = useState<boolean>(true);
   const [showAll, setShowAll] = useState<boolean>(false);
 
-  const summary = useMemo(
-    () => (versions ? predictUpcomingDeletes(versions, rule, horizonDays) : null),
-    [versions, rule, horizonDays]
-  );
+  const queue = useAutoDeleteQueue(horizonDays, rule.enabled);
+  const summary = queue.data;
 
   if (!rule.enabled) return null;
 
-  if (loading && !summary) {
+  if (queue.isLoading && !summary) {
     return <Skeleton className="h-16 w-full rounded-xl" />;
+  }
+  if (queue.isError && !summary) {
+    return (
+      <section
+        aria-label="Auto-delete queue"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-[13.5px] text-foreground-2"
+      >
+        <span>The auto-delete queue could not be read just now.</span>
+        <Button variant="outline" size="sm" onClick={() => void queue.refetch()}>
+          Try again
+        </Button>
+      </section>
+    );
   }
 
   const items = summary?.items ?? [];
   const totalCount = items.length;
-  const dueNowCount = summary?.dueNowCount ?? 0;
-  const soonCount = summary?.soonCount ?? 0;
-  const totalSize = summary?.totalSize ?? 0;
+  const dueNowCount = summary?.due_now_count ?? 0;
+  const soonCount = summary?.soon_count ?? 0;
+  const totalSize = summary?.total_size ?? 0;
   const hasItems = totalCount > 0;
   const visible = showAll ? items : items.slice(0, PREVIEW_LIMIT);
 
@@ -243,6 +255,8 @@ export function UpcomingDeletes({
             {visible.map((entry) => {
               const v = entry.version;
               const busy = busyId === v.capture_id;
+              const fileName = primaryFileName(v);
+              const msUntil = msUntilEligible(entry);
               return (
                 <li
                   key={v.capture_id}
@@ -263,12 +277,12 @@ export function UpcomingDeletes({
                         </span>
                       )}
                     </div>
-                    {entry.fileName && (
+                    {fileName && (
                       <div
                         className="mt-0.5 truncate font-mono text-[12.5px] text-foreground/85"
-                        title={entry.fileName}
+                        title={fileName}
                       >
-                        {entry.fileName}
+                        {fileName}
                       </div>
                     )}
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-foreground-2">
@@ -281,18 +295,18 @@ export function UpcomingDeletes({
                   <div className="flex w-full items-center justify-between gap-2.5 sm:w-auto sm:flex-none sm:justify-end">
                     <span
                       title={
-                        entry.dueNow
+                        entry.due_now
                           ? "Past grace period — eligible on the next auto-delete run"
-                          : `Becomes eligible on ${dateTime(entry.eligibleAtMs) || "—"}`
+                          : `Becomes eligible on ${dateTime(entry.eligible_at) || "—"}`
                       }
                       className={cn(
                         "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap tabular-nums",
-                        entry.dueNow
+                        entry.due_now
                           ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
                           : "border-border bg-well text-foreground-2"
                       )}
                     >
-                      {formatTimeUntil(entry.msUntil)}
+                      {formatTimeUntil(msUntil)}
                     </span>
 
                     <span className="w-16 text-right font-mono text-[12.5px] text-foreground-2 tabular-nums">

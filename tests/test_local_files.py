@@ -211,6 +211,31 @@ class PathTests(unittest.TestCase):
 
 
 class ListTests(Base):
+    def test_a_video_comes_with_every_episode_it_holds(self):
+        """The Local list reads the names with the app's one reader; the screen does not."""
+        from services.explore.identity import parse_episode_keys
+        season = 'Example Show/Season 01'
+        names = {
+            'Example Show - S01E01-E03 - Range.mkv': ['S01E01', 'S01E02', 'S01E03'],
+            'Example Show - S01E04 - 12 Examples.mkv': ['S01E04'],
+            'Example Show - S01E05-7 Examples.mkv': None,
+            'Example Show - S01E06 - E10 Things.mkv': None,
+            'Example Show - Behind the Scenes.mkv': [],
+        }
+        for name in names:
+            self.put(self.tv, f"{season}/{name}")
+        self.put(self.tv, f"{season}/Example Show - S01E04 - 12 Examples.en.srt")
+        self.put(self.movies, 'Example Film (2020)/Example Film (2020).mkv')
+        rows = {e['name']: e for e in self.service().listing('tvshows', season)['entries']}
+        for name, expected in names.items():
+            read = [str(key) for key in parse_episode_keys(name, 1)]
+            self.assertEqual(rows[name]['episodes'], read, name)
+            if expected is not None:
+                self.assertEqual(rows[name]['episodes'], expected, name)
+        self.assertNotIn('episodes', rows['Example Show - S01E04 - 12 Examples.en.srt'])
+        film = self.service().listing('movies', 'Example Film (2020)')['entries'][0]
+        self.assertNotIn('episodes', film)
+
     def test_a_folder_lists_what_is_in_it_folders_first(self):
         self.put(self.tv, 'Example Show/Season 01/Example Show - S01E01 - Pilot.mkv', 'abcd')
         self.put(self.tv, 'Example Show/poster.jpg')

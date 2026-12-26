@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import api, { activityApi } from "@/lib/api";
 import { HISTORY_LENS_ACTIONS } from "@/lib/backup-types";
 import type {
+  AutoDeleteQueue,
   BackupCatalogue,
   BackupCoverage,
   BackupIndex,
@@ -521,6 +522,25 @@ export function useRetentionRule(enabled = true) {
       return response.data.retention;
     },
     enabled,
+  });
+}
+
+/**
+ * The auto-delete queue: what the saved rule removes on its next run, and
+ * within `days` if nothing changed until then. The server works it out; any
+ * change to Backups (a pin, a delete, a restore, a new rule) asks again.
+ */
+export function useAutoDeleteQueue(days: number, enabled = true) {
+  return useQuery({
+    queryKey: [KEY, "retention-queue", days],
+    queryFn: async () => {
+      const response = await api.get<{ status: string } & AutoDeleteQueue>(
+        `/backups/retention/queue?days=${days}`
+      );
+      return response.data;
+    },
+    enabled,
+    placeholderData: keepPreviousData,
   });
 }
 

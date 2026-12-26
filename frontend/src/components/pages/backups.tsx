@@ -370,8 +370,6 @@ export function BackupsPage() {
 
       {overview.data?.configured && (
         <UpcomingDeletes
-          versions={allIndex.data?.versions}
-          loading={allIndex.isLoading}
           rule={overview.data.retention}
           testMode={testMode}
           busyId={busyId}

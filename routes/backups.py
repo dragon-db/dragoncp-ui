@@ -903,6 +903,23 @@ def api_backups_save_retention():
         return _fail(f'Failed to save the rule: {error}', 500)
 
 
+@backups_bp.route('/backups/retention/queue')
+@require_auth
+def api_backups_retention_queue():
+    """
+    What the saved rule removes on its next run, and within `days` (0 to 90,
+    default 7) if nothing changed until then. Reads only. The rule works it
+    out; the Backups page only shows it.
+    """
+    try:
+        days = request.args.get('days', '7')
+        if not days.isdigit():
+            return jsonify({'status': 'error', 'message': 'days must be a whole number.'}), 400
+        return jsonify({'status': 'success', **_engine().auto_delete_queue(int(days))})
+    except Exception as error:  # noqa: BLE001
+        return _error('Could not read the auto-delete queue', error)
+
+
 @backups_bp.route('/backups/retention/preview', methods=['POST'])
 @require_auth
 def api_backups_retention_preview():

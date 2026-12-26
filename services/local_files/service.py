@@ -43,6 +43,7 @@ from actor import acting_as, current_actor
 from activity_log import record, record_failure
 from env_flags import test_mode_enabled
 from models.local_files import DONE, RUNNING
+from services.explore.identity import parse_episode_keys, season_number_from_folder
 from services.explore.inventory import LocalInventory
 from services.local_files import disk
 from services.local_files.paths import (
@@ -237,6 +238,7 @@ class LocalFiles:
             busy = None
 
         entries = []
+        season = season_number_from_folder(parts[-1]) if parts else None
         try:
             with os.scandir(full) as found:
                 for entry in found:
@@ -258,6 +260,12 @@ class LocalFiles:
                         'leftover': entry.name.endswith(MOVING_SUFFIX),
                         'busy': False,
                     }
+                    if row['video'] and library != 'movies':
+                        # Every episode the file holds, read by the one reader
+                        # the rest of the app uses, so the screen does not
+                        # read the name a second way ("S01E01-E03" is three).
+                        row['episodes'] = [str(key) for key in
+                                           parse_episode_keys(entry.name, season)]
                     if folder and not link:
                         try:
                             row['items'] = len(os.listdir(entry.path))

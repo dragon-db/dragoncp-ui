@@ -4382,5 +4382,94 @@ class CompareWithTheRestoreTargetTests(EngineCase):
                          'Feature - Upgraded.mkv')
 
 
+class AutoDeleteQueueTests(RoundTwoCase):
+    """The queue on the Backups page is the rule's own answer."""
+
+    def aged(self, name, days):
+        version = self.kept(name)
+        self.age(version, self.days_ago(days))
+        return version
+
+    def listed(self, days=7):
+        return self.engine.auto_delete_queue(days)
+
+    def ids(self, queue, due_now=None):
+        return [item['version']['capture_id'] for item in queue['items']
+                if due_now is None or item['due_now'] is due_now]
+
+    def test_due_now_is_what_the_next_run_removes(self):
+        old = self.aged(episode(1, 'a'), 30)
+        self.aged(episode(1, 'b'), 20)
+        self.aged(episode(1, 'c'), 10)
+        queue = self.listed(0)
+        self.assertEqual(self.ids(queue), [old])
+        self.assertEqual((queue['due_now_count'], queue['soon_count']), (1, 0))
+        item = queue['items'][0]
+        self.assertTrue(item['due_now'])
+        self.assertEqual(item['rule'], 'keep')
+        self.assertEqual(item['version']['files'][0]['name'], episode(1, 'a'))
+        preview = self.engine.auto_delete_preview()
+        self.assertEqual(self.ids(queue), [c['capture_id'] for c in preview['candidates']])
+        self.assertEqual(self.engine.auto_delete()['deleted'], [old])
+
+    def test_what_comes_later_is_listed_with_its_date_and_is_not_due(self):
+        soon = self.aged(episode(2, 'a'), 5)             # the grace period ends in 2 days
+        self.aged(episode(2, 'b'), 4)
+        self.aged(episode(2, 'c'), 3)
+        self.assertEqual(self.ids(self.listed(0)), [])
+        self.assertEqual(self.ids(self.listed(1)), [])
+        queue = self.listed(3)
+        self.assertEqual(self.ids(queue), [soon])
+        self.assertEqual((queue['due_now_count'], queue['soon_count']), (0, 1))
+        item = queue['items'][0]
+        self.assertFalse(item['due_now'])
+        ends = datetime.fromisoformat(item['eligible_at'].replace('Z', '+00:00'))
+        left = (ends - datetime.now(timezone.utc)).total_seconds() / 86400
+        self.assertTrue(1.9 < left < 2.1, left)
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+
+    def test_a_double_episode_stays_out_while_one_of_its_episodes_has_no_other_copy(self):
+        self.aged(f"{SHOW} - S01E01E02 - Double.mkv", 10)
+        self.kept(episode(1, 'later'))
+        self.kept(episode(1, 'latest'))
+        queue = self.listed(30)
+        self.assertEqual(self.ids(queue, due_now=True), [])
+        self.assertEqual(queue['due_now_count'],
+                         self.engine.auto_delete_preview()['candidate_count'])
+        self.assertEqual(self.ids(queue), [])
+
+    def test_side_files_kept_later_do_not_put_the_only_video_in_the_queue(self):
+        self.aged(episode(1, 'only'), 10)
+        self.kept(episode(1, 'later', 'srt'))
+        self.kept(episode(1, 'latest', 'nfo'))
+        self.assertEqual(self.ids(self.listed(30)), [])
+
+    def test_a_pinned_version_is_not_in_it(self):
+        old = self.aged(episode(1, 'a'), 30)
+        self.aged(episode(1, 'b'), 20)
+        self.aged(episode(1, 'c'), 10)
+        self.engine.set_pinned(old, True)
+        self.assertEqual(self.ids(self.listed(30)), [])
+
+    def test_the_size_limit_and_the_age_limit_are_part_of_it(self):
+        old = self.aged(episode(1, 'a'), 30)
+        newer = self.aged(episode(1, 'b'), 20)
+        self.weigh(old, 2 * 1024 ** 3)
+        self.assertEqual(self.ids(self.listed(30)), [])
+        self.engine.save_auto_delete(max_gb=1)
+        queue = self.listed(0)
+        self.assertEqual([(i['version']['capture_id'], i['rule']) for i in queue['items']],
+                         [(old, 'storage_cap')])
+        self.engine.save_auto_delete(max_gb=0, max_age_days=25)
+        self.assertEqual(self.ids(self.listed(0)), [old])
+        later = self.listed(10)
+        self.assertEqual(self.ids(later, due_now=False), [newer])
+        self.assertEqual(later['items'][-1]['rule'], 'max_age')
+
+    def test_the_far_end_is_ninety_days(self):
+        self.assertEqual(self.listed(4000)['days'], 90)
+        self.assertEqual(self.listed(-3)['days'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()

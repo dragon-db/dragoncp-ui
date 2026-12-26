@@ -576,6 +576,28 @@ export interface LeftoversResult {
 /** Which part of the auto-delete rule chose a version. */
 export type RuleId = "keep" | "max_age" | "extras_age" | "unidentified_age" | "storage_cap";
 
+/** One version in the auto-delete queue, as the rule itself chose it. */
+export interface AutoDeleteQueueItem {
+  version: IndexVersion;
+  rule: RuleId;
+  why: string;
+  /** The next run removes it. */
+  due_now: boolean;
+  /** When it becomes due if nothing in Backups changes until then. */
+  eligible_at: string | null;
+}
+
+/** `GET /api/backups/retention/queue`: due now, and due within `days`. */
+export interface AutoDeleteQueue {
+  rule: RetentionRule;
+  days: number;
+  items: AutoDeleteQueueItem[];
+  due_now_count: number;
+  soon_count: number;
+  total_size: number;
+  test_mode: boolean;
+}
+
 export const RULE_LABELS: Record<string, string> = {
   keep: "More than the newest kept",
   max_age: "Older than the age limit",

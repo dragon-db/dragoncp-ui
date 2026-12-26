@@ -667,6 +667,27 @@ class BackupRouteTests(unittest.TestCase):
         self.assertEqual(again.status_code, 200)
         self.assertIn('Nothing was removed', again.get_json()['message'])
 
+    def test_the_queue_is_the_rules_own_answer(self):
+        self.engine.save_auto_delete(enabled=False)      # or the next sync removes it
+        for index in range(3):
+            row = self.displace(f"{SHOW} - S01E01 - v{index}.mkv", f"transfer_{index}")
+            with self.db.get_connection() as conn:
+                conn.execute('UPDATE backup_capture SET captured_at = ? WHERE capture_id = ?',
+                             (f"2026-01-0{index + 1}T00:00:00Z", row['capture_id']))
+                conn.commit()
+        self.engine.save_auto_delete(enabled=True)
+        body = self.client.get('/api/backups/retention/queue?days=0').get_json()
+        self.assertEqual(body['status'], 'success')
+        preview = self.client.post('/api/backups/retention/preview', json={}).get_json()
+        self.assertEqual([item['version']['capture_id'] for item in body['items']],
+                         [entry['capture_id'] for entry in preview['candidates']])
+        self.assertEqual(body['due_now_count'], 1)
+        self.assertIn('link', body['items'][0]['version'])
+        self.assertEqual(self.captures.totals()['capture_count'], 3)        # reads only
+        self.assertEqual(self.client.get('/api/backups/retention/queue').get_json()['days'], 7)
+        self.assertEqual(
+            self.client.get('/api/backups/retention/queue?days=soon').status_code, 400)
+
     def test_run_now_removes_only_what_the_preview_listed(self):
         """Another version is kept between the preview and the press of the button."""
         for index in range(2):

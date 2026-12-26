@@ -2091,7 +2091,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                       const isCut = cutPaths.has(entry.path);
                       const keptKey =
                         keptTitle && entry.kind === "file" && entry.video
-                          ? keptKeyForFile(entry.name, library, keptEpisodes)
+                          ? keptKeyForFile(library, keptEpisodes, entry.episodes)
                           : null;
                       const keptCount = keptKey ? (keptEpisodes?.[keptKey]?.versions ?? 0) : 0;
                       return (

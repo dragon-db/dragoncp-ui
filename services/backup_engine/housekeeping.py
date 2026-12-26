@@ -57,6 +57,9 @@ RULE_CAP = 'storage_cap'
 #: What a version counts as when "keep the N newest" counts the newer ones.
 HOLDS_VIDEO = 'video'
 
+#: How far ahead the auto-delete queue looks, at most.
+QUEUE_MAX_DAYS = 90
+
 
 def _counts_as(names: Sequence[str], movie: bool = False, empty: Sequence[str] = ()) -> str:
     """
@@ -235,7 +238,9 @@ class HousekeepingMixin:
                 raise RuntimeError(f"Not writable here: {', '.join(sorted(refused))}")
         return self.auto_delete_rule()
 
-    def _select_by_rule(self, rule: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _select_by_rule(self, rule: Dict[str, Any], at: Optional[datetime] = None,
+                        held: Optional[Dict[str, Tuple[str, Optional[str]]]] = None
+                        ) -> List[Dict[str, Any]]:
         """
         The versions the rule removes, each with the part of the rule that chose it.
 
@@ -248,8 +253,13 @@ class HousekeepingMixin:
         that hold a video for the same movie or episode; a subtitle, an info
         file or a picture kept on its own never counts against a video, and
         is itself pushed out only by newer versions of the same kind of file.
+
+        `at` asks what the rule would choose at a later moment if nothing in
+        Backups changed until then (the queue on the Backups page). `held`
+        carries what each folder holds from one such question to the next, so
+        the disk is read once. Each choice says since when it holds (`since`).
         """
-        now = utc_now()
+        now = at or utc_now()
         young = now - timedelta(hours=rule['grace_hours'])
         # The disk has the last word. Only a version whose folder was read
         # and holds a file counts: an index entry with no folder, or with an
@@ -261,7 +271,12 @@ class HousekeepingMixin:
         for row in self.captures.recent(limit=1_000_000):
             if (row.get('status') or 'present') != 'present':
                 continue
-            state, holds = self._held(row, kept_files.get(row['capture_id'], []))
+            if held is not None and row['capture_id'] in held:
+                state, holds = held[row['capture_id']]
+            else:
+                state, holds = self._held(row, kept_files.get(row['capture_id'], []))
+                if held is not None:
+                    held[row['capture_id']] = (state, holds)
             if state == HOLDS:
                 rows.append(row)
                 like[row['capture_id']] = holds
@@ -307,14 +322,21 @@ class HousekeepingMixin:
             when = _when(row.get('captured_at'))
             return when is not None and when < young
 
-        def choose(row: Dict[str, Any], rule_id: str, why: str, need: int = 0) -> None:
+        def past(row: Dict[str, Any], days: float = 0) -> Optional[datetime]:
+            """When the grace period (and an age of `days`) is over for a version."""
+            when = _when(row.get('captured_at'))
+            return when and when + max(timedelta(hours=rule['grace_hours']),
+                                       timedelta(days=days))
+
+        def choose(row: Dict[str, Any], rule_id: str, why: str, need: int = 0,
+                   since: Optional[datetime] = None) -> None:
             # What the choice rests on: the newer versions of the same movie
             # or episode, per key, and how many of them must still be there
             # when its turn to be removed comes (`_newer_still_kept`).
             mine = ranked.get(row['capture_id']) or []
             chosen[row['capture_id']] = {
                 'capture': row, 'rule': rule_id, 'why': why, 'need': need if mine else 0,
-                'like': like.get(row['capture_id']),
+                'like': like.get(row['capture_id']), 'since': since,
                 'newer': [by_slot[key][:rank[key][row['capture_id']]] for key in mine
                           if row['capture_id'] in rank.get(key, {})]}
 
@@ -331,7 +353,8 @@ class HousekeepingMixin:
                         else 'holding the same kind of file')
                 choose(row, RULE_KEEP,
                        f"Keep the {keep} newest versions of each {thing}: {keep} newer "
-                       f"version{'' if keep == 1 else 's'} {what} exist.", need=keep)
+                       f"version{'' if keep == 1 else 's'} {what} exist.", need=keep,
+                       since=past(row))
 
         for days, kinds, rule_id, what in (
                 (rule['max_age_days'], ('slot', 'extras', 'unsorted'), RULE_MAX_AGE, 'versions'),
@@ -345,7 +368,8 @@ class HousekeepingMixin:
                 if row.get('kind') in kinds and age_days(row) > days \
                         and older_than_grace(row) and may_go(row):
                     choose(row, rule_id, f"Remove {what} older than {days} days: this one "
-                                         f"is {int(age_days(row))} days old.")
+                                         f"is {int(age_days(row))} days old.",
+                           since=past(row, days))
 
         if rule['max_gb']:
             limit = rule['max_gb'] * 1024 ** 3
@@ -364,7 +388,7 @@ class HousekeepingMixin:
                     continue                           # the newest version of a file stays
                 choose(row, RULE_CAP, f"Keep Backups under {rule['max_gb']} GB: this is the "
                                       f"oldest version that is not the newest of its file.",
-                       need=1)
+                       need=1, since=past(row))
                 total -= row.get('total_size') or 0
 
         return sorted(chosen.values(), key=lambda entry: entry['capture'].get('captured_at') or '')
@@ -463,6 +487,52 @@ class HousekeepingMixin:
                 'candidate_count': len(candidates),
                 'candidate_size': sum(c['total_size'] for c in candidates),
                 'by_rule': by_rule, 'test_mode': test_mode_enabled()}
+
+    def auto_delete_queue(self, days: int = 7) -> Dict[str, Any]:
+        """
+        What the saved rule removes on its next run, and what it would remove
+        within `days` if nothing in Backups changed until then.
+
+        Reads only, and is the rule's own answer: the same choice the run
+        makes (pins, an Undo still on offer, what each folder holds on disk,
+        like for like, every episode of a double episode, the size limit).
+        The screen shows this list; it does not work one out for itself.
+        """
+        rule = self.auto_delete_rule()
+        days = max(0, min(int(days or 0), QUEUE_MAX_DAYS))
+        now = utc_now()
+        held: Dict[str, Tuple[str, Optional[str]]] = {}
+        asked = dict(rule, enabled=True)
+        due = self._select_by_rule(asked, at=now, held=held)
+        due_ids = {entry['capture']['capture_id'] for entry in due}
+        later = [entry for entry in
+                 (self._select_by_rule(asked, at=now + timedelta(days=days), held=held)
+                  if days else [])
+                 if entry['capture']['capture_id'] not in due_ids]
+        rows = {row['capture_id']: self._index_row(row, files, link)
+                for row, files, link in self._linked_versions()}
+
+        def line(entry: Dict[str, Any], due_now: bool) -> Optional[Dict[str, Any]]:
+            version = rows.get(entry['capture']['capture_id'])
+            if version is None:
+                return None
+            since = entry.get('since')
+            if not due_now and (since is None or since <= now):
+                since = now + timedelta(minutes=1)     # not yet, whatever the sum says
+            return {'version': version, 'rule': entry['rule'], 'why': entry['why'],
+                    'due_now': due_now,
+                    'eligible_at': since.isoformat().replace('+00:00', 'Z') if since else None}
+
+        items = [found for found in
+                 [line(entry, True) for entry in due] + [line(entry, False) for entry in later]
+                 if found]
+        items.sort(key=lambda item: (not item['due_now'], item['eligible_at'] or '',
+                                     item['version'].get('captured_at') or ''))
+        due_count = sum(1 for item in items if item['due_now'])
+        return {'rule': rule, 'days': days, 'items': items, 'due_now_count': due_count,
+                'soon_count': len(items) - due_count,
+                'total_size': sum(item['version'].get('total_size') or 0 for item in items),
+                'test_mode': test_mode_enabled()}
 
     def _describe_choice(self, entry: Dict[str, Any]) -> Dict[str, Any]:
         row = entry['capture']
