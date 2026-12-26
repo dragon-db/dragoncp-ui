@@ -37,7 +37,14 @@ or deletes a kept version. Backups is the shelf; the engine does every move.
   keep count per library, a maximum age, ages for artwork and for unidentified files,
   a size limit and a daily run (all off until set). The top of Backups previews which
   backups will be eligible for auto-delete in the next run or next 3/7/14/30 days, with
-  a 1-click Pin button on each row.
+  a 1-click Pin button on each row. That list is the rule's own answer, so it
+  matches what a run really removes.
+- **A subtitle, a trailer or an empty file never pushes out the only video.**
+  "Keep the 2 newest" counts like for like: videos against videos, side files
+  against side files. A kept video that was renamed or cut short inside
+  Backups is neither counted nor removed until "Check now" has looked at it.
+- **"Run now" removes exactly the list you saw.** If more versions match by
+  the time you press it, they are left alone and the answer says how many.
 - **Every run is on record.** Backups lists each keep, restore, undo and
   delete with every step it took, what moved where, and who asked.
 - **The list of kept files always matches the Backups folder.** DragonCP
@@ -47,7 +54,14 @@ or deletes a kept version. Backups is the shelf; the engine does every move.
 - **Every backup says whether it can go back.** The unified Backups tab lists
   each backup grouped by title across all libraries with its path, season and
   episode, restore status, Newest/Largest sort, Pinned filter, and multi-select
-  restore or delete.
+  restore or delete. A season filter appears for a title with several seasons.
+  Sorting covers the whole list and "Show more titles" reaches every backup,
+  however many there are.
+- **"Keep newest…" clears older backups in one go.** Tick backups, choose how
+  many to keep of each movie and episode, and check the list before anything
+  is deleted. Pinned backups and ones an Undo needs always stay.
+- **Explore opens Backups where you were.** The kept-versions pop-up links to
+  the Backups page showing just that title, season or episode.
 - **A Review tab shows what is worth a look.** Versions with no clean place
   to go back to, versions that are the very file the library already holds,
   and leftovers in the Backups folder. Nothing there is removed unless you
@@ -65,7 +79,16 @@ or deletes a kept version. Backups is the shelf; the engine does every move.
   folder or a library is offline, or one folder cannot be opened, nothing is
   dropped from the list, auto-delete removes nothing for that movie or
   episode, and a restore that a restart cut short waits until the disk is
-  back.
+  back. A restore into a library that is offline, and a delete of its
+  backups, are refused until it can be read again.
+- **Restore, Undo and Compare agree on which file is which.** Two backups of
+  the same episode cannot be restored together, also after the title's folder
+  was renamed. Undo is refused when it would leave an episode in the library
+  twice. Compare shows the file a restore would really swap with, not a
+  trailer that sorts first.
+- **A file holding several episodes leaves only when all of them arrived.**
+  When Explore replaces one file of episodes 1 to 3 with three single
+  episodes, the old file is kept in Backups once, after the last one is in.
 - **A restore that a restart cut short is finished or put back at the next
   start.** If every file had moved, it is completed. If not, the files go back
   where they were, before any waiting sync copies into the folder.

@@ -89,7 +89,8 @@ frontend/
 │   │   │                   #   leftovers-dialog), runs and the run pop-up,
 │   │   │                   #   storage breakdown, auto-delete and upcoming
 │   │   │                   #   auto-delete preview (auto-delete,
-│   │   │                   #   upcoming-deletes), restore and delete pop-ups,
+│   │   │                   #   upcoming-deletes), restore, delete and
+│   │   │                   #   keep-newest pop-ups (keep-newest),
 │   │   │                   #   and Backups panel/pop-up in Explore
 │   │   ├── dashboard/      # system-ticker, storage-strip, transfers-panel,
 │   │   │                   #   webhook-rail, disk-utils, storage-dialog,
@@ -189,7 +190,7 @@ around the Axios client in `lib/api.ts`.
 |---|---|
 | `useActivity.ts` | `useActivity`, `useActivityFilters`, `useActivityForTarget` |
 | `useAuth.ts` | `useLogin`, `useLogout`, `useChangePassword`, `useVerifyAuth`, `useAuthStatus` |
-| `useBackups.ts` | `useBackupsOverview`, `useBackupTitles`, `useBackupSeasons`, `useBackupSlots`, `useBackupSlot`, `useNewestVersions`, `useUnsortedBackups`, `useBackupCapture`, `useBackupsForMedia` (kept versions of one title, for Explore), `useRestore`, `useUndoRestore`, `useBackupRuns`, `useBackupRun`, `useBackupRunEvents` (the `backup_run` and `backup_run_event` socket events), `useBackupCatalogue`, `useBackupCoverage`, `usePinCapture`, `useDeletePreview`, `useDeleteBackups`, `useRetentionRule`, `useSaveRetention`, `useRetentionPreview`, `useRetentionApply`, `useRebuildIndex`, `useBackupIndex` (every version with its files and restore link), `useBackupReview` (what needs a look, and leftovers), `useCheckBackupIndex` ("Check now"), `useRemoveLeftovers`, `useBackupHistory`, `useUnseenRetention` (plus the `markRetentionSeen` helper). A restore is a Backup Engine run, not a transfer |
+| `useBackups.ts` | `useBackupsOverview`, `useBackupTitles`, `useBackupSeasons`, `useBackupSlots`, `useBackupSlot`, `useNewestVersions`, `useUnsortedBackups`, `useBackupCapture`, `useCompareVersion`, `useBackupsForMedia` (kept versions of one title, for Explore), `useRestore`, `useUndoRestore`, `useBackupRuns`, `useBackupRun`, `useBackupRunEvents` (the `backup_run` and `backup_run_event` socket events), `useBackupCatalogue`, `useBackupCoverage`, `usePinCapture`, `useDeletePreview`, `useDeleteBackups`, `useRetentionRule`, `useSaveRetention`, `useRetentionPreview`, `useRetentionApply` (sends the previewed ids as `approved`), `useAutoDeleteQueue` (what auto-delete removes next, from the server), `useRebuildIndex`, `useBackupIndex` (every version with its files and restore link: an infinite query, 60 titles a page, filtered and sorted on the server; `hasMore`, `fetchMore`), `useSameSlotVersions` (the other kept versions of one version's movie or episode), `useKeepNewestPreview` and `useKeepNewestApply` (keep the newest N of the ticked versions; the preview is never served from an old answer), `useBackupReview` (what needs a look, and leftovers), `useCheckBackupIndex` ("Check now"), `useRemoveLeftovers`, `useBackupHistory`, `useUnseenRetention` (plus the `markRetentionSeen` helper). A restore is a Backup Engine run, not a transfer |
 | `useConfig.ts` | `useSettings`, `useUpdateSettings`, SSH/runtime/disk diagnostic hooks, `useWebSocketStatus`, `useBackendLogs`, `useDownloadBackendLogs` |
 | `useConnectors.ts` | `useConnectors`, `useConnector`, `useSaveConnector`, `useCheckConnector`, `useNotificationCatalogue`, `useSaveRoutes`, `useAddTarget`, `useUpdateTarget`, `useDeleteTarget`, `useTestTarget`, `useDeliveries` |
 | `useExplore.ts` | `useExploreTree`, `useExploreRefresh`, `useExploreSeason`, `useExploreHistory`, `useExploreRepairPlan`, `useExploreRepair`, `useExplorePlan`, `useExploreDryRun`, `useExploreExecute`, `useExploreLibraries` |
@@ -922,8 +923,8 @@ UI where a primitive exists.
 | `lib/api-types.ts` | Shared backend shapes: `Transfer`, `QueueStatus`, `WebhookNotification`, `RenameNotification`, `AppConfig`, `SSHConfig`, `DiskUsage`, `DryRunResult`, and the `TransferStatus` / `WebhookStatus` / `SyncStatusType` unions. `Transfer` and `WebhookNotification` carry `sync_run_id`; `WebhookNotification` also `requires_manual_sync` and `manual_sync_reason` |
 | `lib/backup-types.ts` | Every shape the Backups endpoints return, plus the history and reason label maps |
 | `lib/backup-runs.ts` | The Backup Engine's runs as the screen shows them: state and kind labels, the seven-stage strip, per-file lines |
-| `lib/backup-upcoming.ts` | Client-side look-ahead of backups scheduled for auto-delete in the next N days (`predictUpcomingDeletes`, `formatTimeUntil`) |
-| `lib/kept-versions.ts` | Backups grouped by episode for Explore's marker and its pop-up |
+| `lib/backup-upcoming.ts` | Wording for the auto-delete queue the server sends (`primaryFileName`, `msUntilEligible`, `formatTimeUntil`). It predicts nothing: which version goes when is the rule's answer |
+| `lib/kept-versions.ts` | Backups grouped by episode for Explore's marker and its pop-up. `keptKeyForFile` matches a Local file by the episode list the server sent with it (no name parsing here); `backupsLink` builds the address that opens Backups on a title, season or episode |
 | `lib/dry-run.ts` | `parseDryRun` plus `DryRunReport` and friends, and its own `formatBytes` / `formatNumber` / `formatDuration` |
 | `lib/explore-types.ts`, `lib/explore-format.ts` | Explore's shapes and formatting (see [Explore Page](#explore-page)) |
 | `lib/media-filename.ts` | `parseFilename`, `containerOf`, `EPISODE_CODE` — reading a Sonarr/Radarr-shaped file name |

@@ -12,7 +12,7 @@ that, and deleting a kept version are all done by the
 [Backup Engine](../backup-engine/README.md), in one flow with seven stages.
 Read that page for any "what happened to this file" question.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-26
 Primary files: `services/backups/`, `models/backup_capture.py`, `routes/backups.py`
 
 ## Where it lives
@@ -248,7 +248,12 @@ All of these only read:
 - the unidentified files,
 - the engine's runs,
 - the index: every version with its files, each file's library, path, season
-  and episode, and its restore link, with filters,
+  and episode, and its restore link. The server filters it (library, title,
+  season, episode, link, reason, pinned, search), sorts it over everything
+  that matches (newest or largest) and hands it out by whole titles, so the
+  page never works on a part of the list,
+- the auto-delete queue: what the rule removes on its next run, and within
+  the next days if nothing changes,
 - the review list: versions with no clean place to go back to, versions that
   are the same as the library's file, and leftovers in the folder.
 
@@ -268,11 +273,19 @@ happens.
 The rules (the playback check, roll-back, when Undo is offered) are in
 [Backup Engine: Restore is a swap](../backup-engine/README.md#restore-is-a-swap).
 
-Two things worth knowing here:
+Things worth knowing here:
 
 - **A video only replaces a video.** Restoring a subtitle can never remove an
   episode. The same path wins, then the same name; otherwise the one video the
-  slot holds, which is what catches an upgrade that renamed the file.
+  slot holds, which is what catches an upgrade that renamed the file. A movie
+  folder with several videos and none of that name has no single file to
+  swap with: the kept file is placed beside them.
+- **The screens name that same file.** "Swaps with" on a version and Compare
+  use the rule the restore uses.
+- **One episode is restored once.** Two versions of the same episode cannot
+  go back in one restore, also when the title's folder was renamed in between.
+- **A library that cannot be read refuses the restore.** A missing or empty
+  library folder is what an unmounted disk looks like.
 - **Unidentified files cannot be restored.** There is nowhere to put them
   back, so the preview says so and offers no guess.
 
@@ -282,18 +295,26 @@ Auto-delete runs by itself. This is the manual half, for when a disk is full
 now. Each delete is a Backup Engine run.
 
 - **One version**: the delete control on any version.
-- **Several versions**: tick them, or tick whole items to mean *every version
-  of these*.
-- **Keep a safety net**: a delete of whole items can leave the newest N
-  versions of each (`keep_newest`).
-- **The unidentified files**: one action clears all of them.
-- **Find what is worth deleting**: the slot list sorts by largest.
+- **Several versions**: tick them. A title's tick box ticks every version
+  listed under it. For one season, filter the list to that title and season
+  first, then tick the title: only the versions on screen are ticked.
+- **Keep the newest N**: tick versions and choose "Keep newest…". Of each
+  movie and episode, the newest N stay and older ticked ones go. It counts
+  the way auto-delete counts, without the grace period. See
+  [Backup Engine: Keep the newest N, by hand](../backup-engine/README.md#keep-the-newest-n-by-hand).
+- **Find what is worth deleting**: the list sorts by largest.
 
 Rules that hold throughout:
 
-- **Every delete is previewed first** (`POST /api/backups/delete/preview`).
-  The count, the total size and the files are shown before anything happens.
-  Deleting has no undo: those files are the last copy of that version.
+- **Every delete is previewed first** (`POST /api/backups/delete/preview`,
+  `POST /api/backups/keep-newest/preview`). The count, the total size and the
+  files are shown before anything happens. Deleting has no undo: those files
+  are the last copy of that version.
+- **A delete names its versions.** The delete routes take version ids only.
+  There is no "every version of this episode" request.
+- **A delete carries what the screen showed** (`seen_links`). A version whose
+  restore link changed since, or whose library cannot be read now, is held
+  back and named.
 - **Pinned versions are held back** unless explicitly included, and how many
   were held back is reported.
 - **Files and index entry go together.** There is no way to drop the index
@@ -317,10 +338,14 @@ with their count and size. The slot and title lists of the API take the same
 
 ### 10. The auto-delete rule
 
-By default it is what it has always been: on, keeps the 2 newest old versions
-of each movie and episode, never removes a version younger than 24 hours,
-never removes a pinned one. Optional parts (a different keep per library, a
-maximum age, a size limit, a daily run) are off until switched on.
+By default: on, keeps the 2 newest old versions of each movie and episode,
+never removes a version younger than 7 days (168 hours), never removes a
+pinned one. Optional parts (a different keep per library, a maximum age, a
+size limit, a daily run) are off until switched on.
+
+It counts **like for like**: a kept subtitle, info file, trailer or empty
+file is never a "newer version" of a kept video, so it cannot push the only
+video out.
 
 The rule is saved in the database, so it survives a restart and the
 background work that applies it can read it. `BACKUP_RETENTION_*` in the env
@@ -418,32 +443,64 @@ All endpoints require authentication. Full contracts:
 | `GET /api/backups/runs`, `GET /api/backups/runs/<run_id>` | The engine's runs, and one in full |
 | `GET /api/backups/engine`, `GET /api/backups/engine/coverage` | The flow as data, and which records have really been written |
 | `POST /api/backups/captures/<id>/pin` | `{"pinned": true\|false}` |
-| `POST /api/backups/captures/<id>/delete` | Remove one version, files and index entry together |
-| `POST /api/backups/delete/preview` | What a delete would remove, and the space it frees. Reads only |
-| `POST /api/backups/delete` | Remove many at once: `capture_ids`, `slot_keys`, `keep_newest`, `include_pinned` |
+| `POST /api/backups/captures/<id>/delete` | Remove one version, files and index entry together. `seen_link` is required |
+| `POST /api/backups/delete/preview` | What a delete would remove, and the space it frees: `capture_ids`. Reads only |
+| `POST /api/backups/delete` | Remove many at once: `capture_ids`, `seen_links` (required), `include_pinned` |
+| `POST /api/backups/keep-newest/preview` | What "keep the newest N" would remove out of the ticked versions: `capture_ids`, `keep`. Reads only |
+| `POST /api/backups/keep-newest/apply` | Remove that list: `capture_ids`, `keep`, `approved` (the ids the preview showed) |
 | `POST /api/backups/unsorted/delete` | Clear the unidentified files in one call. `{"confirm": true}` |
 | `POST /api/backups/rebuild` | Write the index again from the tree |
-| `GET /api/backups/index?library=&state=&group=&reason=&kind=&search=&pinned=&media_title_id=&limit=&offset=` | Every version with its files, places and restore link |
+| `GET /api/backups/index?library=&title=&season=&episode=&same_as=&state=&group=&reason=&kind=&search=&pinned=&media_title_id=&sort=&titles_limit=&titles_offset=` | Every version with its files, places and restore link. Filtered, sorted and paged by whole titles on the server |
 | `GET /api/backups/review` | What needs a look: unmapped versions, versions the library already holds, leftovers |
 | `POST /api/backups/check` | Compare the folder with the index now |
 | `POST /api/backups/leftovers/delete` | Remove chosen leftovers. `{"paths": [...], "confirm": true}` |
 | `GET /api/backups/retention` | The auto-delete rule and disk usage |
 | `POST /api/backups/retention` | **Save** the rule |
+| `GET /api/backups/retention/queue?days=` | What the rule removes on its next run, and within `days` |
 | `POST /api/backups/retention/preview` | What the rule would remove now |
-| `POST /api/backups/retention/apply` | Run the rule now |
+| `POST /api/backups/retention/apply` | Run the rule now. `approved` (the ids the preview showed) is required |
 
 ## The screen
 
-The Backups page (`components/pages/backups.tsx`) has six tabs: Library,
-Index, Review, Runs, Storage, History. Details open in a pop-up (a bottom
-sheet on a phone), never in a side panel.
+The Backups page (`components/pages/backups.tsx`) has five tabs: Backups,
+Review, Runs, Storage, History. Details open in a pop-up (a bottom sheet on a
+phone), never in a side panel.
 
-**Library.** Every movie and episode that has kept versions, with search and
-paging. An item's pop-up lists its versions newest first. Each version shows
-why it exists ("Replaced by a sync", "Deleted in the file manager", "Swapped
-out by a restore", ...), its files, and what happened to it since. From here a
-version can be restored, pinned or deleted. Tick several items and "Restore
-the newest of each" puts them all back as one run.
+**Above the tabs.** Four totals (items, versions, size, pinned) and **what
+auto-delete removes next**: the versions due on the next run and those that
+come due within 3, 7, 14 or 30 days, each with a Pin button. That list is the
+rule's own answer from the server; the page works nothing out itself.
+
+**Backups.** Every kept version, grouped by title. A title opens to a flat
+list of its versions; each version names its season and episode and shows its
+files, where each belongs in the library, why it was kept ("Replaced by a
+sync", "Deleted in the file manager", "Swapped out by a restore", ...) and
+its **restore link**: what the library holds for it now and whether it can go
+back.
+
+- **Filters.** Library, link chips (fine, needs a look, same as the
+  library), Pinned, and search. Each chip shows how many versions and how
+  much space it holds. A **season** filter appears once the list is down to
+  one title that has more than one season.
+- **Sort.** Newest or largest, over everything that matches.
+- **Paging.** Titles load 60 at a time with "Show more titles". No version
+  is out of reach, however many there are.
+- **Scope.** The address can name a title, a season or an episode
+  (`?library=&title=&season=&episode=`). The page then shows only that, says
+  so in "Showing only" chips, and each chip can be removed. Explore's kept
+  versions pop-up opens the page this way. Choosing another library, or a
+  title on the Storage tab, drops the scope: the page shows what was asked
+  for last.
+- **Ticking.** Tick single versions, or a title to tick every version listed
+  under it. There is no tick box for a season: filter to the title and the
+  season, then tick the title. The bar that appears offers Restore, "Keep
+  newest…" (with more than one ticked) and Delete.
+- **A version's pop-up** lists every file with its path, says when a path was
+  worked out from the folder instead of written down, and lists the other
+  kept versions of the same movie or episode. From it a version can be
+  restored, compared, pinned or deleted.
+- A line at the top says when the list was last checked against the folder,
+  with **Check now**.
 
 **The restore pop-up** shows which file goes back and exactly where, and what
 the library holds now, which is kept as a new version (a restore is a swap).
@@ -452,15 +509,11 @@ is watching the file it is refused, names who, and offers "Restore anyway". On
 the test server the button reads "Rehearse the restore" and the answer says
 nothing was moved.
 
-**Index.** The backup index, laid out the way the media index is: library,
-title, season, episode, version, file. Every version shows its files, where
-each belongs in the library, why it was kept, and its **restore link**: what
-the library holds for it now and whether it can go back. Chips filter by link
-(fine, needs a look, same as the library) and show how many versions and how
-much space each holds; library and search combine with them. A version's
-pop-up lists every file with its path and says when a path was worked out
-from the folder instead of written down. A line at the top says when the list
-was last checked against the folder, with **Check now**.
+**The Keep newest pop-up** asks how many to keep (1, 2, 3 or 5) and lists
+exactly what would go for that number. It says in words that newer versions
+that are not ticked still count, that the grace period does not apply, and
+that pinned versions and ones an Undo needs stay. "Delete" sends the list on
+screen and nothing else. When nothing would go it says why that can be.
 
 **Review.** Only what needs a look, in groups, biggest first: versions whose
 title is gone from the library, unidentified files, versions with no video,
@@ -478,34 +531,46 @@ file (library, path, season and episode, from where to where, and the reason
 when a file was left). A restore's pop-up has **Undo**, or the reason Undo is
 no longer offered.
 
-**Storage.** Where the space goes: by library, by the reason a version was
-kept, artwork and unidentified files, and the largest titles. A title is a
-link to its versions.
+**Storage.** The auto-delete card, and where the space goes: by library, by
+the reason a version was kept, artwork and unidentified files, and the
+largest titles. A title is a link to its versions on the Backups tab.
 
 **History.** The Activity entries about Backups.
 
 **The auto-delete card** states the rule in plain sentences with an example.
 Its pop-up edits every part of the rule (0 switches a part off), lists exactly
-what would be removed before anything is, and has "Run now". The Settings page
-shows the same rule read-only and links here, so it is changed in one place.
+what would be removed before anything is, and has "Run now". "Run now" removes
+the versions that list showed and no others; if more match by then, it says
+how many and asks for a new preview. The Settings page shows the same rule
+read-only and links here, so it is changed in one place.
 
 A banner at the top says so when this is the test server, where every action
 only rehearses.
 
 **In Explore**, Remote and Local, a row that has kept versions carries a small
-"kept N" marker (one request per open title, not per row). Its pop-up shows
-the current file beside the kept versions, with Compare, restore one, restore
-several (one per episode) and Undo of the last restore. The listing refreshes
-after a restore or an undo. Versions of an episode that is no longer in the
-library are reached from the title's own "Kept N" count.
+"kept N" marker (one request per open title, not per row). In Local, which
+episodes a file holds comes from the server with the listing, so a file
+holding episodes 1 to 3 carries the marker when only episode 2 has a kept
+version. Its pop-up
+shows the current file beside the kept versions, with Compare, restore one,
+restore several (one per episode), Undo of the last restore, and a link that
+opens the Backups page on that title, season or episode for pinning and
+deleting. The listing refreshes after a restore or an undo. Versions of an
+episode that is no longer in the library are reached from the title's own
+"Kept N" count.
 
 | Piece | File |
 | --- | --- |
 | Page and tabs | `components/pages/backups.tsx` |
-| Version list, restore and delete pop-ups | `components/backups/version-list.tsx`, `restore-dialog.tsx`, `delete-dialog.tsx` |
+| Backups tab | `components/backups/index-view.tsx`, `index-bits.tsx`, `index-check.tsx` |
+| Version card, its facts, side-by-side compare | `components/backups/version-card.tsx`, `version-facts.tsx`, `version-compare.tsx` |
+| Restore, delete and keep-newest pop-ups | `components/backups/restore-dialog.tsx`, `delete-dialog.tsx`, `keep-newest.tsx` |
+| Review tab and leftovers | `components/backups/review-view.tsx`, `leftovers-dialog.tsx` |
 | Runs tab and the run pop-up | `components/backups/runs-view.tsx`, `run-pop.tsx`, `run-bits.tsx`, `undo-block.tsx` |
 | Storage tab | `components/backups/storage-breakdown.tsx` |
-| Auto-delete card and pop-up | `components/backups/auto-delete.tsx` |
+| Auto-delete card and pop-up, what goes next | `components/backups/auto-delete.tsx`, `upcoming-deletes.tsx` |
+| History tab | `components/backups/history.tsx` |
+| The address-bar scope | `routes/_authenticated/backups.tsx` |
 | Disk space, rebuild | `components/backups/housekeeping.tsx` |
 | Kept versions in Explore | `components/backups/kept-versions.tsx`, `lib/kept-versions.ts` |
 | Types and hooks | `lib/backup-types.ts`, `lib/backup-runs.ts`, `hooks/useBackups.ts` |

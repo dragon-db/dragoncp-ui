@@ -645,6 +645,10 @@ nothing, because it never overwrites.
 
 - Each superseded file is moved to Backups only when the file replacing it is
   proven on disk. Its replacement did not arrive: it stays, and the run says so.
+- A local file that several arriving files replace (one file holding episodes
+  1 to 3, replaced by three single episodes) is one move. It leaves once, and
+  only when every one of them has arrived. If one is missing it stays, also
+  on a retry that brings only the rest.
 - A file someone started watching during the copy stays, and is said so.
 - The copy failed or was cancelled: nothing is moved.
 - A retry of the same download finishes what the first try left.
@@ -927,7 +931,11 @@ and the POST body carries the scope and nothing else so it cannot name a file.
 The kept versions Explore shows beside a file, and restoring one, are not
 Explore routes: `GET /api/backups/for-media` lists them and
 `POST /api/backups/restore` puts one back (see
-[Backup Engine](../backup-engine/README.md)).
+[Backup Engine](../backup-engine/README.md)). The pop-up's link to the
+Backups page carries the title, season or episode it was showing, so the
+page opens on exactly those versions. In Local, a file is matched to its
+kept versions by the episode list the server sends with the folder listing
+(`episodes` on a video of `GET /api/file-manager`).
 
 Failures return real status codes: 400 bad input, 401 no session, 404 unknown
 library/series, 409 no browse session or expired plan, 422 needs override, 429

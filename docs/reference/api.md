@@ -3065,7 +3065,7 @@ Output JSON:
   "totals": {"capture_count": 0, "total_size": 0, "file_count": 0,
              "pinned_count": 0, "unsorted_count": 0, "slot_count": 0},
   "disk": {"total": 0, "used": 0, "free": 0, "percent_used": 0},
-  "retention": {"enabled": true, "keep": 2, "grace_hours": 24, "...": "the full rule, see GET /backups/retention"},
+  "retention": {"enabled": true, "keep": 2, "grace_hours": 168, "...": "the full rule, see GET /backups/retention"},
   "breakdown": {
     "by_library": [{"library": "shows", "versions": 0, "size": 0, "titles": 0}],
     "by_reason": [{"reason": "sync_replace", "versions": 0, "size": 0}],
@@ -3153,18 +3153,26 @@ out by hand.
 Auth: required.
 
 ### POST `/backups/captures/{capture_id}/compare`
-What it does: reads one kept file and the file the library holds now, side by
-side, with the media tools on the media server: container, length and every
-video, audio and subtitle track. Reads only; nothing moves and no run is
-opened.
+What it does: reads one kept file and the library file a restore would swap
+it with, side by side, with the media tools on the media server: container,
+length and every video, audio and subtitle track. Reads only; nothing moves
+and no run is opened.
+
+The library file is found the way a restore finds it: the same path, then the
+same name, otherwise the episode's video or a movie folder's only video.
+Another video that merely sorts first (a trailer beside a movie) is never it.
 
 Body: `{ "file": "<path inside the version>" }`, optional. Without it the
 version's video is read. The path must be one of the version's own files.
 
 Answer: `capture_id`, `file`, `kept` (the reading of the kept file),
 `current_file` and `current` (the reading of the library's file; both null
-when nothing is in the library in its place). A reading has the same shape as
-`POST /media-tools/probe`: `tool`, `ok`, `error`, `size`, `info`.
+when nothing is in the library in its place), and `note`. A reading has the
+same shape as `POST /media-tools/probe`: `tool`, `ok`, `error`, `size`, `info`.
+
+`note` is null, or a sentence when the folder holds several videos and none
+has this file's name: there is no single file to compare with, `current` is
+null, and a restore would place the kept file beside them.
 
 Errors: 404 the version or the file is not in Backups; 409 no reader is
 installed; 429 another file is being read.
@@ -3375,10 +3383,16 @@ The library is not touched. Naming one version is choosing it, pinned or not.
 There is no record-only option. The index comes from the Backups tree, so
 removing a row alone frees no space and the entry returns at the next rebuild.
 
-Auth: required. Input: none.
+Auth: required. Input JSON: `seen_link` (required): the restore-link state
+the screen showed for this version, for example `"replaces"`.
 
 Output JSON: `status`, `message`, `run_id`. In test mode: `rehearsed: true`
 and nothing is deleted.
+
+`400` without `seen_link`, and `400` with the reason when the version was
+left alone: its restore link is different now, its library cannot be read
+right now, a restore or an undo is using it, or its folder cannot be read.
+`404` when unknown.
 
 ### POST `/backups/delete/preview`
 What it does: previews a delete: the versions it would remove and the space it
@@ -3386,11 +3400,14 @@ would free. Reads only.
 
 Auth: required.
 
-Input JSON (at least one of):
-- `capture_ids`: specific versions
-- `slot_keys`: every version of those movies/episodes
-- `keep_newest`: with `slot_keys`, leave the most recent N of each
+Input JSON:
+- `capture_ids` (required): the versions, as a list of ids
 - `include_pinned`: default false
+
+A delete names its versions. There is no request for "every version of this
+movie or episode"; to clear down to the newest N, use
+`/backups/keep-newest/preview`. `400` for a body that is not a JSON object,
+or without a non-empty `capture_ids` list.
 
 Output JSON:
 ```json
@@ -3415,11 +3432,12 @@ everything.
 ### POST `/backups/delete`
 What it does: removes several versions at once, as one engine run.
 
-Auth: required. Input: as `/delete/preview`, plus optional `seen_links`: an
-object of version id to the restore-link state the screen showed for it
-(`{"<capture id>": "same_as_library"}`). A version whose state is different
-now is not deleted and is listed in `held_back`. Anything but an object of
-strings is refused with 400.
+Auth: required. Input: as `/delete/preview`, plus `seen_links` (required):
+an object of version id to the restore-link state the screen showed for it
+(`{"<capture id>": "same_as_library"}`). It must name **every** id in
+`capture_ids`; a request that leaves one out, or sends anything but an object
+of strings, is refused with `400` and nothing is deleted. A version whose
+state is different now is not deleted and is listed in `held_back`.
 
 Pinned versions are held back unless `include_pinned` is set, and the number
 held back is reported. Deleting removes the files and the index entry
@@ -3440,8 +3458,8 @@ Output JSON:
 
 `held_back` lists versions that were left alone, each with the reason: a
 restore or an undo was using it, it was pinned after it was chosen, its
-restore link changed since the screen showed it (`seen_links`), or its folder
-cannot be read right now.
+restore link changed since the screen showed it (`seen_links`), its library
+cannot be read right now, or its folder cannot be read right now.
 
 In test mode the answer carries `"rehearsed": true` and the message says
 nothing was deleted.
@@ -3452,6 +3470,58 @@ run. Pinned ones are held back.
 
 Auth: required. Input JSON: `confirm` must be `true`; `400` without it.
 Output: as `/backups/delete`.
+
+### POST `/backups/keep-newest/preview`
+What it does: lists what "keep the newest N" would delete out of the ticked
+versions. Reads only.
+
+It is the auto-delete count, run by hand over a selection:
+
+- only versions in `capture_ids` can be listed, but every version counts. A
+  newer version that was not ticked still fills one of the N places;
+- versions are counted per movie and per episode, like for like (a subtitle,
+  an info file or a trailer is not a newer copy of a video);
+- a pinned version and one an Undo still needs stay;
+- a file holding several episodes is listed only when each of them has N
+  newer copies;
+- a movie or episode with a version that cannot be read loses nothing;
+- the grace period and the other parts of the saved rule do not apply.
+
+Auth: required. Input JSON: `capture_ids` (list, required), `keep` (whole
+number, 1 to 50).
+
+Output JSON:
+```json
+{
+  "status": "success", "keep": 1, "selected": 3,
+  "candidates": [{"capture_id": "...", "slot_key": "shows|example_show|S01E01",
+                  "display": "Example Show (2024) - S01E01",
+                  "captured_at": "2026-01-01T00:00:00.000Z", "total_size": 1000,
+                  "kind": "slot", "capture_path": "...",
+                  "rule": "keep", "why": "..."}],
+  "candidate_count": 1, "candidate_size": 1000, "staying": 2,
+  "test_mode": false
+}
+```
+
+`400` for a body that is not a JSON object, for a missing or empty
+`capture_ids`, and for a `keep` that is not a whole number from 1 to 50.
+
+### POST `/backups/keep-newest/apply`
+What it does: deletes what the preview listed, as one engine run.
+
+Auth: required. Input JSON: as the preview, plus `approved` (required): the
+ids the preview showed. A version is removed only when it is in `approved`,
+in `capture_ids`, and still chosen at that moment; each is counted again on
+disk as its turn comes.
+
+Output JSON: as `/backups/retention/apply` (`ran`, `run_id`, `deleted`,
+`deleted_count`, `reclaimed`, `held_back`, `not_previewed`, `errors`).
+`not_previewed` lists versions that would go now and were not in `approved`;
+they are left alone. When nothing was removed the message says why. In test
+mode nothing is deleted.
+
+`400` as the preview, and without an `approved` list.
 
 ### POST `/backups/rebuild`
 What it does: writes the index again by reading the Backups tree, as one
@@ -3490,10 +3560,31 @@ the library, and the version's restore link. This is the structured view of
 the backup index, the same way the Explore pages are the view of the media
 index.
 
-Auth: required. Query: `library`, `state` (a restore-link state), `group`
-(`ok`, `review`, `reclaim`, `unknown`), `reason`, `kind`, `search`,
-`pinned` (`1` lists only pinned versions), `media_title_id`, `limit` (500),
-`offset`. `counts.pinned` says how many versions are pinned and their size.
+Auth: required.
+
+Query, filters (all optional, combined):
+- `library`, `reason`, `kind`, `search`, `media_title_id`
+- `state` (a restore-link state), `group` (`ok`, `review`, `reclaim`, `unknown`)
+- `pinned` (`1` lists only pinned versions)
+- `title` (the title's folder name), `season` (a number)
+- `episode`: `S01E02`, `movie` or `extras`. A file holding several episodes
+  matches each of them
+- `same_as` (a version id): every version of that version's movie or episode.
+  Never paged
+
+Query, order and paging:
+- `sort`: `recent` (default) or `size`. Applied over everything that matches,
+  before paging. `400` for another value
+- `titles_limit` (max 500), `titles_offset`: page by **whole titles**. A
+  title's versions are never split across two pages. The answer then carries
+  `titles_total`, `titles_offset` and `titles_shown`
+- without `titles_limit`: `limit` (default 500, max 2,000) and `offset` count
+  versions
+
+`total` is the number of versions that match, whatever the page.
+`counts.pinned` says how many versions are pinned and their size.
+`counts.by_season` counts what the other filters leave, per season number
+(`{"1": {"versions": 3, "size": 3000}}`), for the season filter.
 
 Output JSON (one version shown):
 ```json
@@ -3625,7 +3716,7 @@ Output JSON:
 {
   "status": "success",
   "retention": {
-    "enabled": true, "keep": 2, "grace_hours": 24,
+    "enabled": true, "keep": 2, "grace_hours": 168,
     "keep_movies": 0, "keep_shows": 0, "keep_anime": 0,
     "max_age_days": 0, "extras_days": 0, "unidentified_days": 0, "max_gb": 0,
     "daily": false,
@@ -3654,6 +3745,33 @@ restart and the background work that applies it can read it.
 `BACKUP_RETENTION_*` in the env file is the default when nothing has been
 saved.
 
+### GET `/backups/retention/queue`
+What it does: what the saved rule removes on its next run, and what it would
+remove within `days` if nothing in Backups changed until then. Reads only.
+
+This is the rule's own answer: the same choice a run makes, taken now and
+again `days` from now. Pins, an Undo still on offer, what each folder holds
+on disk, like for like, every episode of a double episode and the size limit
+are all in it. It answers for the rule as saved even when the rule is
+switched off.
+
+Auth: required. Query: `days` (0 to 90, default 7). `400` when it is not a
+whole number.
+
+Output JSON:
+```json
+{
+  "status": "success", "days": 7, "rule": {"keep": 2, "grace_hours": 168},
+  "items": [{"version": {"capture_id": "...", "display": "...", "total_size": 1000},
+             "rule": "keep", "why": "...",
+             "due_now": false, "eligible_at": "2026-01-05T00:00:00.000Z"}],
+  "due_now_count": 0, "soon_count": 1, "total_size": 1000, "test_mode": false
+}
+```
+
+`version` has the shape of a version in `GET /backups/index`. Items due now
+come first, then by `eligible_at`.
+
 ### POST `/backups/retention/preview`
 What it does: which versions the rule would remove now. Reads only.
 
@@ -3670,11 +3788,16 @@ rule), and `test_mode`.
 What it does: runs the rule now, by hand, as one engine run. It runs even when
 the rule is switched off.
 
-Auth: required. Input: as `/preview`.
+Auth: required. Input: as `/preview`, plus `approved` (required): the ids
+of the versions the preview listed. Only those are removed, and only the ones
+the rule still picks. `400` without an `approved` list.
 
 Output JSON: `ran`, `why` (when it did not run), `run_id`, `deleted`,
-`deleted_items`, `deleted_count`, `reclaimed`, `errors`, `rule`. When nothing
-was removed the message says why. In test mode it never runs.
+`deleted_items`, `deleted_count`, `reclaimed`, `held_back`, `not_previewed`,
+`errors`, `rule`. `not_previewed` lists versions the rule picks now that were
+not in `approved`; they are left alone and the message says how many, so the
+admin can preview again. When nothing was removed the message says why. In
+test mode it never runs.
 
 ---
 
@@ -4420,6 +4543,7 @@ in), `job` (the newest run, or null) and `entries[]`, folders first:
 | `items` | How many things are directly inside a folder |
 | `modified` | When it last changed |
 | `video` | A video file |
+| `episodes` | On a video in `tvshows` or `anime`: every episode the file holds, as `["S01E01", "S01E02"]`. Read by the app's one reader of episode numbers, so a range counts for each episode in it. `[]` when the name holds none. The Local view matches kept versions to a file by these, and does not read the name itself |
 | `leftover` | A temporary copy a move to another disk left behind |
 | `busy` | At the top of a library: a sync is using this title |
 

@@ -102,7 +102,9 @@ What `settle_transfer` does:
 1. **Completed copy.** For each planned replacement it checks the disk: the
    new file is at its final name and got there after the plan was made. Only
    then is the old file moved. A replacement that did not arrive leaves the
-   old file in place, and says so.
+   old file in place, and says so. An old file that several new files replace
+   (one file holding episodes 1 to 3, replaced by three single episodes) is
+   one move: it leaves once, and only when **every** one of them has arrived.
 2. **Someone is watching the old file.** It stays. The Sync Engine is told
    (`left_while_watched`) and a later sync of the folder finishes the job.
 3. **Failed or cancelled copy.** Nothing is moved. A file that was set aside
@@ -133,14 +135,15 @@ plan marks this by writing `refetch.txt` beside its file list.
 | An edit that moves nothing | `note_in_place_edit(path, ok, what)` | Edit tracks, rename only. |
 | Restore | `plan_restore(ids, files)`, `restore(ids, files, ignore_playback)` | One run, one or many versions. |
 | Undo | `undo_state(run)`, `undo(run_id)` | |
-| Delete kept versions | `delete(capture_ids, slot_keys, keep_newest, include_pinned, unidentified)` | |
-| Auto-delete | `auto_delete_rule()`, `save_auto_delete()`, `auto_delete_preview()`, `auto_delete()` | |
+| Delete kept versions | `delete(capture_ids, include_pinned, unidentified, seen_links)` | By version id only. `seen_links` is what the screen showed for each. |
+| Keep the newest N of a selection | `keep_newest_preview(capture_ids, keep)`, `keep_newest(capture_ids, keep, approved)` | The auto-delete count, run by hand over the ticked versions only. |
+| Auto-delete | `auto_delete_rule()`, `save_auto_delete()`, `auto_delete_preview()`, `auto_delete(approved=...)`, `auto_delete_queue(days)` | A run by hand removes only what its preview listed. |
 | Pin, rebuild | `set_pinned(id, pinned)`, `rebuild_index()` | |
 | Is the index right? | `check(asked, deep)`, `check_quietly()` | Reads the folder; writes only this DragonCP's index. |
 | Can this version go back, and where? | `link_of(capture)` | Worked out from the library as it is now. Never stored. |
-| Every kept file with its place and link | `index_view(filters)` | The Backups tab. |
+| Every kept file with its place and link | `index_view(filters, sort, titles_limit, titles_offset)` | The Backups tab. Filters, sorts and pages here, not on the screen. |
 | What needs a look | `review()`, `leftovers()`, `remove_leftovers(paths)` | The Review tab. |
-| Compare a kept file with the library's | `compare(capture_id, file)` | Reads only; uses the media tools. |
+| Compare a kept file with the library's | `compare(capture_id, file)` | Reads only; uses the media tools. Compares with the file a restore would swap with. |
 
 **No feature ships without its records.** A new feature that needs Backups
 adds a kind (or reuses one) in `stages.py` and calls one of the doors above.
@@ -188,6 +191,10 @@ own index. So each one compares its index with the folder:
 1. A version folder the index does not list is **added**.
 2. An index entry whose folder is gone is **dropped**, and named in the run.
 3. A version whose files changed on disk is **read again**. Its pin stays.
+   "Changed" is judged file by file: the same names, each with the same size
+   and the same time. A count and a total size are not enough, because a kept
+   file renamed inside its folder has both, and a restore looks for it under
+   the name the index lists.
 4. Missing **links** are filled in: the title, each file's place in the
    library, the media file it stands behind, its fingerprint.
 5. A version folder with no **manifest** gets one. Never in test mode.
@@ -273,6 +280,28 @@ cannot be entered. An empty library folder is read as a disk that is not
 mounted, never as "every title was deleted". A title folder that gives an
 error is offline too; only a title that is plainly absent is `title_gone`.
 
+**An offline library refuses, it does not guess.** While a library cannot be
+read:
+
+- a **restore** into it is refused. It would create the folder again on the
+  wrong disk, where the real library hides it once it is back;
+- a **delete** of its versions is held back. Nobody can tell whether a kept
+  file is the last copy.
+
+Both look at the library again at the moment they act, under the lock, and do
+not reuse the answer from a few seconds ago.
+
+**One rule says which library file a version swaps with** (`_swaps_with`).
+Restore, the "swaps with" line on the screens and Compare all use it, so all
+three name the same file:
+
+- the same path wins, then the same name;
+- for an episode, otherwise any video of that episode in the folder;
+- for a movie, otherwise the only video in the folder. A movie folder can
+  hold other videos on purpose (a trailer, another cut), so with several
+  videos and no match there is no single file: the restore places the kept
+  file beside them, and Compare says so (`note`) and compares with nothing.
+
 The file a version would replace is looked for first in the folder the kept
 file goes back to, so a show with no season folders, or a season folder with
 its own name, is followed correctly.
@@ -319,11 +348,12 @@ is not refused a moment later. Three more guards:
 - **A link is never followed.** A link standing where a folder should be is
   left alone, and nothing outside the Backups folder can be reached.
 
-**A delete from the Review list is checked against what the screen showed.**
-The screen sends the state it showed for each version (`seen_links`). A
-version whose state has changed since (for example the library's copy was
-deleted, so the kept one is now the last copy) is held back and named, not
-deleted.
+**Every delete by hand is checked against what the screen showed.** The
+screen sends the state it showed for each version (`seen_links`; `seen_link`
+for a delete of one version). A request without it is refused, so no screen
+can delete on an old view of the library. A version whose state has changed
+since (for example the library's copy was deleted, so the kept one is now the
+last copy) is held back and named, not deleted.
 
 ## Restore is a swap
 
@@ -350,6 +380,12 @@ that runs.
 out every library video that holds either one. Restoring a single episode over
 it is allowed, and the plan warns which episode leaves the library with it.
 Explore lists such a version under each of its episodes.
+
+**One episode is restored once.** A restore of several versions is refused
+when two of them would put back the same episode. "The same" is judged four
+ways, so a renamed title folder or a changed season layout cannot hide it: the
+slot, the title's id in the title table, the title's folder as it is now, and
+the folder each file goes back to, each with every episode the file holds.
 
 A range counts for every episode in it: `S01E01-E03` and `S01E01-03` hold
 episodes 1, 2 and 3. A number without an E counts only when it follows the dash
@@ -386,6 +422,12 @@ the library. Undo is offered only while
 - version A is still in Backups.
 
 A later sync, an edit or a delete ends the offer, and the screen says which.
+
+Undo is also refused when it would **put an episode in the library twice**.
+A single episode was restored over a file holding episodes 1 and 2; episode 2
+was downloaded again since. Bringing the double file back would leave two
+files of episode 2, so the Undo says which file is in the way and changes
+nothing.
 A version an available Undo needs is protected from auto-delete.
 A pin that was set or removed while the restore was moving the files is the one
 the Undo gives back.
@@ -399,7 +441,7 @@ The default is what it has always been:
 
 - on,
 - keeps the 2 newest old versions of each movie and each episode,
-- never removes a version younger than 24 hours,
+- never removes a version younger than 7 days (168 hours),
 - never removes a pinned version.
 
 Optional parts, all off (0) by default:
@@ -419,6 +461,12 @@ When it runs:
 - once a day, when the daily switch is on,
 - when an admin presses "Run now" (this works even with the rule off).
 
+**"Run now" removes the list the admin saw, and nothing else.** The preview
+lists the versions; the run is sent those ids (`approved`). A version is
+removed only when it is in that list and the rule still picks it. Anything
+the rule picks now that was not in the list is left alone and counted
+(`not_previewed`), so the admin can preview again.
+
 It never runs after a restore, and never in test mode. Every auto-delete is a
 run: each removed version is listed with the part of the rule that removed it.
 
@@ -431,6 +479,17 @@ How it counts and what it will not do:
 - **An episode it cannot fully read loses nothing.** If any version of a
   movie or an episode cannot be read, none of that movie's or episode's
   versions is removed in that pass: the unreadable one may be the good one.
+- **Like for like.** "Keep the 2 newest" counts copies of the same thing. A
+  version counts as the **video** only when its folder holds the video the
+  index lists: the same name, the same size, not empty, and for an episode a
+  name that holds the episode it is filed under. A version with only a
+  subtitle, an info file, artwork or a trailer counts only against versions
+  of that same kind. So newer side files, an empty file or a trailer can
+  never push out the only real video.
+- **A video nobody can vouch for freezes its episode.** A kept video that was
+  renamed, cut short or swapped inside its folder is neither counted nor
+  removed, and nothing else of that movie or episode is removed until "Check
+  now" has put the list right.
 - **A pin set during the pass is respected.** Each version is read again just
   before it is removed; one that was pinned or left Backups since it was
   chosen is held back.
@@ -446,8 +505,37 @@ How it counts and what it will not do:
 - **The size limit never takes the only copy.** It never removes the newest
   version of a file, and never artwork, info or unidentified files (each of
   those is the only copy of itself; their own age rules apply).
+
 The rule explains itself in sentences (`in_words`), with an example, and the
 preview lists exactly what would go before anything is deleted.
+
+### What goes next
+
+`auto_delete_queue(days)` is the rule's own answer to "what goes on the next
+run, and what within N days if nothing changes" (0 to 90 days). It makes the
+same choice the run makes, at two moments: now, and N days from now. So pins,
+an Undo still on offer, like for like, double episodes and the size limit are
+all in it. The Backups page shows this list and works nothing out itself.
+
+### Keep the newest N, by hand
+
+An admin ticks versions on the Backups tab and asks to keep the newest N of
+each movie and episode among them. It is the auto-delete count, run once:
+
+- **only ticked versions can go**, but every version counts. A newer version
+  that is not ticked still counts as one of the N, so all the ticked ones of
+  an episode can go;
+- the **grace period does not apply** (the admin chose these), and the other
+  parts of the rule (ages, size limit) are off for this run;
+- everything else holds: pins, a version an Undo needs, like for like, a file
+  with several episodes goes only when each of them has N newer copies, and
+  an episode with an unreadable version loses nothing;
+- it is **previewed first**, and the run removes only the versions the
+  preview listed (`approved`), each counted again on disk as its turn comes.
+
+There is no other bulk rule. Deleting "every version of this episode but the
+newest N" by slot was retired with it: it counted index rows, so a newer
+subtitle could push out the only video.
 
 ## Records
 
@@ -534,7 +622,8 @@ What still works in test mode, because it only reads the shared folder:
 
 - the **index check**, so the beta's Backups page shows what is really in the
   folder (it writes no manifest and renames nothing),
-- **restore links**, the Index and Review tabs, and comparing a kept file.
+- **restore links**, the Backups and Review tabs, the auto-delete queue, and
+  comparing a kept file.
 
 A **pin made in test mode** is kept in the beta's own index only. The live
 server never sees it, and the screen says so.
@@ -569,8 +658,12 @@ See [database schema](../../reference/database-schema.md).
 | `POST /api/backups/restore/plan` | Preview a restore of one or more versions. |
 | `POST /api/backups/restore` | Restore one or more versions as one run. |
 | `GET /api/backups/for-media` | Every kept version of one title, grouped by episode, for Explore. |
-| `POST /api/backups/captures/<id>/compare` | A kept file and the library's file read side by side: length, video, audio and subtitle tracks. |
-| `GET /api/backups/index` | Every kept version with its files, each file's library, path, season and episode, and the restore link. Filters: `library`, `state`, `group`, `reason`, `kind`, `search`, `pinned`, `media_title_id`. |
+| `POST /api/backups/captures/<id>/compare` | A kept file and the library file a restore would swap it with, read side by side: length, video, audio and subtitle tracks. |
+| `GET /api/backups/index` | Every kept version with its files, each file's library, path, season and episode, and the restore link. Filters: `library`, `state`, `group`, `reason`, `kind`, `search`, `pinned`, `media_title_id`, `title`, `season`, `episode`, `same_as`. `sort` and paging by whole titles. |
+| `POST /api/backups/delete/preview`, `POST /api/backups/delete` | Preview and delete chosen versions (`capture_ids`, `seen_links`). |
+| `POST /api/backups/keep-newest/preview`, `.../apply` | Keep the newest N of the ticked versions (`capture_ids`, `keep`, and `approved` to apply). |
+| `GET /api/backups/retention/queue` | What auto-delete removes next, and within `days`. |
+| `POST /api/backups/retention/preview`, `.../apply` | What the rule would remove now, and "Run now" (`approved`). |
 | `GET /api/backups/review` | What needs a look: versions with no clean restore link, versions that are the same as the library file, and leftovers. |
 | `POST /api/backups/check` | Compare the Backups folder with the index now. |
 | `POST /api/backups/leftovers/delete` | Remove chosen leftovers (`paths`, `confirm`). |
