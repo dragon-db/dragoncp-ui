@@ -22,7 +22,6 @@ sys.path.insert(0, str(REPO_ROOT))
 from datetime import datetime, timedelta
 
 from models.database import DatabaseManager
-from services.backups.layout import BackupLayout
 from services.explore.store import ExploreStore
 from services.explore.service import ExploreError, ExploreService
 
@@ -54,44 +53,23 @@ class FakeSSH:
         return 0, payload, ''
 
 
-class _BackupPathConfig:
-    """The one setting BackupLayout reads."""
-
-    def __init__(self, root):
-        self.root = root
-
-    def get(self, key, default=''):
-        return self.root if key == 'BACKUP_PATH' else default
-
-
-class FakeBackups:
-    """Stands in for BackupsService at the boundary the executor uses."""
-
-    def __init__(self, root):
-        self.root = root
-        self.sorted = []
-        # The real service exposes its layout, and Explore builds its plan
-        # directories through it so they land under BACKUP_PATH and fail closed
-        # with it. Using the real one keeps that path under test rather than
-        # letting a stub agree with whatever the code does.
-        self.layout = BackupLayout(_BackupPathConfig(root))
-
-    def staging_dir(self, transfer_id):
-        return os.path.join(self.root, '.staging', transfer_id)
-
-    def sort_after_transfer(self, transfer_id, reason='sync_replace'):
-        self.sorted.append((transfer_id, reason))
-        return {'captures': 0, 'files': 0, 'bytes': 0, 'unsorted': 0, 'errors': []}
-
-
 class FakeCoordinator:
-    def __init__(self, backup_root, succeed=True):
-        self.backups = FakeBackups(backup_root)
+    """
+    The coordinator as Explore sees it: a queue that takes or refuses a copy,
+    and a real Backup Engine over the test's temp folders.
+    """
+
+    def __init__(self, backup_root, succeed=True, config=None):
+        from tests.test_backup_engine import Queue, Stack
         self.calls = []
         self.succeed = succeed
         # What the repair guard reads. Set to raise to test the "cannot tell"
         # branch, which has to refuse rather than proceed.
         self.active = []
+        self.queue_manager = Queue()
+        self.stack = Stack(tempfile.mkdtemp(dir=os.path.dirname(backup_root)),
+                           libraries=config or FakeConfig({'BACKUP_PATH': backup_root}),
+                           coordinator=self).attach(self)
 
     def get_active_transfers(self):
         if isinstance(self.active, Exception):
@@ -101,7 +79,7 @@ class FakeCoordinator:
     def start_transfer(self, transfer_id, source_path, dest_path, operation_type='folder',
                        media_type='', folder_name='', season_name=None,
                        is_simulation=False, simulation_bwlimit=None, extra_fields=None):
-        self.calls.append({
+        call = {
             'transfer_id': transfer_id,
             'source_path': source_path,
             'dest_path': dest_path,
@@ -110,8 +88,18 @@ class FakeCoordinator:
             'folder_name': folder_name,
             'season_name': season_name,
             'extra_fields': extra_fields or {},
-        })
+        }
+        self.calls.append(call)
+        if self.succeed:
+            self.stack.transfers.create(dict(
+                call, status='running', **(extra_fields or {})))
         return (True, 'running') if self.succeed else (False, 'failed')
+
+    def copy_ended(self, transfer_id=None, status='completed'):
+        """The copy ended: the Backup Engine settles it, as the coordinator does."""
+        transfer_id = transfer_id or self.calls[-1]['transfer_id']
+        self.stack.transfers.update(transfer_id, {'status': status})
+        return self.backup_engine.settle_transfer(transfer_id, status)
 
 
 class FakeConfig:
@@ -158,7 +146,7 @@ class ExploreServiceTests(unittest.TestCase):
         })
 
         self.db = DatabaseManager(os.path.join(self.tmp.name, 'explore_test.db'))
-        self.coordinator = FakeCoordinator(self.backup_root)
+        self.coordinator = FakeCoordinator(self.backup_root, config=self.config)
 
     # ---- helpers ----------------------------------------------------------
 
@@ -332,8 +320,10 @@ class ExploreServiceTests(unittest.TestCase):
         self.assertEqual(call['extra_fields']['explore_mode'], 'sync')
         self.assertIsNotNone(result['transfer_id'])
 
-    def test_upgrade_moves_the_old_file_to_backup_before_transferring(self):
+    def test_an_upgrade_keeps_the_old_file_once_the_new_one_has_arrived(self):
         # The anti-duplicate rule, end to end: same episode, different filename.
+        # New file first, old file after: nothing leaves the library until the
+        # copy has ended and the replacement is on disk.
         old = ep(self.SERIES, 'Season 01', 'S01E01', 'WEBDL-1080p', 'OLD')
         new = ep(self.SERIES, 'Season 01', 'S01E01', 'Bluray-2160p', 'NEW')
         local_path = self.write_local(old, size=5 * MB)
@@ -344,17 +334,42 @@ class ExploreServiceTests(unittest.TestCase):
 
         service.execute(plan['plan_id'])
 
-        # The old file is gone from the library and present in the backup.
-        self.assertFalse(os.path.exists(local_path))
-        moved = []
-        for root, _dirs, files in os.walk(self.backup_root):
-            moved.extend(files)
-        self.assertIn(os.path.basename(old), moved)
-
-        # And only the new file is queued to arrive.
+        # Only the new file is queued to arrive, and the old one is still here.
         with open(self.coordinator.calls[0]['extra_fields']['explore_files_from']) as handle:
             listed = handle.read().split('\n')
         self.assertIn(os.path.basename(new), [line for line in listed if line])
+        self.assertTrue(os.path.exists(local_path), 'nothing moves before the copy')
+        self.assertEqual(self.coordinator.stack.versions(), [])
+        self.assertEqual([run['state'] for run in self.coordinator.stack.runs('explore')],
+                         ['waiting'])
+
+        # The copy ends with the new file in place: now the old one is kept.
+        self.write_local(new, size=20 * MB)
+        result = self.coordinator.copy_ended()
+
+        self.assertEqual(len(result['moved']), 1)
+        self.assertFalse(os.path.exists(local_path))
+        self.assertEqual(self.coordinator.stack.kept_files(),
+                         [os.path.relpath(local_path, self.local_root)])
+        self.assertEqual([run['state'] for run in self.coordinator.stack.runs('explore')],
+                         ['completed'])
+
+    def test_an_upgrade_whose_copy_failed_leaves_the_old_file_in_the_library(self):
+        old = ep(self.SERIES, 'Season 01', 'S01E01', 'WEBDL-1080p', 'OLD')
+        new = ep(self.SERIES, 'Season 01', 'S01E01', 'Bluray-2160p', 'NEW')
+        local_path = self.write_local(old, size=5 * MB)
+
+        service = self.service([(new, 20 * MB, 200)])
+        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
+        service.execute(plan['plan_id'])
+
+        # The copy failed and the new file never came.
+        result = self.coordinator.copy_ended(status='failed')
+
+        self.assertEqual(result['moved'], [])
+        self.assertEqual(len(result['left']), 1)
+        self.assertTrue(os.path.exists(local_path))
+        self.assertEqual(self.coordinator.stack.versions(), [])
 
     def test_download_never_removes_and_uses_ignore_existing_mode(self):
         remote = [(ep(self.SERIES, 'Season 01', f'S01E{i:02d}'), 10 * MB, 100) for i in range(1, 4)]
@@ -385,8 +400,13 @@ class ExploreServiceTests(unittest.TestCase):
         self.assertTrue(plan['safe'])
 
         service.execute(plan['plan_id'])
+        self.write_local(new, size=20 * MB)
+        self.coordinator.copy_ended()
+
         remaining = os.listdir(os.path.join(self.local_root, self.SERIES, 'Season 01'))
-        self.assertEqual(len(remaining), 22)   # the 22 untouched episodes
+        self.assertEqual(len(remaining), 23)   # the 22 untouched episodes and the new one
+        self.assertNotIn(os.path.basename(old), remaining)
+        self.assertEqual(len(self.coordinator.stack.kept_files()), 1)
 
     def test_replacing_a_nested_copy_clears_the_folder_it_was_stranded_in(self):
         # The remote file lands under the very name the wrapper folder had, so
@@ -434,6 +454,9 @@ class ExploreServiceTests(unittest.TestCase):
             service.execute(plan['plan_id'])
 
         self.assertTrue(os.path.isfile(stranded))
+        self.assertEqual(self.coordinator.stack.versions(), [])
+        self.assertNotIn('waiting',
+                         [run['state'] for run in self.coordinator.stack.runs()])
 
     # ---- the plan gate ----------------------------------------------------
 
@@ -791,7 +814,7 @@ class DryRunTests(unittest.TestCase):
             'BACKUP_PATH': self.backup_root,
         })
         self.db = DatabaseManager(os.path.join(self.tmp.name, 'dryrun.db'))
-        self.coordinator = FakeCoordinator(self.backup_root)
+        self.coordinator = FakeCoordinator(self.backup_root, config=self.config)
         self.rsync = FakeTransferService()
         self.coordinator.transfer_service = self.rsync
 

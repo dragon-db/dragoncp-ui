@@ -20,6 +20,7 @@ This document describes the current SQLite schema used by DragonCP.
 - `backup_capture`
 - `backup_capture_file`
 - `backup_capture_key`
+- `backup_run`, `backup_run_stage`, `backup_run_event`, `backup_run_item` *(the Backup Engine, 2.4.6)*
 - `app_settings`
 - `admin_account`
 - `activity`
@@ -161,6 +162,21 @@ clock. Every other time in these five tables is `TEXT` ISO-8601 in UTC with an
 explicit offset (`datetime.now(timezone.utc).isoformat()`), unlike the older
 tables' `DATETIME DEFAULT CURRENT_TIMESTAMP`. The API converts the epoch columns
 to ISO strings before sending them.
+
+### Backup Engine Tables
+
+Created in 2.4.6 by `DatabaseManager._create_backup_engine_tables`, which
+`init_database` calls on every start, all with `CREATE TABLE IF NOT EXISTS`:
+`backup_run` (one request to the Backup Engine), `backup_run_stage` (where each
+of its seven stages got to), `backup_run_event` (its records) and
+`backup_run_item` (one line per file it touched). The same step adds
+`run_id`, `origin`, `swap` and `checked_at` to `backup_capture`, and
+`library_path`, `role`, `season_number`, `episode_number`, `media_file_id`,
+`path_source` and `quick_hash` to `backup_capture_file`. Each is
+documented in full below; what the engine does is in
+`../features/backup-engine/README.md`.
+
+Every time in these four tables is `TEXT` ISO-8601 in UTC.
 
 ### Queue-Related Additions/Changes
 - `transfers.queue_reason` stores whether a queued transfer is blocked by `path` or `slot`
@@ -868,14 +884,15 @@ creates, reads or writes them, and they were dropped from both databases.
 
 ## Table: `backup_capture`
 
-**Purpose:** one stored version of one slot — a movie or an episode — displaced
-at one moment.
+**Purpose:** one kept version of one slot (a movie or an episode), kept at one
+moment.
 
 **None of the three `backup_capture*` tables is the source of truth.** The tree
 under `BACKUP_PATH` is; these are a queryable index over it that can be dropped
-and rebuilt by walking the disk (`POST /api/backups/rebuild`). That is
-deliberate: the previous shape treated the database as authoritative over a disk
-it had largely lost track of, and what it lost track of was unrecoverable.
+and rebuilt by walking the disk (`POST /api/backups/rebuild`). Each version
+folder holds a manifest (`.dragoncp-version.json`) with the facts a folder name
+cannot carry, so a rebuilt index knows everything the old one did. Rows are
+written by the Backup Engine only.
 
 **Schema:**
 ```sql
@@ -899,43 +916,58 @@ CREATE TABLE backup_capture (
     pinned INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'present',
     restored_at TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- added after creation:
+    restored_by_kind TEXT,
+    restored_by_name TEXT,
+    restored_by_account_id INTEGER,
+    media_title_id INTEGER,
+    run_id TEXT,
+    origin TEXT,
+    swap TEXT,
+    checked_at TEXT
 )
 ```
 
 **Column Descriptions:**
-- `capture_id` - `<UTC timestamp>__<short source ref>`, and the folder name on
-  disk. The timestamp carries **milliseconds**: versions inside a slot are
-  ordered by it, and a sync followed immediately by a restore of the same
-  episode would otherwise produce two captures that could not be told apart.
-  Unique across the **whole tree**, not just within a slot — one transfer that
-  displaces two episodes writes two capture folders in two different places and
-  each needs its own id. A `__2` suffix is appended when a base id is already
-  taken. The rebuild renames any folder it finds sharing a name with another,
-  because indexing one over the other would leave the second's files on disk
-  and unreachable
+- `capture_id` - `<UTC timestamp>__<short tag>`, and the folder name on disk.
+  The timestamp carries **milliseconds**: versions inside a slot are ordered by
+  it. Unique across the **whole tree**, not just within a slot: one copy that
+  replaces two episodes writes two version folders in two places and each
+  needs its own id. A `__2` ending is added when a base id is already taken.
+  The rebuild renames any folder it finds sharing a name with another
 - `library` - `movies`, `shows` or `anime`
-- `title` - the library folder name, exactly as it appears on disk
+- `title` - the title's folder name when the version was kept
+- `media_title_id` - the title in `media_title`. Set when the version is
+  filed, from the title's stable reference or its folder, so a version still
+  belongs to its title after the folder is renamed
 - `season_number`, `episode_number` - integers; null for movies
 - `release_year` - movies only
 - `slot_key` - normalised match key, e.g. `shows|example_show|S01E01`
 - `capture_path` - relative to `BACKUP_PATH`
 - `captured_at` - explicit UTC, millisecond precision
-- `source_transfer_id` - provenance; **null after a rebuild**, because the path
-  does not carry it
-- `source_ref` - the short reference embedded in `capture_id`
-- `reason` - `sync_replace`, `sync_delete`, `restore_swap`, `explore_prune`
+- `source_transfer_id` - the transfer or job behind it
+- `source_ref` - the short tag in `capture_id`
+- `reason` - why it was kept: `sync_replace`, `explore_replace`,
+  `explore_repair`, `track_edit`, `file_manager_delete`, `restore_swap`.
+  Versions kept before 2.4.2 can carry `sync_delete` or `explore_prune`
+- `origin` - the kind of Backup Engine run that made it (`sync`, `explore`,
+  `repair`, `track_edit`, `file_delete`, `restore`, `undo`, `pickup`)
+- `run_id` - that run, in `backup_run`
+- `swap` - JSON, only on a version a restore swapped out: the details of the
+  version that took its place, so Undo can give that version its old place,
+  date and pin back
 - `kind` - `slot` (restorable), `extras` (belongs to a title but no episode),
   `unsorted` (no usable identity)
-- `pinned` - retention never removes a pinned version
+- `pinned` - auto-delete never removes a pinned version. Also written to the
+  version's manifest
 - `status` - whether the **files** are still on disk, and nothing else:
-  `present` or `files_removed`. It briefly also carried `restored`, which made
-  a successful restore its own last — the planner refused to read files that
-  were still there, and retention skipped the capture forever
-- `restored_at` - when this version was last put back into the library, or null.
-  Set only on a fully successful restore: a partial one leaves it null, because
-  the run has to be repeated. Carried across a rebuild, like `pinned`, since the
-  path does not hold it
+  `present` or `files_removed`
+- `checked_at` - when the index check last read this version's folder, UTC.
+  A folder that has not changed since is not read again
+- `restored_at`, `restored_by_*` - not written from 2.4.6. A restore is a
+  swap: the restored version moves into the library and its row goes, and the
+  restore itself is a row in `backup_run`
 
 **Indexes:**
 - `idx_backup_capture_slot` on `slot_key`
@@ -943,6 +975,8 @@ CREATE TABLE backup_capture (
 - `idx_backup_capture_captured_at` on `captured_at`
 - `idx_backup_capture_kind` on `kind`
 - `idx_backup_capture_transfer` on `source_transfer_id`
+- `idx_backup_capture_media_title` on `media_title_id`
+- `idx_backup_capture_run` on `run_id`
 
 **Model:** `BackupCapture` in `models/backup_capture.py`
 
@@ -961,20 +995,44 @@ CREATE TABLE backup_capture_file (
     original_path TEXT NOT NULL,
     file_size INTEGER DEFAULT 0,
     modified_time INTEGER DEFAULT 0,
-    is_media INTEGER NOT NULL DEFAULT 0
+    is_media INTEGER NOT NULL DEFAULT 0,
+    -- added in 2.4.6:
+    library_path TEXT,
+    role TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
+    media_file_id INTEGER,
+    path_source TEXT,
+    quick_hash TEXT
 )
 ```
 
 **Column Descriptions:**
-- `relative_path` - path within the capture folder
-- `original_path` - where it was in the library. Empty after a rebuild; the
-  restore target is re-derived from the slot and the live library, which is more
-  reliable than a path stored months ago and never revisited
-- `is_media` - `1` for video, `0` for a sidecar. A media file only ever replaces
-  a media file, so restoring a subtitle can never delete an episode
+- `relative_path` - path within the version folder
+- `original_path` - the full path it had in the library when it was kept
+- `library_path` - its exact path inside its library, e.g.
+  `Example Show (2024)/Season 01/Example Show (2024) - S01E01 - An Episode.mkv`.
+  A restore puts the file back here, under the title's folder as it is named
+  today. Null for a file nothing could place
+- `path_source` - where `library_path` came from: `recorded` (written down
+  by the engine as it kept the file) or `derived` (worked out later from the
+  folder the version sits in; every version kept before 2.4.6). Null when
+  there is no `library_path`
+- `role` - `video`, `subtitle`, `metadata`, `artwork` or `other`
+- `season_number`, `episode_number` - the episode this one file belongs to
+- `media_file_id` - the row of `media_file` that holds this file's movie or
+  episode in the library now. Filled by the index check; a hint that is
+  looked up again when the library changes, not a foreign key
+- `quick_hash` - the file's quick fingerprint, the same one `media_file` holds
+  (size plus the first and last 1 MiB). It is how "this kept file is the very
+  file the library holds" is proved. Dropped when the file's size or time
+  changes
+- `is_media` - `1` for video, `0` for anything else. A video only ever replaces
+  a video, so restoring a subtitle can never remove an episode
 
 **Indexes:**
 - `idx_backup_capture_file_capture` on `capture_id`
+- `idx_backup_capture_file_media` on `media_file_id`
 
 ---
 
@@ -993,11 +1051,203 @@ CREATE TABLE backup_capture_key (
 
 Normally one row per capture. A double episode (`S01E01E02`) has two, so the one
 stored copy is reachable from both episodes rather than duplicated or findable
-from only the first. Retention reads this too: such a capture is only pruned
-once it has fallen out of the keep window in **every** slot it belongs to.
+from only the first. Auto-delete reads this too: such a version is only removed
+once it has fallen out of the rule in **every** slot it belongs to. A row for
+an episode that no video name in the version holds is dropped at start-up
+(`DatabaseManager._align_episode_reading`).
 
 **Indexes:**
 - `idx_backup_capture_key_slot` on `slot_key`
+
+---
+
+## Table: `backup_run`
+
+**Purpose:** one request to the Backup Engine: a keep, a restore, an undo, a
+delete, an auto-delete, a pickup or a rebuild. See
+`../features/backup-engine/README.md`.
+
+**Schema:**
+```sql
+CREATE TABLE backup_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT UNIQUE NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    current_stage TEXT,
+    outcome TEXT,
+    outcome_message TEXT,
+    label TEXT,
+    library TEXT,
+    title TEXT,
+    season_number INTEGER,
+    media_title_id INTEGER,
+    source_ref TEXT,
+    transfer_id TEXT,
+    sync_run_id TEXT,
+    parent_run_id TEXT,
+    undone_by_run_id TEXT,
+    requested_by_kind TEXT,
+    requested_by_name TEXT,
+    requested_by_account_id INTEGER,
+    rehearsal INTEGER NOT NULL DEFAULT 0,
+    expected_files INTEGER NOT NULL DEFAULT 0,
+    actual_files INTEGER NOT NULL DEFAULT 0,
+    failed_files INTEGER NOT NULL DEFAULT 0,
+    skipped_files INTEGER NOT NULL DEFAULT 0,
+    bytes_moved INTEGER NOT NULL DEFAULT 0,
+    options TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+)
+```
+
+**Column Descriptions:**
+- `kind` - `sync`, `explore`, `repair`, `track_edit`, `track_rename`,
+  `file_delete`, `restore`, `undo`, `auto_delete`, `manual_delete`, `pickup`,
+  `rebuild`, `check` (the index compared with the folder), `leftovers`
+  (leftovers removed from the Backups folder)
+- `state` - `waiting` (for a copy to end), `running`, `completed`, `partial`,
+  `failed`, `refused` (stopped before anything changed), `rehearsed` (test
+  mode), `interrupted` (a restart cut it short)
+- `current_stage` - `receive`, `identify`, `guard`, `move`, `file`, `verify`
+  or `finish`
+- `outcome`, `outcome_message` - how it ended, in a word and in a sentence
+- `label` - what the run is about, as the screen names it
+- `library`, `title`, `season_number`, `media_title_id` - the title the run is
+  about, when it is about one
+- `source_ref` - the job behind it (a track-edit job, a file-manager job, the
+  restore an undo reverses)
+- `transfer_id`, `sync_run_id` - the copy that ended, and its sync, for `sync`
+  and `explore` runs
+- `parent_run_id` - the run this one follows: an auto-delete after a keep, an
+  undo after its restore
+- `undone_by_run_id` - on a restore, the undo that reversed it
+- `requested_by_*` - who asked: a person, or a named automation
+- `rehearsal` - `1` when the run only rehearsed
+- `expected_files`, `actual_files`, `failed_files`, `skipped_files` - the plan
+  compared with the result
+- `bytes_moved` - size of what moved
+- `options` - JSON. On a restore it holds what Undo needs: the versions that
+  were consumed, and the one that undid it
+
+**Indexes:** `idx_backup_run_state` on `state`, `idx_backup_run_kind` on
+`(kind, id DESC)`, `idx_backup_run_transfer` on `transfer_id`,
+`idx_backup_run_title` on `(library, title, season_number)`.
+
+**Model:** `BackupRunStore` in `models/backup_run.py`
+
+---
+
+## Table: `backup_run_stage`
+
+**Purpose:** where each of a run's seven stages got to.
+
+**Schema:**
+```sql
+CREATE TABLE backup_run_stage (
+    run_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT,
+    detail TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, stage)
+)
+```
+
+- `status` - `pending`, `running`, `waiting`, `passed`, `skipped`, `failed` or
+  `refused`
+- `summary` - one sentence saying what the stage did, or why it was skipped
+- `detail` - JSON, the facts behind the sentence
+
+---
+
+## Table: `backup_run_event`
+
+**Purpose:** the records a run wrote, in the format shared across DragonCP
+(`services/records.py`).
+
+**Schema:**
+```sql
+CREATE TABLE backup_run_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    event TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    reason TEXT,
+    level TEXT NOT NULL DEFAULT 'info',
+    message TEXT NOT NULL,
+    data TEXT,
+    created_at TEXT NOT NULL
+)
+```
+
+- `event` - a fixed name from the engine's catalogue, e.g. `guard.arrival`,
+  `move.kept`, `file.version`. Every run ends with `run.closed`
+- `outcome` - `ok`, `failed` or `skipped`
+- `reason` - why, when the outcome is not `ok`
+- `message` - a sentence an operator can read
+- `data` - JSON, the facts
+
+**Indexes:** `idx_backup_run_event_run` on `(run_id, id)`,
+`idx_backup_run_event_name` on `(event, outcome)`.
+
+---
+
+## Table: `backup_run_item`
+
+**Purpose:** one line per file a run touched. This is where the engine writes
+down which library, which path and which media each file belongs to.
+
+**Schema:**
+```sql
+CREATE TABLE backup_run_item (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'planned',
+    reason TEXT,
+    library TEXT,
+    library_path TEXT,
+    title TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
+    role TEXT,
+    size INTEGER,
+    from_path TEXT,
+    to_path TEXT,
+    capture_id TEXT,
+    method TEXT,
+    placed_size INTEGER,
+    placed_mtime INTEGER,
+    data TEXT,
+    updated_at TEXT NOT NULL
+)
+```
+
+- `action` - what happens to the file: `keep` (library to Backups), `aside`
+  (set aside because it blocks a download), `place` (Backups to library),
+  `return` (an undo putting a file back) or `remove` (a kept version deleted
+  from Backups)
+- `state` - `planned`, `done`, `failed` or `skipped`; `reason` says why for the
+  last two
+- `library`, `library_path` - the library, and the file's exact path inside it
+- `title`, `season_number`, `episode_number` - the media it belongs to
+- `role` - `video`, `subtitle`, `metadata`, `artwork` or `other`
+- `from_path`, `to_path` - where it moved from and to
+- `capture_id` - the version it became, or came from
+- `method` - `rename` (same disk) or `copy`
+- `placed_size`, `placed_mtime` - the file's size and time once placed in the
+  library. Undo compares them with the disk to know the file is untouched
+
+**Indexes:** `idx_backup_run_item_run` on `(run_id, seq)`,
+`idx_backup_run_item_capture` on `capture_id`.
 
 ---
 
@@ -1245,8 +1495,9 @@ from the console it audits is not worth keeping.
 - `transfers.started_by_kind` / `started_by_name` / `started_by_account_id` -
   who started a run, stamped at the single choke point every path funnels
   through (`Transfer.create`)
-- `backup_capture.restored_by_kind` / `restored_by_name` /
-  `restored_by_account_id` - who put a version back
+- `backup_run.requested_by_kind` / `requested_by_name` /
+  `requested_by_account_id` - who asked the Backup Engine for a restore, an
+  undo, a delete or any other run
 
 Both are NULL on rows that predate attribution. Those read as "not recorded" in
 the UI — unknown rather than nobody. Nothing was backfilled, because inventing
@@ -1984,9 +2235,11 @@ the rename.)
   auto-scanner syncs, and manual syncs that name a title. Transfers from
   before, and syncs started from a bare path, are not linked. The Library
   tabs read it for "last synced". (`media_item_id` before the rename.)
-- `backup_capture.media_title_id` - declared, never written.
+- `backup_capture.media_title_id` - the title a kept version belongs to. Set by
+  the Backup Engine when the version is filed (2.4.6).
+- `backup_run.media_title_id` - the title a Backup Engine run is about.
 
-Both are plain nullable integers rather than declared foreign keys, like every
+All are plain nullable integers rather than declared foreign keys, like every
 other relationship in this database.
 
 **Indexes:** `idx_media_title_folder` on `media_title(local_folder)`,
@@ -2422,7 +2675,10 @@ CREATE TABLE media_file (
 - `slot_key` - the key Backups uses for the same episode or film
   (`shows|example_show|S01E01`, `movies|example_film_2024|Y2024`), so every
   old copy in Backups is one lookup; `season`, `episode`, `episode_last`
-  (a double episode's last), `absolute_episode` (anime, when the name has one)
+  (a double episode's or a range's last; rows written before 2.4.6 with a
+  number-first title read as a second episode are put right at start-up,
+  and the links kept versions made to such a row are cleared to be made again),
+  `absolute_episode` (anime, when the name has one)
 - `size`, `mtime` (whole seconds), `inode`, `device` - one `stat`
 - `quick_hash` - SHA-256 of the size and the first and last 1 MiB (the whole
   file under 2 MiB). Changes with every edit, by design.

@@ -1812,24 +1812,6 @@ class SyncEngine:
         if callable(release) and run.get('transfer_id'):
             release(run['transfer_id'])
 
-    def watched_among(self, dest_path: str, names: Sequence[str]) -> List[str]:
-        """Which of these files in a folder are being watched this moment.
-
-        Asked just before old versions are moved out, because the copy can
-        take long enough for someone to have started one since the sync was
-        let through. No answer, or Jellyfin off, is "none".
-        """
-        guard = self.playback_guard
-        names = [name for name in names if name]
-        if guard is None or not names:
-            return []
-        paths = {os.path.join(dest_path or '', name): name for name in names}
-        try:
-            verdict = guard.watching(files=list(paths))
-        except Exception:  # noqa: BLE001
-            return []
-        return [paths[path] for path in verdict.files if path in paths] \
-            if verdict.watched else []
 
     def left_while_watched(self, transfer: Dict[str, Any],
                            items: List[Dict[str, Any]], planned_at: Any) -> None:
@@ -2050,6 +2032,15 @@ class SyncEngine:
                 if problem:
                     self._fail_run(run_id, S.QUEUE, f"Could not start: {problem}")
                     return False
+            elif existing is not None and existing.get('explore_files_from'):
+                # A retry: a file that stood in the way was put back when the
+                # last try failed, so the Backup Engine sets it aside again.
+                backups = getattr(self.coordinator, 'backup_engine', None)
+                if backups is not None:
+                    moves = backups.expect_again(transfer_id, sync_run_id=run_id)
+                    if not moves.ok:
+                        self._fail_run(run_id, S.QUEUE, f"Could not start: {moves.message}")
+                        return False
 
             try:
                 if existing is not None:
@@ -2916,41 +2907,6 @@ class SyncEngine:
                         f"{actor.label} pressed Sync now: run {result.run_id} does it again.")
         return result
 
-    def begin_restore(self, transfer_id: str, title: str, dest_path: str,
-                      source_path: str, media_type: str, preview: str,
-                      capture_id: str, actor: Optional[Actor] = None) -> Optional[str]:
-        """A restore was accepted and is about to copy. Recorded through to Transfer."""
-        actor = actor or current_actor()
-        request = SyncRequest(kind=S.RESTORE, media_type=media_type,
-                              source_path=source_path or dest_path, dest_path=dest_path,
-                              title=title, actor=actor, transfer_id=transfer_id,
-                              safety_summary=preview, options={'capture_id': capture_id})
-        try:
-            unit = from_paths(media_type, request.source_path, dest_path, title=title)
-        except IdentifyError:
-            return None
-        policy = S.policy(S.RESTORE)
-        run_id = f"run_{uuid.uuid4().hex[:12]}"
-        self.store.create({
-            'run_id': run_id, 'kind': S.RESTORE, 'media_type': media_type,
-            'unit_key': unit.unit_key, 'mergeable': 0, 'title': title,
-            'folder_name': unit.folder_name, 'source_path': unit.source_path,
-            'dest_path': dest_path, 'operation_type': 'restore',
-            'state': S.TRANSFERRING, 'current_stage': S.TRANSFER,
-            'transfer_id': transfer_id, 'requested_by_kind': actor.kind,
-            'requested_by_name': actor.name, 'requested_by_account_id': actor.account_id,
-            'started_at': _now_iso(), 'options': {'capture_id': capture_id},
-        })
-        self._stage(run_id, S.RECEIVE, S.PASSED, self._receive_note(request, unit))
-        self._stage(run_id, S.IDENTIFY, S.PASSED,
-                    f"{title}: into {dest_path}. {policy.note(S.IDENTIFY)}")
-        self._stage(run_id, S.BATCH, S.SKIPPED, policy.note(S.BATCH))
-        self._stage(run_id, S.READY, S.SKIPPED, policy.note(S.READY))
-        self._stage(run_id, S.SAFETY, S.PASSED, preview or policy.note(S.SAFETY))
-        self._stage(run_id, S.QUEUE, S.PASSED,
-                    'The folder was free and a slot was available. ' + policy.note(S.QUEUE))
-        self._stage(run_id, S.TRANSFER, S.RUNNING, policy.note(S.TRANSFER))
-        return run_id
 
     # --------------------------------------------------------------- reading
 

@@ -19,6 +19,7 @@ import {
   IconFlask,
   IconFolder,
   IconFolderPlus,
+  IconHistory,
   IconUpload,
   IconInfoCircle,
   IconLink,
@@ -50,6 +51,8 @@ import { UploadPop, type UploadTarget } from "@/components/local-files/upload-po
 import { sizeText } from "@/components/local-files/vocab";
 import "@/components/remote-space/remote-space.css";
 import "@/components/local-files/local-files.css";
+import { KeptMarker, KeptVersionsPop } from "@/components/backups/kept-versions";
+import { useBackupRunEvents, useBackupsForMedia } from "@/hooks/useBackups";
 import { useLocalFacts, useLocalFiles } from "@/hooks/useLocalFiles";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { hasTitles } from "@/hooks/useRenames";
@@ -63,6 +66,7 @@ import type {
   FileRequest,
 } from "@/lib/local-files-types";
 import type { ExploreSeason } from "@/lib/explore-types";
+import { keptKeyForFile, type KeptScope } from "@/lib/kept-versions";
 import { namedFor, titleCounts } from "@/lib/rename-types";
 import { ago, dateTime, toMs } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -712,6 +716,15 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
   const root = useLocalFiles(library, "");
   const listing = useLocalFiles(library, path);
   const data = listing.data;
+
+  // Kept versions of the open title: one request per title, read by every
+  // row of it. Nothing is asked at the top of a library, where rows are titles.
+  const keptTitle = path ? path.split("/")[0] : null;
+  const keptQuery = useBackupsForMedia(library, keptTitle);
+  const keptEpisodes = keptQuery.data?.folder === keptTitle ? keptQuery.data?.episodes : undefined;
+  const [keptScope, setKeptScope] = useState<KeptScope | null>(null);
+  // A restore that finishes in the background refreshes this listing.
+  useBackupRunEvents();
   // While the next folder loads, the last one stays on screen but is not acted on.
   const settled = data?.library === library && data.path === path;
   const rootSettled = root.data?.library === library && root.data.path === "";
@@ -1181,6 +1194,20 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
       ]
     : [];
 
+  const keptTotal = keptEpisodes ? (keptQuery.data?.total ?? 0) : 0;
+  const backupActions: PanelAction[] =
+    keptTitle && keptTotal > 0
+      ? [
+          {
+            key: "kept",
+            Icon: IconHistory,
+            title: `Backups (${keptTotal})`,
+            detail: "Earlier versions of files in this title. Compare, restore or undo a restore.",
+            onClick: () =>
+              setKeptScope({ mediaType: library, folder: keptTitle, key: null, label: keptTitle }),
+          },
+        ]
+      : [];
   const folderActions: PanelAction[] = [
     {
       key: "mkdir",
@@ -1547,6 +1574,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
           note: clip ? `${clipWords(clip)}. Review before pasting.` : undefined,
           actions: clipActions,
         },
+        { label: "Backups", actions: backupActions },
         { label: "Media tools", actions: toolActions },
         {
           label: pickedEntries.length ? "File actions" : "This folder",
@@ -1814,7 +1842,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
         {path && (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="ex-path">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="ex-path-crumb flex min-w-0 items-center gap-2">
                 {path && (
                   <button
                     type="button"
@@ -1866,20 +1894,22 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                 </nav>
               </div>
 
-              <div className="flex items-center">
-                <span className="flex-none font-mono text-[0.8125rem] text-foreground-3 sm:ml-auto xl:hidden 2xl:inline">
-                  {settled ? `${count(entries.length, "item")} · ${sizeText(fileBytes)}` : ""}
-                </span>
+              <span className="ex-path-count flex-none font-mono text-[0.8125rem] text-foreground-3 sm:ml-auto xl:hidden 2xl:inline">
+                {settled ? `${count(entries.length, "item")} · ${sizeText(fileBytes)}` : ""}
+              </span>
+
+              <div className="ex-path-pinned flex flex-none items-center gap-1.5">
                 <Button
                   size="sm"
                   variant="outline"
-                  aria-label="Search this folder"
-                  aria-pressed={finding}
-                  title="Search this folder"
-                  className="ex-find-toggle ml-auto h-6 flex-none px-2 sm:ml-0 lg:hidden"
-                  onClick={() => setFind(finding ? null : { at: path, text: "" })}
+                  aria-label="New folder"
+                  className="ex-new-folder h-6 flex-none px-2 text-[0.8125rem]"
+                  disabled={!settled || busyHere}
+                  title={busyHere ? BUSY_LOCK : `Make a folder in ${where}`}
+                  onClick={newFolder}
                 >
-                  <IconSearch className="size-4" />
+                  <IconFolderPlus className="mr-1 size-3.5" />
+                  <span>New folder</span>
                 </Button>
                 <Button
                   size="sm"
@@ -1893,17 +1923,42 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                   <IconUpload className="size-4" aria-hidden />
                   <span>Upload</span>
                 </Button>
+                {/* Also the way to a file that is no longer here: a deleted
+                    episode has no row to carry a marker, only this count. */}
+                {keptTitle && keptTotal > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={`Backups (${keptTotal})`}
+                    className="ex-backups h-6 flex-none gap-1 px-2 text-[0.8125rem]"
+                    title={`${keptTotal} backup version${keptTotal === 1 ? "" : "s"} in ${keptTitle}`}
+                    onClick={() =>
+                      setKeptScope({
+                        mediaType: library,
+                        folder: keptTitle,
+                        key: null,
+                        label: keptTitle,
+                      })
+                    }
+                  >
+                    <IconHistory className="size-3.5" />
+                    <span className="ex-backups-word">Backups</span>
+                    <span className="font-mono tabular-nums">{keptTotal}</span>
+                  </Button>
+                )}
+              </div>
+
+              <div className="ex-path-secondary flex items-center gap-1.5">
                 <Button
                   size="sm"
                   variant="outline"
-                  aria-label="New folder"
-                  className="ex-new-folder h-6 flex-none px-2 text-[0.8125rem]"
-                  disabled={!settled || busyHere}
-                  title={busyHere ? BUSY_LOCK : `Make a folder in ${where}`}
-                  onClick={newFolder}
+                  aria-label="Search this folder"
+                  aria-pressed={finding}
+                  title="Search this folder"
+                  className="ex-find-toggle ml-auto h-6 flex-none px-2 sm:ml-0 lg:hidden"
+                  onClick={() => setFind(finding ? null : { at: path, text: "" })}
                 >
-                  <IconFolderPlus className="mr-1 size-3.5" />
-                  <span>New folder</span>
+                  <IconSearch className="size-4" />
                 </Button>
                 <Button
                   size="sm"
@@ -2034,6 +2089,11 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                       const isPicked = picked.has(entry.path) && !locked;
                       const folder = entry.kind === "folder";
                       const isCut = cutPaths.has(entry.path);
+                      const keptKey =
+                        keptTitle && entry.kind === "file" && entry.video
+                          ? keptKeyForFile(library, keptEpisodes, entry.episodes)
+                          : null;
+                      const keptCount = keptKey ? (keptEpisodes?.[keptKey]?.versions ?? 0) : 0;
                       return (
                         <Row
                           key={entry.path}
@@ -2091,6 +2151,23 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                                 cut={isCut}
                                 marks={marksFor(entry)}
                               />
+                              {keptKey && keptTitle && (
+                                <KeptMarker
+                                  count={keptCount}
+                                  what={entry.name}
+                                  onOpen={() =>
+                                    setKeptScope({
+                                      mediaType: library,
+                                      folder: keptTitle,
+                                      key: keptKey,
+                                      label:
+                                        keptKey === "movie"
+                                          ? keptTitle
+                                          : `${keptTitle} · ${keptKey}`,
+                                    })
+                                  }
+                                />
+                              )}
                             </div>
                           </Td>
                           <Td className="font-mono text-[0.8125rem] text-foreground-3">
@@ -2240,6 +2317,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
       />
       {tools.dialogs}
       {titleTools.dialogs}
+      <KeptVersionsPop scope={keptScope} onClose={() => setKeptScope(null)} />
     </div>
   );
 }

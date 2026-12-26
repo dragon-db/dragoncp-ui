@@ -5,7 +5,7 @@ Last updated: 2026-10-05
 A transfer copies one folder (or one episode file) from the remote media server
 onto local storage and keeps a record of how it went. The operator sees a live
 percentage, throughput, ETA and the running rsync output; anything the copy would
-have destroyed at the destination is set aside first, so it can be restored. A
+have destroyed at the destination is kept in Backups, so it can be restored. A
 transfer can be paused and picked up again later, cancelled, restarted after a
 failure, and its record deleted once it is no longer interesting. Every transfer
 is the copy step of a sync in the [sync engine](../sync-engine/README.md): the
@@ -23,7 +23,8 @@ with the queue deciding when it starts — and closes the sync when the copy end
 | HTTP endpoints | `routes/transfers.py` |
 | Row storage, log storage, listing query | `models/transfer.py` |
 | Concurrency and destination locking | `services/queue_manager.py` |
-| Backup staging directory, and sorting what a transfer displaced | `services/backups/` |
+| The transfer's tray in Backups | `services/backups/layout.py` (`staging_dir`), through `BackupEngine.tray` |
+| Keeping what a transfer replaced, once the copy has ended | `services/backup_engine/intake.py` (`settle_transfer`), called by `TransferCoordinator._settle_backups` |
 | SSH host-key policy shared with the browse path | `ssh.py` |
 | Path-component validation for request input | `security.py` |
 | Storage tests | `tests/test_transfer_logging.py`, `tests/test_transfer_listing.py` |
@@ -88,9 +89,9 @@ produce a `queued` row with `queue_reason` set to `path` or `slot`; only when
 both pass is a `pending` row created and rsync started. The details of queueing
 and promotion are in [../queue/README.md](../queue/README.md).
 
-For a transfer that can start, the coordinator asks the backups service for the
-transfer's staging directory, `<BACKUP_PATH>/.staging/<transfer_id>`
-(`BackupsService.staging_dir()`); with no `BACKUP_PATH` configured the row is
+For a transfer that can start, the coordinator asks the Backup Engine for the
+transfer's tray, `<BACKUP_PATH>/.staging/<transfer_id>`
+(`BackupEngine.tray()`); with no `BACKUP_PATH` configured the row is
 marked `failed` and nothing runs. It then tells the sync engine the copy is
 starting (`before_transfer_start` — the run moves to copying and its webhooks to
 `syncing`, under the folder's lock, so a webhook arriving from then on goes to a
@@ -316,14 +317,13 @@ marks every webhook on it synced, failed or cancelled; its Tell stage announces
 from ("AUTO SYNC - SONARR", "MANUAL SYNC - EXPLORE"…; a webhook or auto-scanner
 batch a person released with Sync or Go now is a MANUAL SYNC), and opens a
 *Failed* alert with **Retry** for a failure — except a failure whose result a
-restart lost, which gets its own alert instead (section 10), and a failed
-restore, whose alert offers only **Dismiss** and points at the Backups page.
-Cancelled syncs, restores and simulations — restarted simulations included —
+restart lost, which gets its own alert instead (section 10).
+Cancelled syncs and simulations — restarted simulations included —
 are not announced, and a failed simulation opens no alert. A transfer with no
 run — one created before the engine existed — is finished the old way: webhook
 rows by transfer id, then the Discord notification. A `paused` run is the
-exception: the slot is released but webhook state and backup sorting are
-deliberately left alone, because the transfer is expected to resume. Calling
+exception: the slot is released but webhook state and the Backup Engine's
+settle are deliberately left alone, because the transfer is expected to resume. Calling
 `on_transfer_finished` more than once for the same run is harmless; only the
 first call closes it, and a call that names a run can only close that run. A
 copy cancelled a moment before a Retry reports in after the retry's sync
@@ -494,9 +494,11 @@ watcher.
 
 Restart goes through the sync engine (`SyncEngine.restart_transfer()`, which both
 `POST /transfer/<id>/restart` and an alert's **Retry** call) and accepts
-`failed`, `cancelled` and `completed` rows — except a restore's, which it
-refuses: "A restore is run again from the Backups page, where its preview shows
-what it will replace." It never starts rsync directly. It opens a new sync run
+`failed`, `cancelled` and `completed` rows — except the row of a restore made
+before 2.4.6, which it refuses: "A restore is run again from the Backups page,
+where its preview shows what it will replace." (From 2.4.6 a restore is a
+[Backup Engine](../backup-engine/README.md) run. It is not a transfer, has no
+row here, and is listed on the Backups page and in Explore.) It never starts rsync directly. It opens a new sync run
 of kind `restart`, linked to the run it retries and taking over that run's
 webhooks; the ready check is skipped, the safety check runs — unless the
 transfer is a simulation's, a single file, or an Explore plan's, each of which
@@ -641,8 +643,8 @@ sync engine has looked at what the restart interrupted:
 3. `TransferCoordinator.start_background()`, which `app.py` calls once the
    connector layer is configured — so a result found at start-up can actually
    be announced — starts the `_post_transfer_completion()` watchers for all of
-   those rows; they do the usual queue release, Finish and Tell, and backup
-   sorting.
+   those rows; they do the usual queue release, Finish and Tell, and hand the
+   copy's ending to the Backup Engine.
 4. It then starts the sync engine, whose recovery
    (`services/sync_engine/recovery.py`) looks at every sync that was in flight.
 5. Only then does the queue start whatever has a free slot and a free folder
@@ -721,7 +723,7 @@ See [Sync engine](../sync-engine/README.md), "After a restart".
   check first — bar the skips in the next bullet — so a restart can be refused
   by the dry run, and it waits its turn in the queue like anything else — it
   counts against the queue's limit, takes the destination lock, and on
-  finishing updates webhooks, announces the result and sorts its backups. Until 2.3.0 it started rsync directly and did
+  finishing updates webhooks, announces the result and has the Backup Engine keep what it replaced. Until 2.3.0 it started rsync directly and did
   none of that. The Transfers page shows the same row going back through
   `queued`/`pending`/`running`, because the row is reused; the sync behind it is
   new, linked to the one it retries.
@@ -794,13 +796,13 @@ See [Sync engine](../sync-engine/README.md), "After a restart".
   the auto-scanner — so two syncs started in the same second no longer collide
   on the `UNIQUE` `transfer_id` column, as manual ones could when the id was
   `transfer_<unix seconds>`. A restart keeps the id it retries; Explore,
-  simulations and restores bring their own.
+  and simulations bring their own.
 - **`--update`, and no `--delete`.** A destination file that is newer than
   the remote copy is kept. A destination file with no remote counterpart is
   kept too (2.4.2): the remote server is a staging box. The one exception is
-  the old version of a file that just arrived, which is moved into the backup
-  directory once the copy has succeeded
-  (`TransferCoordinator._replace_old_versions`). Until 2.4.2 the command
+  the old version of a file that just arrived, which the Backup Engine moves
+  into Backups once the copy has succeeded and the new file is proven on disk
+  (`TransferCoordinator._settle_backups`, `BackupEngine.settle_transfer`). Until 2.4.2 the command
   carried `--delete` and every file with no remote counterpart was moved.
 - **Progress percent is rsync's, not a byte ratio.** `progress_percent` is read
   straight from the progress line. `total_bytes` is derived from it while the

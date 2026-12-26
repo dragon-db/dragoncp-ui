@@ -332,6 +332,80 @@ def check_verified(command: List[str]) -> None:
         raise NotVerified('a basis folder without --ignore-times')
 
 
+def _option(command: List[str], name: str) -> Optional[str]:
+    """The value of a long option, however it was written, or None."""
+    for index, arg in enumerate(command):
+        if arg == name and index + 1 < len(command):
+            return command[index + 1]
+        if arg.startswith(name + '='):
+            return arg.split('=', 1)[1]
+    return None
+
+
+def _as_pattern(relative: str) -> str:
+    """
+    A path as an rsync filter that matches only itself.
+
+    rsync reads a backslash as an escape only in a pattern that holds a
+    wildcard character, so a name without one is passed exactly as it is.
+    """
+    if any(char in relative for char in '*?['):
+        relative = ''.join('\\' + char if char in '\\*?[' else char for char in relative)
+    return '/' + relative
+
+
+#: How far apart two change times may read and still be the same moment.
+_SAME_MOMENT_SECONDS = 2.0
+
+
+def guard_tray(command: List[str]) -> List[str]:
+    """
+    The same command, made unable to touch an old file already in the tray.
+
+    One transfer is often several rsync passes into the same `--backup-dir`:
+    the half-copied files and then the rest, the fast route and then SSH, a
+    run before a pause and one after it. rsync moves the file a new one takes
+    the place of into that folder, over whatever has its name there. In a
+    second pass that takes the same file again, the file being replaced is the
+    NEW one, and it would land on top of the only copy of the original.
+
+    So a file whose original is in the tray and whose new copy is in the
+    library is done, and is left out of this pass. Called right before every
+    pass starts, because only then is it known what the pass before it did.
+    """
+    tray, dest = _option(command, '--backup-dir'), command[-1] if command else ''
+    if not tray or '--dry-run' in command or not os.path.isdir(tray):
+        return command
+    from services.backups.files import PART_SUFFIX, is_unfinished
+
+    leave_out: List[str] = []
+    for folder, dirs, names in os.walk(tray):
+        dirs[:] = [name for name in dirs if name not in FRAGMENT_DIRS]
+        for name in sorted(names):
+            kept = os.path.join(folder, name)
+            relative = os.path.relpath(kept, tray)
+            here = os.path.join(dest, relative)
+            if is_unfinished(name) or os.path.islink(kept) or os.path.islink(here) \
+                    or not os.path.isfile(here):
+                continue                # nothing here for rsync to move onto it
+            in_tray, in_library = os.stat(kept), os.stat(here)
+            if (in_tray.st_dev, in_tray.st_ino) == (in_library.st_dev, in_library.st_ino):
+                continue                # stopped before the swap: both names are the original
+            if in_library.st_ctime >= in_tray.st_ctime - _SAME_MOMENT_SECONDS \
+                    or in_tray.st_size > in_library.st_size:    # no piece is larger than its whole
+                leave_out.append(f"--exclude={_as_pattern(relative.replace(os.sep, '/'))}")
+                continue
+            # The library's file was there before the one in the tray, so the
+            # new file never landed: this is a copy to another disk that was
+            # cut off. It steps aside under a name that is never filed, rather
+            # than being written over on the strength of two times.
+            count = 1
+            while os.path.lexists(f"{kept}.{count}{PART_SUFFIX}"):
+                count += 1
+            os.rename(kept, f"{kept}.{count}{PART_SUFFIX}")
+    return command[:1] + leave_out + command[1:] if leave_out else command
+
+
 def describe(files: List[ResumeFile]) -> str:
     """One log line saying what an attempt continues from."""
     total = sum(item.size for item in files)

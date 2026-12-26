@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 """
-Backups — every movie and episode is a slot with a version history.
+Backups: every movie and episode is a slot with a version history.
 
-The library holds a slot's current occupant. This package holds the previous
-ones, newest first. One primitive runs through all of it: *displace whatever
-occupies the slot, then put something else there.* A sync does it, a restore
-does it, an Explore removal does it — which is why undoing a restore needs no
-code of its own. It is restoring the capture the restore itself created.
+The library holds a slot's current file. This package holds the earlier ones,
+newest first, in a folder tree that says what each one is.
+
+This package is the SHELF: where things are, how they are named, and the index
+that lists them. Every move on to it or off it is the Backup Engine's
+(`services/backup_engine/`).
 
 Module map:
 
-    identity.py   what a displaced file IS — the slot it belongs to
-    layout.py     where that slot lives on disk, and how to read it back
-    sorter.py     rsync's flat staging output -> the identity tree
+    identity.py   what a file IS: the movie or episode it belongs to
+    files.py      one file's facts, the version manifest, and the one move
+    layout.py     where a version lives on disk, and how to read it back
+    sorter.py     a tray of set-aside files -> the identity tree
     indexer.py    rebuild the database index by walking the tree
-    restore.py    plan and run a restore, capture-before-destroy
-    retention.py  keep N captures per slot
-    service.py    the facade routes and the coordinator talk to
+    retention.py  the saved auto-delete settings
+    reporting.py  a version described for a record or a notification
+    service.py    the wiring, and every read the Backups page makes
 
-The tree is the source of truth. Every fact needed to rebuild the index is in
-the path, so the index can always be regenerated from disk and cannot drift
-from it for long.
+The tree is the source of truth. Each version carries its own manifest, so the
+index can always be rebuilt from disk and cannot drift from it for long.
 """
 
 from .identity import (

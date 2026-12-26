@@ -56,6 +56,7 @@ def validate_path_component(component: str) -> bool:
 
     Allowed: "Season 01", "Movie Title (2024)", "Show - S01E01 - Title.mkv",
              names with unicode, colons, brackets, parens, etc.
+             dots inside a name ("Example Show... Again")
     Rejected: "..", "../etc", "foo/bar", "foo\\bar", "", null bytes
 
     Args:
@@ -75,20 +76,17 @@ def validate_path_component(component: str) -> bool:
         logger.warning("SECURITY: Null byte detected in path component: %r", component)
         return False
 
-    # Reject parent-directory references
-    # Check for exact ".." or ".." embedded in segments like "..hidden"
-    if component == '.' or component == '..':
+    # Reject parent-directory references. Only a whole segment of ".." climbs:
+    # dots inside a name ("Example Show... Again") are part of the name. What
+    # hides a ".." segment inside a longer string is a separator, and those are
+    # refused below.
+    if component.strip() in ('.', '..'):
         logger.warning("SECURITY: Dot/dot-dot path component rejected: %r", component)
         return False
 
-    # Reject any component containing ".." as a directory traversal sequence
-    # This catches "../../etc", "foo..bar/../baz" etc.
-    if '..' in component:
-        logger.warning("SECURITY: Path traversal sequence '..' detected in component: %r", component)
-        return False
-
     # Reject path separators (both Unix and Windows)
-    # A valid component should be a single directory/file name, never a sub-path
+    # A valid component should be a single directory/file name, never a sub-path,
+    # so "../../etc" and "foo\\..\\bar" are refused here.
     if '/' in component or '\\' in component:
         logger.warning("SECURITY: Path separator detected in component: %r", component)
         return False

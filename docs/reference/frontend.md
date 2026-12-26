@@ -82,8 +82,16 @@ frontend/
 │   ├── components/
 │   │   ├── activity/       # person-versus-automation badge
 │   │   ├── auth/           # login, password change and forced-change gate
-│   │   ├── backups/        # version list, history, housekeeping, restore and
-│   │   │                   #   delete dialogs
+│   │   ├── backups/        # shared version card and side-by-side file compare
+│   │   │                   #   (version-card, version-compare), unified Backups
+│   │   │                   #   browser (index-view, index-bits, version-facts,
+│   │   │                   #   index-check), Review tab (review-view,
+│   │   │                   #   leftovers-dialog), runs and the run pop-up,
+│   │   │                   #   storage breakdown, auto-delete and upcoming
+│   │   │                   #   auto-delete preview (auto-delete,
+│   │   │                   #   upcoming-deletes), restore, delete and
+│   │   │                   #   keep-newest pop-ups (keep-newest),
+│   │   │                   #   and Backups panel/pop-up in Explore
 │   │   ├── dashboard/      # system-ticker, storage-strip, transfers-panel,
 │   │   │                   #   webhook-rail, disk-utils, storage-dialog,
 │   │   │                   #   remote-breakdown
@@ -182,10 +190,10 @@ around the Axios client in `lib/api.ts`.
 |---|---|
 | `useActivity.ts` | `useActivity`, `useActivityFilters`, `useActivityForTarget` |
 | `useAuth.ts` | `useLogin`, `useLogout`, `useChangePassword`, `useVerifyAuth`, `useAuthStatus` |
-| `useBackups.ts` | `useBackupsOverview`, `useBackupTitles`, `useBackupSeasons`, `useBackupSlots`, `useBackupSlot`, `useUnsortedBackups`, `usePlanRestore`, `useRestoreCapture`, `usePinCapture`, `useDeletePreview`, `useDeleteBackups`, `useSaveRetention`, `useRetentionPreview`, `useRetentionApply`, `useRebuildIndex`, `useBackupHistory`, `useUnseenRetention` (plus the `markRetentionSeen` helper) |
+| `useBackups.ts` | `useBackupsOverview`, `useBackupTitles`, `useBackupSeasons`, `useBackupSlots`, `useBackupSlot`, `useNewestVersions`, `useUnsortedBackups`, `useBackupCapture`, `useCompareVersion`, `useBackupsForMedia` (kept versions of one title, for Explore), `useRestore`, `useUndoRestore`, `useBackupRuns`, `useBackupRun`, `useBackupRunEvents` (the `backup_run` and `backup_run_event` socket events), `useBackupCatalogue`, `useBackupCoverage`, `usePinCapture`, `useDeletePreview`, `useDeleteBackups`, `useRetentionRule`, `useSaveRetention`, `useRetentionPreview`, `useRetentionApply` (sends the previewed ids as `approved`), `useAutoDeleteQueue` (what auto-delete removes next, from the server), `useRebuildIndex`, `useBackupIndex` (every version with its files and restore link: an infinite query, 60 titles a page, filtered and sorted on the server; `hasMore`, `fetchMore`), `useSameSlotVersions` (the other kept versions of one version's movie or episode), `useKeepNewestPreview` and `useKeepNewestApply` (keep the newest N of the ticked versions; the preview is never served from an old answer), `useBackupReview` (what needs a look, and leftovers), `useCheckBackupIndex` ("Check now"), `useRemoveLeftovers`, `useBackupHistory`, `useUnseenRetention` (plus the `markRetentionSeen` helper). A restore is a Backup Engine run, not a transfer |
 | `useConfig.ts` | `useSettings`, `useUpdateSettings`, SSH/runtime/disk diagnostic hooks, `useWebSocketStatus`, `useBackendLogs`, `useDownloadBackendLogs` |
 | `useConnectors.ts` | `useConnectors`, `useConnector`, `useSaveConnector`, `useCheckConnector`, `useNotificationCatalogue`, `useSaveRoutes`, `useAddTarget`, `useUpdateTarget`, `useDeleteTarget`, `useTestTarget`, `useDeliveries` |
-| `useExplore.ts` | `useExploreTree`, `useExploreRefresh`, `useExploreSeason`, `useExploreHistory`, `useExploreRepairPlan`, `useExploreRepair`, `useExploreBackups`, `useExplorePlan`, `useExploreDryRun`, `useExploreExecute`, `useExploreLibraries` |
+| `useExplore.ts` | `useExploreTree`, `useExploreRefresh`, `useExploreSeason`, `useExploreHistory`, `useExploreRepairPlan`, `useExploreRepair`, `useExplorePlan`, `useExploreDryRun`, `useExploreExecute`, `useExploreLibraries` |
 | `useLiveTransferActivity.ts` | `useLiveTransferActivity` — unified view of every active/pending/waiting transfer and sync across all nine stages (`useActiveTransfers` + `useSyncRuns({ state: "live" })` + `useSyncCatalogue`, pure aggregator in `lib/live-transfer-activity.ts`) |
 | `useMediaLibrary.ts` | `useLibrary`, `useLibraryTitle`, `useLibraryHistory`, `useRefreshLibrary`, `useLibraryQueue`, `useSyncLibraryItem` — the Sonarr and Radarr Library, Queue and History tabs, `useLibraryTitle` for the series pop-up behind a card (`/library/<source>/<external_id>`), and `useLibraryTitleHistory` for its History tab |
 | `use-media-query.ts` | `useMediaQuery` — follows any CSS media query, no network |
@@ -337,7 +345,7 @@ store says the backend is unreachable, with a retry that refetches.
 
 | Component | What it is |
 |---|---|
-| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime; Media index, flat beside it since 2026-11-29; Remote space since 2.4.0), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Backups, Activity, Settings) — plus the desktop-only frosted-glass `SidebarTransferDock` above the user footer when any transfer or sync is live. On desktop, Transfers carries a live count pill; Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
+| `app-sidebar.tsx` | Four groups — Workspace (Dashboard, Transfers, Webhooks, Notifications), Library (Browse Media → Movies, TV Shows, Anime; Media index, flat beside it since 2026-11-29; Backups, moved here from System in 2.4.6; Remote space since 2.4.0), Integrations (one entry per connector the server lists, hidden until that list arrives, with a dot on each one switched on, and on Seerr an amber count of waiting requests plus open issues instead of the dot), System (Activity, Settings) — plus the desktop-only frosted-glass `SidebarTransferDock` above the user footer when any transfer or sync is live. On desktop, Transfers carries a live count pill; Notifications carries an amber count of open alerts (`useAlertSummary`, capped at "99+"). Workspace had a Pipeline entry from 2026-10-05 to 2026-10-06; syncs now live on Transfers |
 | `app-navbar.tsx` | Breadcrumb from a prefix path table, the live metrics pill (realtime status, Active, Queued), `NavbarTransferTrigger` + `NavbarTransferSheet` (progress-ring pill shown on both desktop and mobile and attached live-transfers sheet anchored flush to the navbar's bottom hairline — full-width on mobile, docked top-right on desktop), the bell and settings links, and a version badge. The bell links to Notifications and shows a dot while any alert is open; until 2026-10-05 it linked to Webhooks and lit for pending webhooks |
 | `live-transfer-indicator.tsx` | `NavbarTransferTrigger` (SVG progress ring + transfer icon + live progress readout pill on desktop and mobile), `NavbarTransferSheet` (elevated neutral graphite sheet flush with the navbar bottom border listing every live transfer/sync across all stages with inline Pause/Resume), and `SidebarTransferDock` (desktop-only frosted-glass progress card pinned in `SidebarFooter`) |
 | `mobile-nav.tsx` | Bottom bar below `md`: Home, Transfers, Webhooks and a Menu button that opens the sidebar sheet, which is where Notifications lives on a phone; counts come from all live transfers/syncs (`useLiveTransferActivity`) and pending webhook notifications |
@@ -589,9 +597,10 @@ Worth knowing when changing this page:
   transfer said "not recorded" and the fast route never showed.
 - **Restart shows the server's answer.** The toast is the endpoint's own
   message — "Restart requested: the safety check runs first, then the queue."
-  — or its refusal, such as a restore's "A restore is run again from the
-  Backups page, where its preview shows what it will replace." It used to say
-  "Transfer restarted" or "Could not restart the transfer" whatever happened.
+  — or its refusal. It used to say "Transfer restarted" or "Could not restart
+  the transfer" whatever happened. (A restore made before 2.4.6 is listed here
+  and refuses a restart; from 2.4.6 a restore is a Backup Engine run and is on
+  the Backups page.)
 
 ## List Controls
 
@@ -913,6 +922,9 @@ UI where a primitive exists.
 | `lib/api-error.ts` | `errorText(error, fallback)` — the server's own `message` from a failed request, else the fallback |
 | `lib/api-types.ts` | Shared backend shapes: `Transfer`, `QueueStatus`, `WebhookNotification`, `RenameNotification`, `AppConfig`, `SSHConfig`, `DiskUsage`, `DryRunResult`, and the `TransferStatus` / `WebhookStatus` / `SyncStatusType` unions. `Transfer` and `WebhookNotification` carry `sync_run_id`; `WebhookNotification` also `requires_manual_sync` and `manual_sync_reason` |
 | `lib/backup-types.ts` | Every shape the Backups endpoints return, plus the history and reason label maps |
+| `lib/backup-runs.ts` | The Backup Engine's runs as the screen shows them: state and kind labels, the seven-stage strip, per-file lines |
+| `lib/backup-upcoming.ts` | Wording for the auto-delete queue the server sends (`primaryFileName`, `msUntilEligible`, `formatTimeUntil`). It predicts nothing: which version goes when is the rule's answer |
+| `lib/kept-versions.ts` | Backups grouped by episode for Explore's marker and its pop-up. `keptKeyForFile` matches a Local file by the episode list the server sent with it (no name parsing here); `backupsLink` builds the address that opens Backups on a title, season or episode |
 | `lib/dry-run.ts` | `parseDryRun` plus `DryRunReport` and friends, and its own `formatBytes` / `formatNumber` / `formatDuration` |
 | `lib/explore-types.ts`, `lib/explore-format.ts` | Explore's shapes and formatting (see [Explore Page](#explore-page)) |
 | `lib/media-filename.ts` | `parseFilename`, `containerOf`, `EPISODE_CODE` — reading a Sonarr/Radarr-shaped file name |

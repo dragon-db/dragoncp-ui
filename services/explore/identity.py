@@ -54,9 +54,20 @@ ANCILLARY_EXTENSIONS = frozenset({
 # S01E23, s01e23, S1E23 — the primary anchor.
 _CODE_RE = re.compile(r'[Ss](\d{1,4})[\s._-]?[Ee](\d{1,4})')
 
-# Continuation of a multi-episode file, matched at a fixed offset immediately
-# after the first code: S01E01E02, S01E01-E02, S01E01-02.
-_MULTI_RE = re.compile(r'[\s._-]*(?:[Ee])?(\d{1,4})')
+# A further episode of the same file. It counts only when it follows without
+# doubt: a whole code again ("S01E01.S01E02"), an E and a number ("S01E01E02",
+# "S01E01-E03"), or a bare number right behind a dash ("S01E01-03", also with
+# a release version, "S01E01-02v2"). A number after " - " is the start of the
+# episode's title, or the anime absolute number, and is never an episode.
+_NEXT_RE = re.compile(
+    r'(?P<gap>[\s._-]*)(?:[Ss](?P<season>\d{1,4})[\s._-]?)?[Ee](?P<coded>\d{1,4})'
+    r'|-(?P<bare>\d{1,3})(?:[vV]\d)?(?![0-9A-Za-z]|-[A-DF-Za-df-z])')
+
+# A bare number further away than this is not the end of a range.
+_LONGEST_BARE_RANGE = 20
+
+# "S01E01-E9999" names its two ends and nothing between: no file holds that many.
+_LONGEST_RANGE = 100
 
 # Absolute-numbered anime that never went through Sonarr's rename, e.g.
 # "[Group] Example Anime Title!! - 07 (1080p) [5F530970].mkv"
@@ -111,11 +122,17 @@ def parse_episode_keys(filename: str, season_hint: Optional[int] = None) -> Tupl
     """
     Episode identities carried by a filename.
 
-    Returns a tuple because one file can hold several episodes (S01E01E02); a
-    double episode is "the same episode" as either of its halves, so both keys
-    have to match. Returns an empty tuple when nothing can be parsed — the
-    caller decides what to do with an unidentifiable file rather than this
-    guessing.
+    Returns a tuple because one file can hold several episodes; a double
+    episode is "the same episode" as either of its halves, so both keys have
+    to match. The first code leads. A further episode counts only when it
+    touches the code: "S01E01E02", "S01E01.S01E02", and a dash right between
+    two numbers, which means "up to", so "S01E01-E03" and "S01E01-03" hold
+    episodes 1, 2 and 3 (how Sonarr names a range). A number after " - " never
+    counts: "S01E01 - 12 Examples" holds episode 1 only. A code after " - "
+    counts only when it is the very next episode ("S01E01 - S01E02"); any
+    other is one the title quotes ("S01E05 - S01E12 Commentary"). Returns an empty
+    tuple when nothing can be parsed, and the caller decides what to do with
+    an unidentifiable file rather than this guessing.
 
     season_hint is the season number of the containing folder, used only by the
     absolute-numbering fallback.
@@ -127,30 +144,42 @@ def parse_episode_keys(filename: str, season_hint: Optional[int] = None) -> Tupl
 
     match = _CODE_RE.search(stem)
     if match:
-        season = int(match.group(1))
-        episodes = [int(match.group(2))]
-
-        # Walk any immediately-following episode numbers so S01E01E02 and
-        # S01E01-E02 both yield two keys. Anything separated by more than a
-        # delimiter (the anime absolute number, " - 024 - ") is not a
-        # continuation and must not be swallowed here.
+        last = EpisodeKey(int(match.group(1)), int(match.group(2)))
+        found = [last]
         position = match.end()
+        width = len(match.group(2))
         while True:
-            more = _MULTI_RE.match(stem, position)
+            more = _NEXT_RE.match(stem, position)
             if not more:
                 break
-            separator = stem[position:more.start(1)]
-            # A bare "-024-" style separator with no 'E' is only a continuation
-            # when it directly abuts the code; the anime absolute number is
-            # padded and surrounded by spaces, which this rejects.
-            if 'e' not in separator.lower() and separator.strip() not in ('-', ''):
-                break
-            if 'e' not in separator.lower() and len(more.group(1)) > 2:
-                break
-            episodes.append(int(more.group(1)))
+            if more.group('bare'):
+                season, episode, up_to = last.season, int(more.group('bare')), True
+                if not last.episode < episode <= last.episode + _LONGEST_BARE_RANGE:
+                    break
+                # "S01E01-7 Examples" is a title glued to the code: a last
+                # episode is written as wide as the first ("S01E01-07").
+                if len(more.group('bare')) < width:
+                    break
+                width = len(more.group('bare'))
+            else:
+                season = int(more.group('season') or last.season)
+                episode, up_to = int(more.group('coded')), more.group('gap') == '-'
+                # Further away than one separator, it is most likely a code
+                # the title quotes ("S01E05 - S01E12 Commentary", "S01E01 -
+                # E10 Things"). Only the very next episode is taken from there,
+                # which is how a double is written with " - " between its codes.
+                if len(more.group('gap')) > 1 and \
+                        (season, episode) != (last.season, last.episode + 1):
+                    break
+                width = len(more.group('coded'))
+            if up_to and season == last.season and episode - last.episode <= _LONGEST_RANGE:
+                found.extend(EpisodeKey(season, number)
+                             for number in range(last.episode + 1, episode))
+            last = EpisodeKey(season, episode)
+            found.append(last)
             position = more.end()
 
-        return tuple(EpisodeKey(season, ep) for ep in dict.fromkeys(episodes))
+        return tuple(dict.fromkeys(found))
 
     # No SxxExx: fall back to absolute numbering for un-renamed anime. Only
     # usable when we know which season folder the file sits in.

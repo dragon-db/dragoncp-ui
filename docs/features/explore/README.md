@@ -5,7 +5,7 @@ difference into a plan you review before anything is written. It replaces the
 old Browse Media page, which walked the remote server and guessed at sync state
 from transfer timestamps.
 
-Last updated: 2026-12-17
+Last updated: 2026-12-24
 
 ## The idea in one paragraph
 
@@ -80,6 +80,7 @@ own device is in [Uploads](../storage/uploads.md).
 | Lining them up and labelling | `services/explore/compare.py` |
 | Turning a comparison into an operation + verdict | `services/explore/planner.py` |
 | Carrying a plan out | `services/explore/executor.py` |
+| Keeping the files a plan supersedes, once the copy has ended | `services/backup_engine/intake.py` (`expect`, `settle_transfer`) |
 | Handing each season to the sync pipeline | `services/explore/executor.py` (`_sync_request`), `services/sync_engine/engine.py` |
 | Snapshots, plan tokens, per-file outcomes | `services/explore/store.py` |
 | Repairing files stranded a level too deep | `services/explore/repair.py` |
@@ -102,7 +103,12 @@ own device is in [Uploads](../storage/uploads.md).
 2. **A directory walk** does the same locally (~65 ms for 7000 files).
 3. **Episode identity** comes from the `S01E23` anchor. This is what lets an
    upgrade be recognised: the same episode under a different filename is a
-   replacement, not a new file to sit alongside the old one.
+   replacement, not a new file to sit alongside the old one. Which episodes a
+   name holds is one rule for the whole app, see
+   [Sync Engine](../sync-engine/README.md#which-episodes-a-file-holds). A
+   local file that holds several episodes (a double, a range) is replaced only
+   when the plan brings every one of them; when it brings fewer, the new file
+   lands beside it and the plan says so (2.4.6).
 4. **Seasons pair by number, not by folder name** — the library contains both
    `Season 01` and `Season 1`, and `Specials` is season 0.
 5. **Roll-up**: a season with nothing missing and nothing upgraded is Synced;
@@ -240,7 +246,7 @@ them. Both are gone: there is one kind of sync, and it never removes.
 
 The one local file a plan moves is the copy an arriving file takes the place of
 (an upgrade, or a file you ticked and asked to replace). It goes to Backups
-first.
+once the new file has arrived (2.4.6): download first, keep after.
 
 ## The operations
 
@@ -250,10 +256,10 @@ first.
 | **Sync seasons** | Brings the ticked seasons up to date as one plan | Only a copy an arriving file replaces |
 | **Sync season** | Brings one season up to date | Only a copy an arriving file replaces |
 | **Download** | Copies the ticked episodes, `--ignore-existing` | Nothing |
-| **Replace** | Backs up the local file, brings the remote one | Only the ticked episodes |
+| **Replace** | Brings the remote file, then keeps the local one in Backups | Only the ticked episodes |
 
 A sync computes, per episode: download what is missing, and replace what changed
-(old file to backup first, so no duplicate). A file kept only here produces no
+(the old file goes to Backups once the new one is here, so no duplicate). A file kept only here produces no
 action. It does **not** use `rsync --delete` — rsync is handed the plan's own
 file list, so it cannot remove anything, artwork and subtitles included.
 
@@ -283,7 +289,8 @@ plan hands every season to the sync engine as an *Explore* sync
 ([sync engine](../sync-engine/README.md)), and waits for the engine's answer
 (`submit(..., wait=True)`). The run records what the review already
 checked instead of running a second dry run — "Explore’s review checked this
-before it started: 4 files to download, 1 local file moved to backups first.",
+before it started: 4 files to download, 1 local file moved to backups first."
+(the sentence is the review's; the file itself moves after the copy),
 or "Explore’s review flagged a problem, and an admin went ahead by typing its
 name: …" when the plan was overridden. Its first stage names the button that
 was pressed: "<who> pressed Download in Explore for <title>". Until 2026-10-06
@@ -397,8 +404,8 @@ touched.
 
 **Get a fresh copy**, on the History tab in the Remote view when both servers
 have the file, fetches the remote copy on purpose. It opens the usual
-**Replace** review for that one file: the copy here goes to Backups and the
-remote one is copied. It is the way to get the unedited file back when its
+**Replace** review for that one file: the remote one is copied, and the copy
+here goes to Backups as it lands. It is the way to get the unedited file back when its
 tracks were edited here, and the way to fetch a repaired download of the same
 name and size, which a sync skips.
 
@@ -529,9 +536,10 @@ is the itemised change string and carries the whole answer:
 worked out from two file listings; rsync is asked separately. Where they differ,
 one of them is wrong and you want to know before anything moves.
 
-One gap is expected rather than wrong: the real run moves every superseded local
-file into backup **before** rsync starts, so rsync — asked now, with those files
-still in place — reports nothing to do for them. Those are folded back in as
+One gap is expected rather than wrong: a local file the plan supersedes is
+moved to Backups by the Backup Engine once its replacement has arrived, which
+is not something rsync can report. A rehearsal asks rsync with those files
+still in place, so it says nothing about them. Those are folded back in as
 `replaced`. Leaving them out would read as "this file is safe" about a file that
 is about to be overwritten. Any other disagreement becomes a warning.
 
@@ -549,19 +557,22 @@ earlier sync moved aside there and whether it is still recoverable. It answers
 the question you actually have at that moment — "I replaced that episode, can I
 get the old one back?" — without leaving the page.
 
-**Restoring works here.** "Restore this version" runs the Backups page's own
-planner and shows its own confirmation, so the library file being replaced is
+**Restoring works here.** "Restore this version" asks the Backup Engine for
+the same preview the Backups page shows, so the library file being replaced is
 named the same way it would be there. The two screens cannot disagree because
-there is one planner behind both — the `backup_id` in this view is the capture
-id the `/backups/captures/{id}/plan` and `/restore` endpoints take.
+there is one plan behind both: the `backup_id` in this view is the capture id
+the `/backups/captures/{id}/plan` and `/restore` endpoints take.
+`GET /api/backups/for-media` returns the same versions grouped by episode,
+with the exact library path of each file.
 
-A run narrowed to a season here still restores the **whole capture**. The
-capture is what was saved; restoring half of it would leave the slot in a state
-nothing on either page can describe. Pinning, retention and deleting stay on the
-Backups page, which is what the link at the bottom of the panel is for.
+A run narrowed to a season here still restores the **whole version**. Pinning,
+the auto-delete rule and deleting stay on the Backups page, which is what the
+link at the bottom of the panel is for.
 
-The file that a restore displaces is itself captured first, so a restore is
-undone by restoring the capture the restore created.
+A restore is a swap: the file the library holds becomes a new version, and
+the chosen version's files go back to the path each had. It can be undone
+while the library still holds exactly the file the restore put there. See
+[Backup Engine](../backup-engine/README.md#restore-is-a-swap).
 
 **The count loads with the selection, not with the click.** The panel's Backups
 header carries how many kept files exist for what is selected. It used to fetch
@@ -609,34 +620,56 @@ episodes, so counting them would make the numbers meaningless):
 Three more checks weighed removals against arrivals until 2.4.0. A plan removes
 nothing now, so they have nothing to check.
 
-**Nothing moves until the copy is about to start (2.4.5).** Approving a plan
-checks it and hands the season to the engine with the plan's own lists
-(`explore_moves`, `explore_fetch`); no file is touched yet. The engine asks
-Jellyfin about exactly the files the plan takes away or writes over: the ones
-it moves to Backups, and each arriving file whose name is already here. A
-Download asks nothing, because it never overwrites.
+**Download first, keep after (2.4.6).** Approving a plan checks it and hands
+the season to the engine with the plan's own lists (`explore_moves`,
+`explore_fetch`); no file is touched. The engine asks Jellyfin about exactly
+the files the plan takes away or writes over: the ones that will go to
+Backups, and each arriving file whose name is already here. A Download asks
+nothing, because it never overwrites.
 
-- **Nobody is watching:** the engine has the executor move the superseded
-  files (`ExploreExecutor.carry_out_moves`) and hands the transfer to the queue
-  in the same step. A move that fails, or a queue that refuses, puts every
-  file back and fails the sync with the reason.
-- **One of them is being watched:** nothing has moved. The season is reported
-  as **waiting**, not failed ("1 waiting for playback to end: someone is
-  watching a file it replaces. Nothing has moved yet. Go now on the Transfers
-  page skips the wait"), and its sync waits on the Transfers page like any
-  sync held for a viewer. When playback ends, or on Go now, the same approved
-  lists are carried out; they are kept on the sync, so a restart in between
-  loses nothing. Cancel closes it with every file where it was.
+- **Nobody is watching:** the engine has the executor hand the approved list
+  to the Backup Engine (`ExploreExecutor.carry_out_moves`, which calls
+  `BackupEngine.expect`) and hands the transfer to the queue in the same step.
+  The Backup Engine opens a run that waits for the copy. Nothing is moved: the
+  files the plan supersedes stay in the library while the copy runs.
+- **One of them is being watched:** nothing has happened. The season is
+  reported as **waiting**, not failed ("1 waiting for playback to end: someone
+  is watching a file it replaces. Nothing has moved yet. Go now on the
+  Transfers page skips the wait"), and its sync waits on the Transfers page
+  like any sync held for a viewer. When playback ends, or on Go now, the same
+  approved lists are carried out; they are kept on the sync, so a restart in
+  between loses nothing. Cancel closes it with every file where it was.
 
-Until this fix the files were moved first and the engine was asked second: a
-watched file made the page say the sync could not start and put the files
-back, while the sync stayed alive and ran later without its moves.
+**When the copy has ended**, the Backup Engine settles the run, like any sync
+([Backup Engine](../backup-engine/README.md#the-handshake-with-the-sync-engine)):
 
-Every file a plan replaces is **moved** into the transfer's backup directory,
-which the existing backup finaliser registers — so it is restorable from the
-Backups page. The executor moves only a file that an arriving file replaces: an
-entry of any other kind in a stored plan is skipped, so a plan saved by an older
-version (plans live 15 minutes) cannot remove a file either.
+- Each superseded file is moved to Backups only when the file replacing it is
+  proven on disk. Its replacement did not arrive: it stays, and the run says so.
+- A local file that several arriving files replace (one file holding episodes
+  1 to 3, replaced by three single episodes) is one move. It leaves once, and
+  only when every one of them has arrived. If one is missing it stays, also
+  on a retry that brings only the rest.
+- A file someone started watching during the copy stays, and is said so.
+- The copy failed or was cancelled: nothing is moved.
+- A retry of the same download finishes what the first try left.
+
+Two special cases:
+
+- **A file that blocks the download.** A file sitting inside a folder that has
+  the very name of the arriving file cannot wait: the folder has to become a
+  file. The Backup Engine sets that one aside before the copy and puts it back
+  if the copy does not finish. A queue that refuses the transfer puts it back
+  at once.
+- **A file fetched again under the same name.** rsync replaces it itself and
+  moves the old one into the transfer's tray as the new one lands. rsync skips
+  a file whose size and time already match, so when a plan has such a file the
+  executor writes `refetch.txt` beside the plan's file list and the copy runs
+  with `--ignore-times`.
+
+Every file a plan replaces becomes a kept version that knows its library path
+and its episode, so it is restorable from the Backups page and from here. The
+executor hands over only a file that an arriving file replaces: an entry of
+any other kind in a stored plan is skipped.
 
 ## Repairing misplaced files
 
@@ -683,8 +716,10 @@ already in it is another copy of that film whatever it is called.
 and asks: the dialog names both, with their sizes, and each one is kept or
 dropped by an explicit choice. There is no default — no rule about which copy
 wins is right often enough to be worth the times it would be wrong. Whichever
-copy loses is captured into the backup area first and appears on the Backups
-page, so both answers are undone by an ordinary restore.
+copy loses is moved into Backups by the Backup Engine and appears on the
+Backups page, so both answers are undone by an ordinary restore. The whole
+repair is one engine run (kind `repair`). If a copy cannot be kept, nothing is
+removed; if the step after a keep fails, the kept copy is put back.
 
 That second choice is the useful one in practice: when the copy already in place
 is the good one, the stranded file is not something to repair at all, it is
@@ -736,11 +771,11 @@ folder, Explore at every level, and neither was the truth. Now:
   download — but 1 file here is inside a nested folder. Repair moves it into
   place." The Library tab's **Get** says the same instead of "nothing to
   copy".
-- **Replace still works on it**: the stranded copy goes to backup and the
-  remote one lands in the season folder. Any folder a sync or a replace
-  empties by moving a file to backup is removed before the copy starts (the
-  arriving file usually has the very name of the folder), never the season
-  folder itself; a rollback makes it again.
+- **Replace still works on it**: the stranded copy is set aside before the
+  copy, because the arriving file has the very name of its folder, and the
+  remote one lands in the season folder. The emptied wrapper folder is
+  removed, never the season folder itself. If the copy does not finish, the
+  stranded copy is put back where it was.
 - **Two copies of one episode**, one in place and one nested: the one in
   place is the match (it is what plays), and the nested one still marks the
   season Needs repair. Repair then asks which to keep.
@@ -755,14 +790,13 @@ library then predated 2026-07-12; nothing creates them any more.
 
 **Removal-only runs are history.** Until 2.4.0 a sync that only removed files
 wrote a completed transfer (`operation_type='explore_prune'`) and a backup
-record with the same reason. No new ones are written. The old rows stay
-readable: Backups still lists them as "Removed from Explore" and restores them.
+record with the same reason. No new ones are written. The old versions stay
+listed in Backups and can be restored.
 
-**A queued sync moves its backups first.** Files being superseded are
-moved before the transfer is handed to the queue, so a run waiting on a slot
-leaves those episodes in backup until it starts. If the transfer fails to start
-— including when the sync pipeline turns it away — the moves are rolled back and
-the library is left exactly as it was.
+**A queued sync moves nothing while it waits.** The files being superseded
+stay in the library until the copy has ended and their replacements are on
+disk. A transfer that fails to start, or that the sync pipeline turns away,
+changes nothing.
 
 **Restarting a failed Explore transfer re-runs the plan's file list.** The rerun
 uses the stored file list (`transfers.explore_*`) and goes through the pipeline
@@ -880,7 +914,6 @@ POST /api/explore/connect                       connect now (spaced like any att
 GET  /api/explore/series/<media_type>/<folder>   seasons
 GET  /api/explore/season/<...>/<season>          episodes with labels
 GET  /api/explore/history/<media_type>/<folder>  past runs + per-file records
-GET  /api/explore/backups/<media_type>/<folder>  backed-up copies, ?season= narrows
 GET  /api/explore/repair/<media_type>/<folder>  what a repair would move; moves nothing
 POST /api/explore/repair/<media_type>/<folder>  move misplaced files back into place
 POST /api/explore/plan                           evaluate; returns verdict + plan_id
@@ -895,9 +928,14 @@ limited — each walks the remote. `?refresh=1` is the older spelling of
 routes are the exception to everything above: local only, no ssh, no rate limit,
 and the POST body carries the scope and nothing else so it cannot name a file.
 
-Restoring a backed-up copy is not an Explore route. `backup_id` from
-`/explore/backups` is a capture id, and the Backups endpoints
-(`POST /api/backups/captures/<id>/plan`, then `/restore`) take it directly.
+The kept versions Explore shows beside a file, and restoring one, are not
+Explore routes: `GET /api/backups/for-media` lists them and
+`POST /api/backups/restore` puts one back (see
+[Backup Engine](../backup-engine/README.md)). The pop-up's link to the
+Backups page carries the title, season or episode it was showing, so the
+page opens on exactly those versions. In Local, a file is matched to its
+kept versions by the episode list the server sends with the folder listing
+(`episodes` on a video of `GET /api/file-manager`).
 
 Failures return real status codes: 400 bad input, 401 no session, 404 unknown
 library/series, 409 no browse session or expired plan, 422 needs override, 429
@@ -912,6 +950,7 @@ rate limited, 502 remote listing failed.
 | `transfer_file` | what a run did, file by file |
 | `transfers.explore_*` | the approved file list, so a queued or restarted run rebuilds the same command |
 | `sync_run` (kind `explore`) | one run per season transfer; the plan id, mode and counts in `options`. Linked from the transfer by `transfers.sync_run_id` |
+| `backup_run` (kind `explore` or `repair`) | the Backup Engine's run for that transfer, or for a repair: which files it kept, each with its library path and episode |
 
 ## Tests
 

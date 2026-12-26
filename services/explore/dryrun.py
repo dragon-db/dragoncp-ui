@@ -202,12 +202,12 @@ def reconcile(report: 'DryRunReport', planned: Dict[str, int],
     """
     Hold rsync's answer against the plan's, and report where they differ.
 
-    The two are asked at different moments, and one gap is expected: the real
-    run moves every superseded local file into backup BEFORE rsync starts, so
-    rsync — asked now, with those files still in place — says there is nothing
-    to do for them. Those are folded back in as replacements rather than left
-    invisible, which would read as "this file is safe" about a file that is
-    about to be overwritten.
+    The two answer different questions, and one gap is expected: rsync only
+    says what it would copy, so a local file the plan supersedes (kept in
+    Backups once its replacement has arrived) does not show in its answer.
+    Those are folded back in as replacements rather than left invisible, which
+    would read as "this file is safe" about a file that is about to be
+    replaced.
 
     Any other disagreement is a real one and becomes a warning:
 

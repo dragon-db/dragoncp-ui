@@ -267,6 +267,73 @@ class StoreTests(_Base):
                                                actor=ADMIN))
 
 
+class LastEpisodeTests(_Base):
+    """A file's last episode, which is what lets a double answer for both halves."""
+
+    NUMBER_FIRST = 'Example Show (2020)/Season 01/Example Show - S01E01 - 12 Examples.mkv'
+    DOUBLE = 'Example Show (2020)/Season 01/Example Show - S01E03-E04 - Two Parts.mkv'
+
+    def test_a_title_that_starts_with_a_number_has_no_last_episode(self):
+        found = self.service.identity('tvshows', self.NUMBER_FIRST)
+        self.assertEqual((found['season'], found['episode'], found['episode_last']),
+                         (1, 1, None))
+        found = self.service.identity('tvshows', self.DOUBLE)
+        self.assertEqual((found['episode'], found['episode_last']), (3, 4))
+
+    def test_rows_written_before_are_put_right_at_start_up(self):
+        with self.db.get_connection() as conn:
+            for rel, last in ((self.NUMBER_FIRST, 12), (self.DOUBLE, 4)):
+                conn.execute(
+                    "INSERT INTO media_file (media_type, rel_path, size, mtime, season, "
+                    "episode, episode_last) VALUES ('tvshows', ?, 5, 1, 1, ?, ?)",
+                    (rel, 1 if rel == self.NUMBER_FIRST else 3, last))
+            conn.commit()
+
+        DatabaseManager(os.path.join(self.tmp.name, 'files.db'))
+
+        with self.db.get_connection() as conn:
+            rows = dict(conn.execute('SELECT rel_path, episode_last FROM media_file').fetchall())
+        self.assertEqual(rows, {self.NUMBER_FIRST: None, self.DOUBLE: 4})
+
+
+    def test_kept_versions_stop_counting_for_an_episode_they_do_not_hold(self):
+        with self.db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO media_file (id, media_type, rel_path, size, mtime, season, "
+                "episode, episode_last) VALUES (7, 'tvshows', ?, 5, 1, 1, 1, 12)",
+                (self.NUMBER_FIRST,))
+            for capture_id, slot, name, keys in (
+                    ('one', 'S01E01', 'Example Show - S01E01 - 12 Examples.mkv',
+                     ('S01E01', 'S01E12')),
+                    ('two', 'S01E03', 'Example Show - S01E03-E04 - Two Parts.mkv',
+                     ('S01E03', 'S01E04'))):
+                conn.execute(
+                    "INSERT INTO backup_capture (capture_id, library, title, slot_key, "
+                    "season_number, capture_path, captured_at, reason) VALUES "
+                    "(?, 'shows', 'Example Show (2020)', ?, 1, 'p', '2026-11-29', 'sync')",
+                    (capture_id, f"shows|example_show_2020|{slot}"))
+                conn.execute(
+                    "INSERT INTO backup_capture_file (capture_id, relative_path, "
+                    "original_path, is_media, media_file_id) VALUES (?, ?, ?, 1, 7)",
+                    (capture_id, name, name))
+                for key in keys:
+                    conn.execute(
+                        'INSERT INTO backup_capture_key (capture_id, slot_key) VALUES (?, ?)',
+                        (capture_id, f"shows|example_show_2020|{key}"))
+            conn.commit()
+
+        DatabaseManager(os.path.join(self.tmp.name, 'files.db'))
+
+        with self.db.get_connection() as conn:
+            keys = sorted((r[0], r[1].rsplit('|', 1)[-1]) for r in conn.execute(
+                'SELECT capture_id, slot_key FROM backup_capture_key').fetchall())
+            links = [r[0] for r in conn.execute(
+                'SELECT media_file_id FROM backup_capture_file').fetchall()]
+        self.assertEqual(keys, [('one', 'S01E01'), ('two', 'S01E03'), ('two', 'S01E04')])
+        # Links made to the row that was wrong are made again by the next check.
+        self.assertEqual(links, [None, None])
+
+
 class SyncHookTests(_Base):
     def test_new_files_arrive_and_known_ones_are_confirmed(self):
         self.service.arrived(self.put('tvshows', EP1), actor=ADMIN)

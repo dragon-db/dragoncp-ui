@@ -210,6 +210,30 @@ class ReplaceTests(unittest.TestCase):
         self.assertTrue(plan.safe)
 
 
+class SharedFileTests(unittest.TestCase):
+    """A local file that holds several episodes leaves only when all of them arrive."""
+
+    def setUp(self):
+        remote = [(ep('Show', 'Season 01', f'S01E{i:02d}', 'Bluray-1080p', 'NEW'), 3 * GB, 200)
+                  for i in (1, 2, 3)]
+        local = [(ep('Show', 'Season 01', 'S01E01-E03'), 6 * GB, 100)]
+        self.series = diff_for(remote, local).find('Show')
+        self.season = self.series.seasons[0]
+
+    def test_one_episode_of_a_range_lands_beside_it(self):
+        plan = plan_replace('tvshows', self.series, self.season,
+                            REMOTE_ROOT, LOCAL_ROOT, codes=['S01E02'])
+        evaluate(plan)
+        self.assertEqual([action.action for action in plan.actions], [FETCH])
+        self.assertEqual(plan.backup_rels, [])
+
+    def test_every_episode_arriving_replaces_the_range(self):
+        plan = plan_season_sync('tvshows', self.series, self.season, REMOTE_ROOT, LOCAL_ROOT)
+        evaluate(plan)
+        self.assertEqual({action.action for action in plan.actions}, {SUPERSEDE})
+        self.assertEqual(len(set(plan.backup_rels)), 1)
+
+
 class FreeSpaceTests(unittest.TestCase):
     def test_free_space_check_runs_against_a_real_directory(self):
         series = diff_for(

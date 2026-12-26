@@ -22,7 +22,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 from services.explore.identity import (
     EpisodeKey,
@@ -196,6 +196,34 @@ class SlotIdentity:
             return self.title
         code = self.slot_folder
         return f"{self.title} — {code}" if code else self.title
+
+
+def episodes_in_slots(slot_keys) -> Set[EpisodeKey]:
+    """The episodes a version's slot keys name. Empty for a movie."""
+    return {episode for key in slot_keys or ()
+            for episode in parse_episode_keys((key or '').rsplit('|', 1)[-1])}
+
+
+def episodes_in_name(filename: str, season_hint: Optional[int] = None) -> Set[EpisodeKey]:
+    """The episodes a file name holds, as a set. `parse_episode_keys` is the one reader."""
+    return set(parse_episode_keys(filename, season_hint))
+
+
+def episodes_of_version(row: Dict, files) -> Set[EpisodeKey]:
+    """
+    Every episode a kept version holds: the one it is filed under, and the
+    others its video names. Empty for a movie, artwork or unidentified files.
+    """
+    season, episode = row.get('season_number'), row.get('episode_number')
+    if (row.get('kind') or 'slot') != 'slot' or row.get('library') == 'movies' \
+            or season is None or episode is None:
+        return set()
+    names = [os.path.basename(f.get('relative_path') or '') for f in files or ()]
+    names = [name for name in names if is_media(name)] or names
+    found = {EpisodeKey(season, episode)}
+    for name in names:
+        found |= episodes_in_name(name, season)
+    return found
 
 
 @dataclass(frozen=True)

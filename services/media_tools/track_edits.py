@@ -52,7 +52,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from activity_log import OUTCOME_FAILED, OUTCOME_OK, record as record_activity
 from actor import SYSTEM_ACTOR
 from env_flags import test_mode_enabled
-from services.backups import identity as backups_identity
+from services.backup_engine import stages as backup_stages
 from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
 from services.media_tools import track_names as tn
@@ -89,8 +89,6 @@ DURATION_TOLERANCE = 1.5
 REWRITE_SPEED = 150 * 1000 * 1000
 #: Under BACKUP_PATH: where a rewrite is written before it takes the original's place.
 WORK_DIR = '.track-edits'
-#: The reference in the Backups capture id, so the page says why it was kept.
-BACKUP_REF = 'tracks'
 
 DEFAULT_RECIPE: Dict[str, Any] = {
     'names': {'video': 'clear', 'audio': 'clean', 'subtitles': 'clean'},
@@ -745,6 +743,10 @@ class TrackEditService:
         after = _snapshot(entry, after=True)
         if entry['action'] == 'propedit':
             problem = self._propedit(plan, full, entry['title'], entry['tracks'], use_new=True)
+            # A rename keeps no copy (the old names are stored with the edit),
+            # but the Backup Engine still records that the file was changed.
+            self._note_in_place(full, not problem, problem or what[0].upper() + what[1:] + '.',
+                                state['id'])
             if problem:
                 return 'failed', problem
             capture_id = None
@@ -816,9 +818,8 @@ class TrackEditService:
             free = None
         if free is not None and free - st.st_size < SPACE_MARGIN:
             return f'Not enough free space to rewrite this file ({_gb(free)} free).', None
-        backups = getattr(self.coordinator, 'backups', None)
-        library = backups_identity.library_for_media_type(plan['library'])
-        if backups is None or not library:
+        engine = getattr(self.coordinator, 'backup_engine', None)
+        if engine is None or not engine.is_configured():
             return 'Backups are not available, so the original cannot be kept.', None
 
         tmp = self._work_path(plan, full, state['id'])
@@ -852,19 +853,22 @@ class TrackEditService:
             _remove(tmp)
             return f'Could not set the new file\'s permissions: {error}', None
 
-        ok, message, capture_id = backups.capture_library_file(
-            library, entry['path'], full, BACKUP_REF)
-        if not ok:
+        # One step in the Backup Engine: the original moves to Backups and the
+        # new file takes its name. If the new file cannot be placed, the
+        # original goes straight back.
+        ok, message, capture_id = engine.replace_file(
+            full, tmp, backup_stages.TRACK_EDIT, label=os.path.basename(full),
+            source_ref=state['id'])
+        if not ok or not capture_id:
             _remove(tmp)
-            return f'The original could not be kept in Backups, so nothing was changed: {message}', None
-        try:
-            os.replace(tmp, full)
-        except OSError as error:
-            backups.discard_capture(capture_id, 'the rewritten file could not take its place')
-            _remove(tmp)
-            return f'The new file could not take the original\'s place: {error}', None
+            return message if not ok else 'Test mode: nothing was changed.', None
         _remove_dir_if_empty(os.path.dirname(tmp))
         return None, capture_id
+
+    def _note_in_place(self, full: str, ok: bool, what: str, job_id: str) -> None:
+        engine = getattr(self.coordinator, 'backup_engine', None)
+        if engine is not None:
+            engine.note_in_place_edit(full, ok, what, source_ref=job_id)
 
     def _mkvmerge_with_progress(self, state: Dict[str, Any], argv: List[str]) -> Optional[str]:
         started = time.monotonic()
@@ -991,6 +995,8 @@ class TrackEditService:
                                'old_name': track_before.get('name'),
                                'new_name': track_after.get('name')})
             problem = self._propedit(plan, full, title, tracks, use_new=False)
+            self._note_in_place(full, not problem, problem or 'Put the old names back.',
+                                state['id'])
             if problem:
                 return 'failed', problem
             new_st = os.stat(full)
@@ -1000,15 +1006,18 @@ class TrackEditService:
                               after, before, st, new_st, None)
             return 'done', 'Put the old names back.'
 
-        # A rewrite: the original is the copy kept in Backups.
-        backups = getattr(self.coordinator, 'backups', None)
-        if backups is None:
+        # A rewrite: the original is the version kept in Backups, and putting
+        # it back is a restore like any other. The Backup Engine swaps the two:
+        # the original returns under the file's name today, and the edited
+        # file is kept in its place, never thrown away.
+        engine = getattr(self.coordinator, 'backup_engine', None)
+        if engine is None:
             return 'failed', 'Backups are not available.'
-        record = backups.captures.get(row['capture_id']) if row.get('capture_id') else None
+        record = engine.captures.get(row['capture_id']) if row.get('capture_id') else None
         if not record:
             return 'failed', 'The original kept in Backups is gone, so it cannot be put back.'
-        kept = os.path.join(backups.layout.absolute(record['capture_path']),
-                            os.path.basename(row['path']))
+        name = os.path.basename(row['path'])
+        kept = os.path.join(engine.layout.absolute(record['capture_path']), name)
         try:
             kept_st = os.stat(kept)
         except OSError:
@@ -1017,19 +1026,11 @@ class TrackEditService:
             return 'failed', 'The copy in Backups is not the original any more; left alone.'
         if state['dry_run']:
             return 'rehearsed', 'Would put the original back from Backups.'
-        tmp = os.path.join(os.path.dirname(full), f'.{os.path.basename(full)}.dragoncp-undo')
-        try:
-            try:
-                os.link(kept, tmp)
-            except OSError:
-                shutil.copy2(kept, tmp)
-            os.replace(tmp, full)
-        except OSError as error:
-            _remove(tmp)
-            return 'failed', f'Could not put the original back: {error}'
-        # The kept copy and the library file are now one file under two names;
-        # the copy goes, so a later edit cannot change a "backup" with it.
-        backups.discard_capture(row['capture_id'], 'put back by undoing a track edit')
+        ok, message, _details = engine.restore(
+            [row['capture_id']], files=[name], place_at={name: full},
+            caller_holds=True, history=False)
+        if not ok:
+            return 'failed', f'Could not put the original back: {message}'
         self._set_edit_status(row['id'], 'undone')
         self._insert_edit(state['id'], plan['library'], here, 'restore', 'done',
                           after, before, st, os.stat(full), None)
