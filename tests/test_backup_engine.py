@@ -2557,16 +2557,24 @@ class DeleteTests(EngineCase):
         with self.assertRaises(TypeError):
             self.engine.delete(slot_keys=['shows|example|S01E01'], keep_newest=1)
 
-    def test_the_unidentified_area_can_be_cleared(self):
+    def test_unidentified_files_are_deleted_by_id_like_any_version(self):
+        """There is no "clear everything unidentified": it took what no screen showed."""
         kept = self.keep_version(1)
-        touch(os.path.join(self.engine.tray('t9'), 'mystery.bin'))
-        self.transfer('t9', dest=os.path.join(self.tmp.name, 'unknown-root'))
-        self.engine.settle_transfer('t9', 'completed')
-        self.assertEqual(len(self.captures.by_kind('unsorted')), 1)
+        for name in ('t8', 't9'):
+            touch(os.path.join(self.engine.tray(name), f'{name}.bin'))
+            self.transfer(name, dest=os.path.join(self.tmp.name, 'unknown-root'))
+            self.engine.settle_transfer(name, 'completed')
+        first, second = sorted(row['capture_id'] for row in self.captures.by_kind('unsorted'))
 
-        result = self.engine.delete(unidentified=True)
-        self.assertEqual(result['deleted_count'], 1)
-        self.assertEqual(self.captures.by_kind('unsorted'), [])
+        with self.assertRaises(TypeError):
+            self.engine.delete(unidentified=True)
+        self.assertEqual(len(self.captures.by_kind('unsorted')), 2)
+
+        state = self.engine.link_of(self.captures.get(first))['state']
+        result = self.engine.delete(capture_ids=[first], seen_links={first: state})
+        self.assertEqual(result['deleted'], [first])
+        self.assertEqual([row['capture_id'] for row in self.captures.by_kind('unsorted')],
+                         [second])
         self.assertIsNotNone(self.captures.get(kept['capture_id']))
 
     def test_choosing_nothing_deletes_nothing_and_opens_no_run(self):

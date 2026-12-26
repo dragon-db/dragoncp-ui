@@ -697,7 +697,7 @@ class HousekeepingMixin:
     # ---------------------------------------------------------- manual delete
 
     def delete(self, capture_ids: Optional[Sequence[str]] = None,
-               include_pinned: bool = False, unidentified: bool = False,
+               include_pinned: bool = False,
                actor: Optional[Actor] = None,
                seen_links: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         """
@@ -710,15 +710,15 @@ class HousekeepingMixin:
         one whose library cannot be read right now. Every delete an admin
         makes by id from a screen carries it (the routes insist).
 
-        `unidentified` takes everything in the Unidentified area. Pinned
+        Versions are named by id, always: there is no "everything of a
+        kind" here, so nothing is deleted that no screen showed. Unidentified
+        files are versions like any other and go the same way. Pinned
         versions are held back unless `include_pinned`, and how many were
         held back is reported. Clearing episodes down to their newest N is
         not done here: that is `keep_newest`, which counts as auto-delete
         counts and has its protections.
         """
         ids = list(capture_ids or [])
-        if unidentified:
-            ids += [row['capture_id'] for row in self.captures.by_kind('unsorted', limit=100000)]
         selected, skipped_pinned = self.backups._select_for_delete(ids or None, include_pinned)
         out: Dict[str, Any] = {'deleted': [], 'deleted_items': [], 'deleted_count': 0,
                                'reclaimed': 0, 'skipped_pinned': skipped_pinned,
@@ -733,7 +733,7 @@ class HousekeepingMixin:
             f"An admin asked to delete {self._plural(len(selected), 'version')} from Backups.",
             actor=actor or current_actor(),
             options={'include_pinned': bool(include_pinned),
-                     'unidentified': bool(unidentified), 'skipped_pinned': skipped_pinned})
+                     'skipped_pinned': skipped_pinned})
         out['run_id'] = handle.id
         chosen = [{'capture': row, 'rule': 'admin', 'why': 'Chosen by an admin.'}
                   for row in selected]

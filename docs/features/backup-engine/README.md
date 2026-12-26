@@ -135,7 +135,7 @@ plan marks this by writing `refetch.txt` beside its file list.
 | An edit that moves nothing | `note_in_place_edit(path, ok, what)` | Edit tracks, rename only. |
 | Restore | `plan_restore(ids, files)`, `restore(ids, files, ignore_playback)` | One run, one or many versions. |
 | Undo | `undo_state(run)`, `undo(run_id)` | |
-| Delete kept versions | `delete(capture_ids, include_pinned, unidentified, seen_links)` | By version id only. `seen_links` is what the screen showed for each. |
+| Delete kept versions | `delete(capture_ids, include_pinned, seen_links)` | By version id only, unidentified files included. `seen_links` is what the screen showed for each. |
 | Keep the newest N of a selection | `keep_newest_preview(capture_ids, keep)`, `keep_newest(capture_ids, keep, approved)` | The auto-delete count, run by hand over the ticked versions only. |
 | Auto-delete | `auto_delete_rule()`, `save_auto_delete()`, `auto_delete_preview()`, `auto_delete(approved=...)`, `auto_delete_queue(days)` | A run by hand removes only what its preview listed. |
 | Pin, rebuild | `set_pinned(id, pinned)`, `rebuild_index()` | |

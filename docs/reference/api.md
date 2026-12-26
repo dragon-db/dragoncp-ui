@@ -3148,7 +3148,9 @@ Auth: required.
 ### GET `/backups/unsorted`
 What it does: files kept but not identified. They cannot be restored, because
 there is nowhere to put them back, but they are listed so they can be taken
-out by hand.
+out by hand. They are deleted like any other version: by id, through
+`/backups/delete/preview` and `/backups/delete` with `seen_links`. There is
+no "clear all of them" call, so nothing goes that no screen showed.
 
 Auth: required.
 
@@ -3463,13 +3465,6 @@ cannot be read right now, or its folder cannot be read right now.
 
 In test mode the answer carries `"rehearsed": true` and the message says
 nothing was deleted.
-
-### POST `/backups/unsorted/delete`
-What it does: deletes everything that could not be identified, as one engine
-run. Pinned ones are held back.
-
-Auth: required. Input JSON: `confirm` must be `true`; `400` without it.
-Output: as `/backups/delete`.
 
 ### POST `/backups/keep-newest/preview`
 What it does: lists what "keep the newest N" would delete out of the ticked

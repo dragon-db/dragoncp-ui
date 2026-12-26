@@ -302,6 +302,8 @@ now. Each delete is a Backup Engine run.
   movie and episode, the newest N stay and older ticked ones go. It counts
   the way auto-delete counts, without the grace period. See
   [Backup Engine: Keep the newest N, by hand](../backup-engine/README.md#keep-the-newest-n-by-hand).
+- **Unidentified files**: listed on the Review tab and deleted like any
+  other version, by ticking them. There is no "clear all" action.
 - **Find what is worth deleting**: the list sorts by largest.
 
 Rules that hold throughout:
@@ -448,7 +450,6 @@ All endpoints require authentication. Full contracts:
 | `POST /api/backups/delete` | Remove many at once: `capture_ids`, `seen_links` (required), `include_pinned` |
 | `POST /api/backups/keep-newest/preview` | What "keep the newest N" would remove out of the ticked versions: `capture_ids`, `keep`. Reads only |
 | `POST /api/backups/keep-newest/apply` | Remove that list: `capture_ids`, `keep`, `approved` (the ids the preview showed) |
-| `POST /api/backups/unsorted/delete` | Clear the unidentified files in one call. `{"confirm": true}` |
 | `POST /api/backups/rebuild` | Write the index again from the tree |
 | `GET /api/backups/index?library=&title=&season=&episode=&same_as=&state=&group=&reason=&kind=&search=&pinned=&media_title_id=&sort=&titles_limit=&titles_offset=` | Every version with its files, places and restore link. Filtered, sorted and paged by whole titles on the server |
 | `GET /api/backups/review` | What needs a look: unmapped versions, versions the library already holds, leftovers |

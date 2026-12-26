@@ -3800,27 +3800,6 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /backups/unsorted/delete:
-    post:
-      tags: [Backups]
-      summary: Delete everything that could not be identified, as one Backup Engine run
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [confirm]
-              properties:
-                confirm: { type: boolean }
-      responses:
-        '200':
-          description: What was removed, as /backups/delete
-        '400':
-          description: Not confirmed
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
   /backups/rebuild:
     post:
       tags: [Backups]

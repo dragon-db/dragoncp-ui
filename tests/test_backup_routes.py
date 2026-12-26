@@ -638,10 +638,10 @@ class BackupRouteTests(unittest.TestCase):
             self.client.post('/api/backups/delete', json={'capture_ids': []}).status_code, 400
         )
 
-    def test_clearing_the_unidentified_bucket_must_be_confirmed(self):
-        self.assertEqual(
-            self.client.post('/api/backups/unsorted/delete', json={}).status_code, 400
-        )
+    def test_there_is_no_clear_everything_unidentified(self):
+        for body in ({}, {'confirm': True}):
+            answer = self.client.post('/api/backups/unsorted/delete', json=body)
+            self.assertIn(answer.status_code, (404, 405), body)
 
     def test_sorting_by_size_puts_the_biggest_first(self):
         self.displace(f"{SHOW} - S01E01 - small.mkv", 'transfer_1', size=100)
@@ -821,19 +821,39 @@ class BackupRouteTests(unittest.TestCase):
                          (3, 90, 30, 14, 500, True))
         self.assertEqual((rule['keep'], rule['grace_hours'], rule['enabled']), (2, 168, True))
 
-    def test_clearing_the_unidentified_bucket(self):
-        tray = self.engine.tray('loose')
+    def loose(self, name):
+        """A file nothing can place, kept in the Unidentified area."""
+        tray = self.engine.tray(name)
         os.makedirs(tray)
-        with open(os.path.join(tray, 'mystery.bin'), 'wb') as handle:
+        with open(os.path.join(tray, f'{name}.bin'), 'wb') as handle:
             handle.write(b'?' * 10)
-        self.transfers.create({'transfer_id': 'loose', 'media_type': 'tvshows',
+        self.transfers.create({'transfer_id': name, 'media_type': 'tvshows',
                                'dest_path': os.path.join(self.tmp.name, 'elsewhere'),
                                'status': 'completed'})
-        self.engine.settle_transfer('loose', 'completed')
-        self.assertEqual(len(self.client.get('/api/backups/unsorted').get_json()['captures']), 1)
-        body = self.client.post('/api/backups/unsorted/delete', json={'confirm': True}).get_json()
-        self.assertEqual(body['deleted_count'], 1)
-        self.assertEqual(self.captures.totals()['capture_count'], 0)
+        self.engine.settle_transfer(name, 'completed')
+
+    def test_unidentified_files_are_deleted_by_id_after_a_preview(self):
+        """Only what was listed goes: one that arrives after the list stays."""
+        self.loose('first')
+        shown = [c['capture_id'] for c in
+                 self.client.get('/api/backups/unsorted').get_json()['captures']]
+        self.assertEqual(len(shown), 1)
+        preview = self.client.post('/api/backups/delete/preview',
+                                   json={'capture_ids': shown}).get_json()
+        self.assertEqual([c['capture_id'] for c in preview['captures']], shown)
+        seen = self.seen(*shown)
+        self.assertEqual(list(seen.values()), ['unidentified'])
+
+        self.loose('second')                    # after the list was drawn
+        refused = self.client.post('/api/backups/delete', json={'capture_ids': shown})
+        self.assertEqual(refused.status_code, 400, 'not without what the screen showed')
+        body = self.client.post('/api/backups/delete',
+                                json={'capture_ids': shown, 'seen_links': seen}).get_json()
+        self.assertEqual(body['deleted'], shown)
+        left = [c['capture_id'] for c in
+                self.client.get('/api/backups/unsorted').get_json()['captures']]
+        self.assertEqual(len(left), 1)
+        self.assertNotIn(left[0], shown)
 
 
 class _CoordinatorShim:

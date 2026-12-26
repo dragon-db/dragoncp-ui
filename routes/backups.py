@@ -507,7 +507,7 @@ def api_backups_pin(capture_id):
         return _fail(f'Failed to update the pin: {error}', 500)
 
 
-def _deleted_message(result: Dict, noun: str = 'version') -> str:
+def _deleted_message(result: Dict) -> str:
     if result.get('rehearsed'):
         return ('Test mode: nothing was deleted. The Backups folder is shared with the '
                 'live server.')
@@ -515,7 +515,7 @@ def _deleted_message(result: Dict, noun: str = 'version') -> str:
                    if result.get('skipped_pinned') else '')
     held = result.get('held_back') or []
     held_note = (f". {len(held)} left alone: {held[0]['reason']}" if held else '')
-    return (f"Deleted {result['deleted_count']} {noun}(s), "
+    return (f"Deleted {result['deleted_count']} version(s), "
             f"reclaiming {result['reclaimed'] / 1e9:.2f} GB{pinned_note}{held_note}")
 
 
@@ -655,28 +655,6 @@ def api_backups_delete_many():
     except Exception as error:  # noqa: BLE001
         print(f"❌ Error deleting backups: {error}")
         return _fail(f'Failed to delete: {error}', 500)
-
-
-@backups_bp.route('/backups/unsorted/delete', methods=['POST'])
-@require_auth
-def api_backups_clear_unsorted():
-    """Throw away everything that could not be identified."""
-    payload = request.json or {}
-    if not payload.get('confirm'):
-        return _fail('Clearing the unidentified files must be confirmed')
-    try:
-        result = _engine().delete(unidentified=True)
-        if result['deleted']:
-            record('backup.clear_unsorted',
-                   f"Cleared {result['deleted_count']} unidentified backup item(s)",
-                   target_type='backup_capture',
-                   detail=summarise(result.get('deleted_items') or [],
-                                    reclaimed=result['reclaimed'],
-                                    extra={'backup_run': result.get('run_id')}))
-        return jsonify({'status': 'success',
-                        'message': _deleted_message(result, 'unidentified item'), **result})
-    except Exception as error:  # noqa: BLE001
-        return _fail(f'Failed to clear the unidentified files: {error}', 500)
 
 
 @backups_bp.route('/backups/rebuild', methods=['POST'])
