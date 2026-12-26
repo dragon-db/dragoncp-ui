@@ -16,7 +16,7 @@ const LAYOUT = {
     rule: "@4xl:block",
   },
   7: {
-    grid: "grid-cols-4 @2xl:grid-cols-7 @2xl:gap-3",
+    grid: "grid-cols-2 @xs:grid-cols-3 @sm:grid-cols-4 @2xl:grid-cols-7 @2xl:gap-3",
     rule: "@2xl:block",
   },
 } as const;

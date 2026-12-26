@@ -1,4 +1,4 @@
-import { IconChartBar } from "@tabler/icons-react";
+import { IconChartBar, IconChevronRight } from "@tabler/icons-react";
 import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
 import { EYEBROW } from "@/components/backups/pop-class";
 import { formatBytes } from "@/lib/explore-format";
@@ -11,12 +11,7 @@ import {
 } from "@/lib/backup-types";
 
 /**
- * Where the space in Backups goes.
- *
- * Four cuts of the same total, counted by the server: which library, why the
- * versions were kept, how much is artwork or files nobody could identify, and
- * which titles hold the most. Each bar is a share of the whole, so the biggest
- * thing on the disk is the longest bar in its group.
+ * Where the space in Backups goes — four clean sub-cards sharing one total.
  */
 
 const KIND_LABELS: Record<string, string> = {
@@ -27,7 +22,7 @@ const KIND_LABELS: Record<string, string> = {
 
 const KIND_HINTS: Record<string, string> = {
   slot: "Old versions of episodes and movies.",
-  extras: "Posters, subtitles and info files that were replaced with their video.",
+  extras: "Posters, subtitles and info files replaced with their video.",
   unsorted: "Files in Backups that no title could be matched to.",
 };
 
@@ -43,11 +38,8 @@ export function StorageBreakdownCard({
   onPickTitle,
 }: {
   breakdown: StorageBreakdown | undefined;
-  /** Why a version exists, by reason id, in the server's words. */
   reasons?: Record<string, string>;
-  /** Everything in Backups, in bytes: what each bar is a share of. */
   total: number;
-  /** Jump to one title's versions in the library list. */
   onPickTitle?: (library: BackupLibrary, title: string) => void;
 }) {
   const empty = !breakdown || (!breakdown.by_library.length && !breakdown.by_kind.length);
@@ -59,7 +51,7 @@ export function StorageBreakdownCard({
   return (
     <SectionCard
       label="Where the space goes"
-      description={`Backups holds ${formatBytes(total)} in all. Each bar is a share of that.`}
+      description={`Backups holds ${formatBytes(total)} in all. Each bar is a share of that total.`}
     >
       {empty ? (
         <SectionEmpty
@@ -68,7 +60,7 @@ export function StorageBreakdownCard({
           hint="Once a sync replaces a file, the old one is counted here."
         />
       ) : (
-        <div className="grid gap-x-8 gap-y-6 px-4 py-4 lg:grid-cols-2">
+        <div className="grid gap-4 p-4 lg:grid-cols-2">
           <Group title="By library">
             {breakdown.by_library.map((row) => (
               <Bar
@@ -114,7 +106,7 @@ export function StorageBreakdownCard({
 
           <Group title="Largest titles">
             {breakdown.largest_titles.length === 0 && (
-              <p className="text-[12px] text-muted-foreground">No title has a version yet.</p>
+              <p className="text-[13.5px] text-foreground-2">No title has a version yet.</p>
             )}
             {breakdown.largest_titles.map((row) => {
               const library = row.library as BackupLibrary | null;
@@ -142,9 +134,9 @@ export function StorageBreakdownCard({
 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="min-w-0 space-y-2.5">
+    <section className="min-w-0 space-y-3 rounded-xl border border-border/80 bg-well/40 p-4">
       <h3 className={EYEBROW}>{title}</h3>
-      <div className="space-y-2.5">{children}</div>
+      <div className="space-y-3.5">{children}</div>
     </section>
   );
 }
@@ -168,20 +160,29 @@ function Bar({
   const body = (
     <>
       <div className="flex items-baseline gap-2">
-        <span className="min-w-0 flex-1 text-[13px] font-medium break-words">{label}</span>
-        <span className="flex-none font-mono text-[11.5px] tabular-nums">{formatBytes(size)}</span>
-        <span className="w-9 flex-none text-right font-mono text-[10.5px] text-muted-foreground tabular-nums">
+        <span className="min-w-0 flex-1 text-[14px] font-semibold break-words text-foreground">
+          {label}
+        </span>
+        <span className="flex-none font-mono text-[13px] font-medium text-foreground tabular-nums">
+          {formatBytes(size)}
+        </span>
+        <span className="w-10 flex-none text-right font-mono text-[12.5px] text-foreground-2 tabular-nums">
           {share >= 1 || share === 0 ? `${Math.round(share)}%` : "<1%"}
         </span>
+        {onClick && (
+          <IconChevronRight className="size-4 flex-none self-center text-muted-foreground" />
+        )}
       </div>
-      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/8">
         <div
-          className={cn("h-full rounded-full", tone === "warn" ? "bg-amber-500" : "bg-brand")}
-          // A sliver stays visible, so a small share is not read as none.
+          className={cn(
+            "h-full rounded-full",
+            tone === "warn" ? "bg-amber-400" : "bg-brand-gradient-x"
+          )}
           style={{ width: `${size > 0 ? Math.max(share, 1.5) : 0}%` }}
         />
       </div>
-      <div className="mt-1 text-[11.5px] text-pretty text-muted-foreground">{note}</div>
+      <div className="mt-1 text-[13px] text-pretty text-foreground-2">{note}</div>
     </>
   );
   if (!onClick) return <div>{body}</div>;
@@ -189,7 +190,7 @@ function Bar({
     <button
       type="button"
       onClick={onClick}
-      className="-mx-2 block w-[calc(100%+1rem)] rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none"
+      className="-mx-2 block w-[calc(100%+1rem)] rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-elevated/70 focus-visible:bg-elevated/70 focus-visible:outline-none"
     >
       {body}
     </button>

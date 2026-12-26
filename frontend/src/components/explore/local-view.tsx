@@ -1195,19 +1195,20 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
     : [];
 
   const keptTotal = keptEpisodes ? (keptQuery.data?.total ?? 0) : 0;
-  const folderActions: PanelAction[] = [
-    ...(keptTitle && keptTotal > 0
+  const backupActions: PanelAction[] =
+    keptTitle && keptTotal > 0
       ? [
           {
             key: "kept",
             Icon: IconHistory,
-            title: `Kept versions (${keptTotal})`,
+            title: `Backups (${keptTotal})`,
             detail: "Earlier versions of files in this title. Compare, restore or undo a restore.",
             onClick: () =>
               setKeptScope({ mediaType: library, folder: keptTitle, key: null, label: keptTitle }),
           },
         ]
-      : []),
+      : [];
+  const folderActions: PanelAction[] = [
     {
       key: "mkdir",
       Icon: IconFolderPlus,
@@ -1573,6 +1574,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
           note: clip ? `${clipWords(clip)}. Review before pasting.` : undefined,
           actions: clipActions,
         },
+        { label: "Backups", actions: backupActions },
         { label: "Media tools", actions: toolActions },
         {
           label: pickedEntries.length ? "File actions" : "This folder",
@@ -1840,7 +1842,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
         {path && (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="ex-path">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="ex-path-crumb flex min-w-0 items-center gap-2">
                 {path && (
                   <button
                     type="button"
@@ -1892,20 +1894,22 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                 </nav>
               </div>
 
-              <div className="flex items-center">
-                <span className="flex-none font-mono text-[0.8125rem] text-foreground-3 sm:ml-auto xl:hidden 2xl:inline">
-                  {settled ? `${count(entries.length, "item")} · ${sizeText(fileBytes)}` : ""}
-                </span>
+              <span className="ex-path-count flex-none font-mono text-[0.8125rem] text-foreground-3 sm:ml-auto xl:hidden 2xl:inline">
+                {settled ? `${count(entries.length, "item")} · ${sizeText(fileBytes)}` : ""}
+              </span>
+
+              <div className="ex-path-pinned flex flex-none items-center gap-1.5">
                 <Button
                   size="sm"
                   variant="outline"
-                  aria-label="Search this folder"
-                  aria-pressed={finding}
-                  title="Search this folder"
-                  className="ex-find-toggle ml-auto h-6 flex-none px-2 sm:ml-0 lg:hidden"
-                  onClick={() => setFind(finding ? null : { at: path, text: "" })}
+                  aria-label="New folder"
+                  className="ex-new-folder h-6 flex-none px-2 text-[0.8125rem]"
+                  disabled={!settled || busyHere}
+                  title={busyHere ? BUSY_LOCK : `Make a folder in ${where}`}
+                  onClick={newFolder}
                 >
-                  <IconSearch className="size-4" />
+                  <IconFolderPlus className="mr-1 size-3.5" />
+                  <span>New folder</span>
                 </Button>
                 <Button
                   size="sm"
@@ -1919,26 +1923,15 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                   <IconUpload className="size-4" aria-hidden />
                   <span>Upload</span>
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  aria-label="New folder"
-                  className="ex-new-folder h-6 flex-none px-2 text-[0.8125rem]"
-                  disabled={!settled || busyHere}
-                  title={busyHere ? BUSY_LOCK : `Make a folder in ${where}`}
-                  onClick={newFolder}
-                >
-                  <IconFolderPlus className="mr-1 size-3.5" />
-                  <span>New folder</span>
-                </Button>
                 {/* Also the way to a file that is no longer here: a deleted
                     episode has no row to carry a marker, only this count. */}
                 {keptTitle && keptTotal > 0 && (
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-6 flex-none px-2 text-[0.8125rem]"
-                    title={`${keptTotal} earlier version${keptTotal === 1 ? "" : "s"} of files in ${keptTitle}, kept in Backups`}
+                    aria-label={`Backups (${keptTotal})`}
+                    className="ex-backups h-6 flex-none gap-1 px-2 text-[0.8125rem]"
+                    title={`${keptTotal} backup version${keptTotal === 1 ? "" : "s"} in ${keptTitle}`}
                     onClick={() =>
                       setKeptScope({
                         mediaType: library,
@@ -1948,10 +1941,25 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                       })
                     }
                   >
-                    <IconHistory className="mr-1 size-3.5" />
-                    <span>Kept {keptTotal}</span>
+                    <IconHistory className="size-3.5" />
+                    <span className="ex-backups-word">Backups</span>
+                    <span className="font-mono tabular-nums">{keptTotal}</span>
                   </Button>
                 )}
+              </div>
+
+              <div className="ex-path-secondary flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label="Search this folder"
+                  aria-pressed={finding}
+                  title="Search this folder"
+                  className="ex-find-toggle ml-auto h-6 flex-none px-2 sm:ml-0 lg:hidden"
+                  onClick={() => setFind(finding ? null : { at: path, text: "" })}
+                >
+                  <IconSearch className="size-4" />
+                </Button>
                 <Button
                   size="sm"
                   variant="outline"

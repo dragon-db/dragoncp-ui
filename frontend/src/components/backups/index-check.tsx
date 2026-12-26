@@ -17,9 +17,8 @@ import { cn } from "@/lib/utils";
 import type { IndexCheck } from "@/lib/backup-types";
 
 /**
- * Whether the index still matches the Backups folder, and the button that
- * looks again. A check reads the folder and fills in what is missing; it
- * never moves or deletes a file, so it needs no confirmation.
+ * Whether the index matches the Backups folder, and the button that checks it
+ * again. Read-only against the folder; needs no confirmation.
  */
 export function IndexCheckLine({
   check,
@@ -56,20 +55,20 @@ export function IndexCheckLine({
         <Glyph
           className={cn(
             "size-5 flex-none",
-            trouble ? "text-amber-400" : checked ? "text-emerald-400" : "text-muted-foreground"
+            trouble ? "text-amber-400" : checked ? "text-emerald-400" : "text-foreground-2"
           )}
         />
-        <div className="min-w-0 flex-1 text-[13px]">
+        <div className="min-w-0 flex-1 text-[14px]">
           {loading && !check ? (
             <Skeleton className="h-5 w-full max-w-md" />
           ) : (
-            <p className="text-pretty">
+            <p className="text-pretty text-foreground">
               {check?.summary ??
                 (check
                   ? "The index has not been compared with the Backups folder yet."
                   : "The last check could not be read.")}
               {checked && (
-                <span className="text-muted-foreground">
+                <span className="text-foreground-2">
                   {" "}
                   Checked {ago(check?.checked_at, { now })}.
                 </span>
@@ -82,7 +81,7 @@ export function IndexCheckLine({
           size="sm"
           onClick={checkNow}
           disabled={run.isPending}
-          className="max-sm:h-11 max-sm:w-full"
+          className="h-9 px-3 text-[13.5px] max-sm:h-11 max-sm:w-full"
         >
           <IconListCheck className="size-4" />
           {run.isPending ? "Checking…" : "Check now"}
@@ -90,11 +89,11 @@ export function IndexCheckLine({
       </div>
 
       {notListed.length > 0 && (
-        <div role="note" className="border-t border-amber-500/35 bg-amber-500/[0.08] px-4 py-3">
-          <p className="text-[13px] font-medium text-amber-300">
+        <div role="note" className="border-t border-amber-500/35 bg-amber-500/[0.08] px-4 py-3.5">
+          <p className="text-[14px] font-semibold text-amber-300">
             {plural(notListed.length, "folder")} in Backups could not be listed
           </p>
-          <ul className="mt-2 max-h-72 space-y-2.5 overflow-y-auto">
+          <ul className="mt-2.5 max-h-72 space-y-3 overflow-y-auto">
             {notListed.map((entry) => (
               <li key={entry.path}>
                 <FullPath value={entry.path} meta={entry.why} />

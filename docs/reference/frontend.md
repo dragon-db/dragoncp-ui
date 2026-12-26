@@ -82,13 +82,15 @@ frontend/
 │   ├── components/
 │   │   ├── activity/       # person-versus-automation badge
 │   │   ├── auth/           # login, password change and forced-change gate
-│   │   ├── backups/        # version list, runs and the run pop-up, storage
-│   │   │                   #   breakdown, auto-delete, restore and delete
-│   │   │                   #   pop-ups, kept versions shown in Explore, the
-│   │   │                   #   Index tab (index-view, index-bits,
-│   │   │                   #   version-facts), the Review tab (review-view,
-│   │   │                   #   leftovers-dialog) and the check line
-│   │   │                   #   (index-check)
+│   │   ├── backups/        # shared version card and side-by-side file compare
+│   │   │                   #   (version-card, version-compare), unified Backups
+│   │   │                   #   browser (index-view, index-bits, version-facts,
+│   │   │                   #   index-check), Review tab (review-view,
+│   │   │                   #   leftovers-dialog), runs and the run pop-up,
+│   │   │                   #   storage breakdown, auto-delete and upcoming
+│   │   │                   #   auto-delete preview (auto-delete,
+│   │   │                   #   upcoming-deletes), restore and delete pop-ups,
+│   │   │                   #   and Backups panel/pop-up in Explore
 │   │   ├── dashboard/      # system-ticker, storage-strip, transfers-panel,
 │   │   │                   #   webhook-rail, disk-utils, storage-dialog,
 │   │   │                   #   remote-breakdown
@@ -920,7 +922,8 @@ UI where a primitive exists.
 | `lib/api-types.ts` | Shared backend shapes: `Transfer`, `QueueStatus`, `WebhookNotification`, `RenameNotification`, `AppConfig`, `SSHConfig`, `DiskUsage`, `DryRunResult`, and the `TransferStatus` / `WebhookStatus` / `SyncStatusType` unions. `Transfer` and `WebhookNotification` carry `sync_run_id`; `WebhookNotification` also `requires_manual_sync` and `manual_sync_reason` |
 | `lib/backup-types.ts` | Every shape the Backups endpoints return, plus the history and reason label maps |
 | `lib/backup-runs.ts` | The Backup Engine's runs as the screen shows them: state and kind labels, the seven-stage strip, per-file lines |
-| `lib/kept-versions.ts` | Kept versions grouped by episode for Explore's "kept N" marker and its pop-up |
+| `lib/backup-upcoming.ts` | Client-side look-ahead of backups scheduled for auto-delete in the next N days (`predictUpcomingDeletes`, `formatTimeUntil`) |
+| `lib/kept-versions.ts` | Backups grouped by episode for Explore's marker and its pop-up |
 | `lib/dry-run.ts` | `parseDryRun` plus `DryRunReport` and friends, and its own `formatBytes` / `formatNumber` / `formatDuration` |
 | `lib/explore-types.ts`, `lib/explore-format.ts` | Explore's shapes and formatting (see [Explore Page](#explore-page)) |
 | `lib/media-filename.ts` | `parseFilename`, `containerOf`, `EPISODE_CODE` — reading a Sonarr/Radarr-shaped file name |

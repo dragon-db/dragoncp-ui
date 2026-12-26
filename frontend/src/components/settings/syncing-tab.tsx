@@ -208,15 +208,15 @@ function AutoDeleteSection() {
   return (
     <SectionCard
       label="Auto-delete of old backups"
-      description="The rule that removes old kept versions by itself. Pinned versions are never removed."
+      description="Oldest backups are deleted first by this rule. Pinned backups and active Undo copies are never deleted."
       actions={
         <Button
           variant="outline"
           size="sm"
-          className="max-sm:h-11"
+          className="h-9 text-[13.5px] max-sm:h-11"
           render={<Link to="/backups" search={{ tab: "storage" }} />}
         >
-          Change on the Backups page
+          Manage on Backups
           <IconArrowRight className="size-4" />
         </Button>
       }
@@ -225,15 +225,15 @@ function AutoDeleteSection() {
         {rule.isLoading ? (
           <Skeleton className="h-12 w-full" />
         ) : rule.isError || !rule.data ? (
-          <p className="text-[12.5px] text-muted-foreground">
-            {errorText(rule.error, "Could not read the rule.")}
+          <p className="text-[13px] text-muted-foreground">
+            {errorText(rule.error, "Could not load the auto-delete rule.")}
           </p>
         ) : (
           <>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <span
                 className={cn(
-                  "rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold tracking-wide uppercase",
+                  "rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold tracking-wide uppercase",
                   on
                     ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                     : "border-border bg-muted/40 text-muted-foreground"
@@ -241,19 +241,19 @@ function AutoDeleteSection() {
               >
                 {on ? "On" : "Off"}
               </span>
-              <span className="text-[12.5px] text-muted-foreground">
+              <span className="text-[13.5px] text-foreground-2">
                 {on
                   ? rule.data.daily
-                    ? "Runs after each sync and once a day."
-                    : "Runs after each sync."
-                  : "Every version is kept until you delete it."}
+                    ? "Runs after sync/Explore backups and once every 24 hours."
+                    : "Runs only after a sync or Explore backup (daily run is off)."
+                  : "Off: backups are kept until deleted manually."}
               </span>
             </div>
-            <ul className="space-y-1.5 text-[13px]">
+            <ul className="space-y-1.5 text-[13.5px]">
               {words.map((line) => (
-                <li key={line} className="flex gap-2 text-pretty">
-                  <span aria-hidden className="mt-[7px] size-1 flex-none rounded-full bg-brand" />
-                  {line}
+                <li key={line} className="flex gap-2.5 text-pretty text-foreground/90">
+                  <span aria-hidden className="mt-[8px] size-1.5 flex-none rounded-full bg-brand" />
+                  <span>{line}</span>
                 </li>
               ))}
             </ul>

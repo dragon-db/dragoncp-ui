@@ -1,6 +1,14 @@
 import { memo, useCallback, useMemo, useState } from "react";
-import { IconChevronRight, IconFolderQuestion, IconListSearch } from "@tabler/icons-react";
+import {
+  IconChevronRight,
+  IconClockHour4,
+  IconFolderQuestion,
+  IconListSearch,
+  IconPinFilled,
+  IconSortDescending2,
+} from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
   SelectContent,
@@ -10,8 +18,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { FilterChips, ListSearch, type FilterChoice } from "@/components/layout/list-controls";
+import { ListSearch } from "@/components/layout/list-controls";
 import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
+import { SelectionBar } from "@/components/backups/delete-dialog";
 import { IndexCheckLine } from "@/components/backups/index-check";
 import { VersionLine } from "@/components/backups/index-bits";
 import { useBackupIndex } from "@/hooks/useBackups";
@@ -23,15 +32,24 @@ import { cn } from "@/lib/utils";
 import {
   LIBRARY_LABELS,
   LINK_GROUPS,
+  type BackupLibrary,
   type BackupsOverview,
   type IndexTally,
   type IndexVersion,
   type LinkGroup,
+  type SlotSort,
 } from "@/lib/backup-types";
 
 const ALL = "all";
-/** Small enough to show open: one look instead of a click per title. */
+const PINNED = "pinned";
 const OPEN_ALL_UNDER = 30;
+const TICK = "max-sm:after:-inset-2";
+
+export interface FocusTitleRequest {
+  library: BackupLibrary;
+  title: string;
+  seq: number;
+}
 
 interface TitleGroup {
   key: string;
@@ -39,12 +57,10 @@ interface TitleGroup {
   library: IndexVersion["library"];
   versions: IndexVersion[];
   size: number;
-  /** Versions in it with no clean place to go back to. */
   review: number;
 }
 
-/** Newest version first, so the title that changed last leads the list. */
-function byTitle(versions: IndexVersion[]): TitleGroup[] {
+function byTitle(versions: IndexVersion[], sort: SlotSort): TitleGroup[] {
   const groups = new Map<string, TitleGroup>();
   for (const version of versions) {
     const name = version.title_folder ?? version.title;
@@ -65,46 +81,60 @@ function byTitle(versions: IndexVersion[]): TitleGroup[] {
     group.size += version.total_size;
     if (version.link.group === "review") group.review += 1;
   }
-  return [...groups.values()];
+
+  const list = [...groups.values()];
+  if (sort === "size") {
+    list.sort((a, b) => b.size - a.size);
+    for (const group of list) {
+      group.versions = [...group.versions].sort((a, b) => b.total_size - a.total_size);
+    }
+  }
+  return list;
 }
 
-function chip(value: string, label: string, tally: IndexTally | undefined): FilterChoice {
-  return {
-    value,
-    label,
-    count: tally?.versions,
-    note: tally?.size ? formatBytes(tally.size) : undefined,
-  };
-}
+const GROUP_COUNT_TONE: Record<string, string> = {
+  "group:ok": "text-emerald-400",
+  "group:review": "text-amber-400",
+  "group:reclaim": "text-sky-300",
+  "group:unknown": "text-foreground-2",
+  [PINNED]: "text-brand-hover",
+};
 
 /**
- * Every kept file, and where it belongs in the library.
+ * Unified Backups browser (merged Library + Index):
  *
- * The Library tab answers "what can I put back for this episode". This one
- * answers the opposite: for each thing in Backups, which title, season,
- * episode and path it is, and whether it can still go back there.
+ * Every backup grouped by title with library switcher, status & Pinned pills,
+ * Newest/Largest sort, search, multi-select bulk restore/delete, and folder-sync check.
  */
 export function IndexView({
   overview,
+  initialFocus,
   onOpenVersion,
+  onRestoreVersions,
+  onDeleteVersions,
 }: {
-  /** The page's summary: the same counts, usually here before the list is. */
   overview: BackupsOverview | undefined;
+  /** Optional initial title filter when jumped to from the Storage largest-titles card. */
+  initialFocus?: FocusTitleRequest | null;
   onOpenVersion: (version: IndexVersion) => void;
+  onRestoreVersions: (captureIds: string[]) => void;
+  onDeleteVersions: (captureIds: string[]) => void;
 }) {
-  // One filter at a time, `group:ok` or `state:<id>`: the counts on the chips
-  // cover the whole index, so two at once would promise rows that are not there.
   const [filter, setFilter] = useState<string>(ALL);
-  const [library, setLibrary] = useState<string>(ALL);
-  const [search, setSearch] = useState("");
-  // Only titles a person opened or closed; the rest follow the size of the list.
-  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const [library, setLibrary] = useState<string>(initialFocus?.library ?? ALL);
+  const [sort, setSort] = useState<SlotSort>("recent");
+  const [search, setSearch] = useState(initialFocus?.title ?? "");
+  const [toggled, setToggled] = useState<Record<string, boolean>>(() =>
+    initialFocus ? { [`${initialFocus.library}/${initialFocus.title}`]: true } : {}
+  );
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const settledSearch = useDebouncedValue(search.trim());
 
   const index = useBackupIndex({
     library: library === ALL ? undefined : library,
     group: filter.startsWith("group:") ? (filter.slice(6) as LinkGroup) : undefined,
     state: filter.startsWith("state:") ? filter.slice(6) : undefined,
+    pinned: filter === PINNED,
     search: settledSearch || undefined,
   });
 
@@ -123,139 +153,309 @@ export function IndexView({
 
   const groupChips = useMemo(
     () => [
-      chip(ALL, "All", everything),
+      { value: ALL, label: "All", hint: "Show all backups", tally: everything },
       ...LINK_GROUPS.filter(
         (entry) => byGroup?.[entry.id]?.versions || filter === `group:${entry.id}`
-      ).map((entry) => chip(`group:${entry.id}`, entry.label, byGroup?.[entry.id])),
+      ).map((entry) => ({
+        value: `group:${entry.id}`,
+        label: entry.label,
+        hint: entry.hint,
+        tally: byGroup?.[entry.id],
+      })),
+      {
+        value: PINNED,
+        label: "Pinned",
+        hint: "Excluded from auto-delete",
+        tally: counts?.pinned ?? { versions: overview?.totals.pinned_count ?? 0, size: 0 },
+      },
     ],
-    [byGroup, everything, filter]
+    [byGroup, counts?.pinned, everything, filter, overview?.totals.pinned_count]
   );
 
-  const stateChips = useMemo(
-    () =>
-      (index.data?.states.states ?? [])
-        .filter((state) => byState?.[state.id]?.versions || filter === `state:${state.id}`)
-        .map((state) => chip(`state:${state.id}`, state.label, byState?.[state.id])),
-    [index.data?.states, byState, filter]
-  );
-  const stateItems = [
-    { value: ALL, label: "Any place in the library" },
-    ...stateChips.map((entry) => ({
-      value: entry.value,
-      label: `${entry.label} (${entry.count ?? 0}${entry.note ? `, ${entry.note}` : ""})`,
-    })),
-  ];
+  const stateItems = useMemo(() => {
+    const entries = (index.data?.states.states ?? []).filter(
+      (state) => byState?.[state.id]?.versions || filter === `state:${state.id}`
+    );
+    return [
+      { value: ALL, label: "Any restore status" },
+      ...entries.map((state) => {
+        const tally = byState?.[state.id];
+        const detail = tally
+          ? ` (${tally.versions}${tally.size ? ` · ${formatBytes(tally.size)}` : ""})`
+          : "";
+        return { value: `state:${state.id}`, label: `${state.label}${detail}` };
+      }),
+    ];
+  }, [index.data?.states, byState, filter]);
 
-  const libraryChips = useMemo(() => {
+  const libraryChoices = useMemo(() => {
     const tallies = counts?.by_library;
     const known = Object.entries(LIBRARY_LABELS).map(([id, label]) => ({
       value: id,
       label,
+      short: id === "shows" ? "Shows" : label,
       count:
         tallies?.[id]?.versions ??
         (counts ? 0 : overview?.libraries.find((entry) => entry.library === id)?.capture_count),
     }));
     return [
-      { value: ALL, label: "Every library" },
+      { value: ALL, label: "All", short: "All", count: undefined as number | undefined },
       ...known,
       ...(tallies?.none?.versions || library === "none"
-        ? [{ value: "none", label: "No library", count: tallies?.none?.versions ?? 0 }]
+        ? [
+            {
+              value: "none",
+              label: "No library",
+              short: "Other",
+              count: tallies?.none?.versions ?? 0,
+            },
+          ]
         : []),
     ];
   }, [counts, overview?.libraries, library]);
 
-  const groups = useMemo(() => byTitle(index.data?.versions ?? []), [index.data?.versions]);
+  const versions = useMemo(() => index.data?.versions ?? [], [index.data?.versions]);
+  const groups = useMemo(() => byTitle(versions, sort), [versions, sort]);
   const total = index.data?.total ?? 0;
-  const shown = index.data?.versions.length ?? 0;
+  const shown = versions.length;
   const openByDefault = shown <= OPEN_ALL_UNDER;
   const filtered = filter !== ALL || library !== ALL || Boolean(settledSearch);
+
+  // Only keep picked ids that exist in the currently visible result set.
+  const visibleMap = useMemo(
+    () => new Map(versions.map((version) => [version.capture_id, version])),
+    [versions]
+  );
+  const activePicked = useMemo(
+    () => [...picked].filter((id) => visibleMap.has(id)),
+    [picked, visibleMap]
+  );
+  const restorablePicked = useMemo(
+    () => activePicked.filter((id) => visibleMap.get(id)?.link.restorable !== false),
+    [activePicked, visibleMap]
+  );
 
   const toggle = useCallback(
     (key: string, open: boolean) => setToggled((current) => ({ ...current, [key]: open })),
     []
   );
 
+  const toggleOne = useCallback((captureId: string) => {
+    setPicked((current) => {
+      const next = new Set(current);
+      if (!next.delete(captureId)) next.add(captureId);
+      return next;
+    });
+  }, []);
+
+  const toggleGroup = useCallback((ids: string[]) => {
+    setPicked((current) => {
+      const next = new Set(current);
+      const allSelected = ids.every((id) => next.has(id));
+      for (const id of ids) {
+        if (allSelected) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
   function clearFilters() {
     setFilter(ALL);
     setLibrary(ALL);
     setSearch("");
+    setPicked(new Set());
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className={cn("flex flex-col gap-4", activePicked.length > 0 && "pb-20 lg:pb-0")}>
       <IndexCheckLine
         check={index.data?.check ?? overview?.links?.check}
         loading={index.isLoading}
       />
 
       <SectionCard
-        label="Index"
-        description="Every kept file, and where it belongs in the library."
+        label="Backups"
+        description="Every backup grouped by title, with its restore status. Open any row to compare, restore, pin or delete."
         toolbar={
-          <>
-            <div role="group" aria-label="Library" className="flex flex-wrap items-center gap-1">
-              <FilterChips choices={libraryChips} value={library} onChange={setLibrary} />
-            </div>
-            <ListSearch
-              value={search}
-              onChange={setSearch}
-              placeholder="Search title or file"
-              className="max-sm:h-11 sm:ml-auto"
-            />
-            <div
-              role="group"
-              aria-label="Can it go back"
-              className="flex w-full flex-wrap items-center gap-1"
-            >
-              <FilterChips choices={groupChips} value={filter} onChange={setFilter} />
-            </div>
-            {/* The full sentences are too long for a thumb-sized chip each. */}
-            <div
-              role="group"
-              aria-label="Where it goes back to"
-              className="hidden min-h-7 w-full flex-wrap items-center gap-1 sm:flex"
-            >
-              <FilterChips choices={stateChips} value={filter} onChange={setFilter} />
-            </div>
-            <div className="w-full sm:hidden">
-              <Select
-                items={stateItems}
-                value={filter.startsWith("state:") ? filter : ALL}
-                onValueChange={(next) => setFilter(String(next))}
+          <div className="flex w-full flex-col gap-2.5 py-0.5 sm:gap-3">
+            {/* Row 1: Library segmented switch + detailed state Select + Search + Sort */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2.5">
+              <div
+                role="group"
+                aria-label="Library"
+                className={cn(
+                  "grid h-11 w-full items-center divide-x divide-border overflow-hidden rounded-lg border border-border bg-well sm:inline-flex sm:h-9 sm:w-auto",
+                  libraryChoices.length >= 5 ? "grid-cols-5" : "grid-cols-4"
+                )}
               >
-                <SelectTrigger
-                  aria-label="Where it goes back to"
-                  className="w-full text-[13px] data-[size=default]:h-11"
+                {libraryChoices.map((choice) => {
+                  const active = library === choice.value;
+                  return (
+                    <button
+                      key={choice.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setLibrary(choice.value)}
+                      className={cn(
+                        "flex h-full flex-col items-center justify-center gap-0 px-1 text-[12px] leading-tight font-medium transition-colors sm:flex-row sm:gap-1.5 sm:px-3 sm:text-[13.5px]",
+                        active
+                          ? "bg-brand/15 text-brand-foreground"
+                          : "text-foreground-2 hover:bg-elevated hover:text-foreground"
+                      )}
+                    >
+                      <span className="sm:hidden">{choice.short}</span>
+                      <span className="hidden sm:inline">{choice.label}</span>
+                      {choice.count !== undefined && (
+                        <span
+                          className={cn(
+                            "font-mono text-[11px] tabular-nums sm:text-[12px]",
+                            active ? "text-brand-foreground/80" : "text-muted-foreground"
+                          )}
+                        >
+                          {choice.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {stateItems.length > 1 && (
+                <Select
+                  items={stateItems}
+                  value={filter.startsWith("state:") ? filter : ALL}
+                  onValueChange={(next) => setFilter(String(next))}
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {stateItems.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+                  <SelectTrigger
+                    aria-label="Filter by restore status"
+                    className="h-10 w-full bg-well text-[13.5px] sm:h-9 sm:w-60"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {stateItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value} className="text-[13.5px]">
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              )}
+
+              <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
+                <ListSearch
+                  value={search}
+                  onChange={setSearch}
+                  placeholder="Search title or file"
+                  className="h-10 min-w-0 flex-1 sm:h-9 sm:w-64 sm:flex-none"
+                />
+
+                <div
+                  role="group"
+                  aria-label="Sort order"
+                  className="inline-flex h-10 flex-none items-center divide-x divide-border overflow-hidden rounded-lg border border-border bg-well sm:h-9"
+                >
+                  {(
+                    [
+                      { id: "recent", label: "Newest", Icon: IconClockHour4 },
+                      { id: "size", label: "Largest", Icon: IconSortDescending2 },
+                    ] as const
+                  ).map((option) => {
+                    const active = sort === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSort(option.id)}
+                        title={
+                          option.id === "size"
+                            ? "Largest first — find what takes the most space"
+                            : "Most recently backed up first"
+                        }
+                        className={cn(
+                          "inline-flex h-full items-center gap-1.5 px-2.5 text-[13px] font-medium transition-colors sm:px-3 sm:text-[13.5px]",
+                          active
+                            ? "bg-brand/15 text-brand-foreground"
+                            : "text-foreground-2 hover:bg-elevated hover:text-foreground"
+                        )}
+                      >
+                        <option.Icon className="size-4" />
+                        <span className="hidden md:inline">{option.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          </>
+
+            {/* Row 2: Compact 2-col status grid on phones, inline pills on desktop */}
+            <div
+              role="group"
+              aria-label="Status"
+              className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2"
+            >
+              {groupChips.map((entry) => {
+                const active = filter === entry.value;
+                return (
+                  <button
+                    key={entry.value}
+                    type="button"
+                    aria-pressed={active}
+                    title={entry.hint}
+                    onClick={() => setFilter(entry.value)}
+                    className={cn(
+                      "flex min-h-10 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-[12.5px] leading-tight font-semibold transition-colors sm:inline-flex sm:min-h-0 sm:flex-row sm:items-center sm:gap-1.5 sm:rounded-full sm:px-3 sm:py-1.5 sm:text-[13px]",
+                      active
+                        ? "border-brand/45 bg-brand/15 text-brand-foreground"
+                        : "border-border bg-well/60 text-foreground-2 hover:bg-elevated hover:text-foreground"
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {entry.value === PINNED && <IconPinFilled className="size-3.5" />}
+                      <span>{entry.label}</span>
+                    </span>
+                    {entry.tally?.versions !== undefined && (
+                      <span
+                        className={cn(
+                          "font-mono text-[11.5px] tabular-nums sm:text-[12px]",
+                          active
+                            ? "text-brand-foreground/85"
+                            : (GROUP_COUNT_TONE[entry.value] ?? "text-muted-foreground")
+                        )}
+                      >
+                        {entry.tally.versions}
+                        {entry.tally.size > 0 && (
+                          <span className="text-muted-foreground">
+                            {" · "}
+                            {formatBytes(entry.tally.size)}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         }
       >
         {index.isLoading ? (
-          <div className="flex flex-col gap-2 p-4">
+          <div className="flex flex-col gap-2.5 p-4">
             {Array.from({ length: 8 }).map((_, row) => (
-              <Skeleton key={row} className="h-11 w-full" />
+              <Skeleton key={row} className="h-12 w-full rounded-lg" />
             ))}
           </div>
         ) : !index.data ? (
           <SectionEmpty
             icon={IconListSearch}
-            title="Could not load the index"
+            title="Could not load the backups"
             hint={errorText(index.error, "The server did not answer.")}
             action={
-              <Button variant="outline" onClick={() => index.refetch()} className="max-sm:h-11">
+              <Button variant="outline" onClick={() => index.refetch()} className="h-9 max-sm:h-11">
                 Try again
               </Button>
             }
@@ -263,15 +463,15 @@ export function IndexView({
         ) : groups.length === 0 ? (
           <SectionEmpty
             icon={IconListSearch}
-            title={filtered ? "No version matches" : "Nothing is kept yet"}
+            title={filtered ? "No backup matches" : "Nothing is backed up yet"}
             hint={
               filtered
                 ? "Try another filter or a shorter search."
-                : "Once a sync replaces a file, the old one is listed here."
+                : "Once a sync replaces a file, the old one appears here."
             }
             action={
               filtered && (
-                <Button variant="outline" onClick={clearFilters} className="max-sm:h-11">
+                <Button variant="outline" onClick={clearFilters} className="h-9 max-sm:h-11">
                   Show everything
                 </Button>
               )
@@ -279,33 +479,51 @@ export function IndexView({
           />
         ) : (
           <div className={cn(index.isPlaceholderData && "opacity-60")}>
-            <div className="flex flex-wrap items-center gap-x-2 border-b border-border/70 bg-muted/15 px-4 py-2 text-[11.5px] text-muted-foreground tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2 border-b border-border bg-well/60 px-4 py-2.5 text-[13px] text-foreground-2 tabular-nums">
               <span>
                 {filtered
-                  ? `${total} of ${plural(counts?.versions ?? total, "version")}`
-                  : plural(total, "version")}{" "}
+                  ? `${total} of ${plural(counts?.versions ?? total, "backup")}`
+                  : plural(total, "backup")}{" "}
                 in {plural(groups.length, "title")}
               </span>
-              <span className="ml-auto">newest first</span>
+              <span className="ml-auto text-muted-foreground">
+                {sort === "size" ? "Largest first" : "Newest first"}
+              </span>
             </div>
-            <ul className="divide-y divide-border/50">
+            <ul className="divide-y divide-border/60">
               {groups.map((group) => (
                 <TitleBlock
                   key={group.key}
                   group={group}
                   open={toggled[group.key] ?? openByDefault}
+                  picked={picked}
                   onToggle={toggle}
+                  onToggleOne={toggleOne}
+                  onToggleGroup={toggleGroup}
                   onOpenVersion={onOpenVersion}
                 />
               ))}
             </ul>
             {shown < total && (
-              <p className="border-t border-border/70 px-4 py-2.5 text-[12px] text-muted-foreground">
+              <p className="border-t border-border px-4 py-3 text-[13px] text-foreground-2">
                 Only the newest {shown} are listed. Search or filter to see the others.
               </p>
             )}
           </div>
         )}
+
+        <SelectionBar
+          count={activePicked.length}
+          noun="backup"
+          onRestore={
+            restorablePicked.length > 0 ? () => onRestoreVersions(restorablePicked) : undefined
+          }
+          restoreLabel={
+            restorablePicked.length === 1 ? "Restore 1" : `Restore ${restorablePicked.length}`
+          }
+          onDelete={() => onDeleteVersions(activePicked)}
+          onClear={() => setPicked(new Set())}
+        />
       </SectionCard>
     </div>
   );
@@ -314,55 +532,98 @@ export function IndexView({
 const TitleBlock = memo(function TitleBlock({
   group,
   open,
+  picked,
   onToggle,
+  onToggleOne,
+  onToggleGroup,
   onOpenVersion,
 }: {
   group: TitleGroup;
   open: boolean;
+  picked: Set<string>;
   onToggle: (key: string, open: boolean) => void;
+  onToggleOne: (captureId: string) => void;
+  onToggleGroup: (captureIds: string[]) => void;
   onOpenVersion: (version: IndexVersion) => void;
 }) {
+  const ids = useMemo(() => group.versions.map((v) => v.capture_id), [group.versions]);
+  const selectedInGroup = ids.filter((id) => picked.has(id)).length;
+  const allSelected = ids.length > 0 && selectedInGroup === ids.length;
+  const someSelected = selectedInGroup > 0 && !allSelected;
+
   return (
     <li>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => onToggle(group.key, !open)}
-        className="flex min-h-11 w-full items-start gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+      <div
+        className={cn(
+          "flex items-center transition-colors",
+          selectedInGroup > 0 ? "bg-brand/[0.06]" : "hover:bg-elevated/60"
+        )}
       >
-        <IconChevronRight
-          className={cn(
-            "mt-0.5 size-4 flex-none text-muted-foreground transition-transform",
-            open && "rotate-90"
-          )}
-        />
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span className="min-w-0 text-[13px] font-medium break-words">{group.name}</span>
-          {group.library ? (
-            <span className="flex-none rounded-[5px] border border-border bg-black/30 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
-              {LIBRARY_LABELS[group.library]}
+        <div className="flex items-center py-3 pr-1 pl-3.5 sm:pl-4">
+          <Checkbox
+            checked={allSelected}
+            indeterminate={someSelected}
+            onCheckedChange={() => onToggleGroup(ids)}
+            aria-label={`Select all backups of ${group.name}`}
+            className={TICK}
+          />
+        </div>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => onToggle(group.key, !open)}
+          className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 py-3 pr-4 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset sm:gap-3"
+        >
+          <IconChevronRight
+            className={cn(
+              "size-4 flex-none text-muted-foreground transition-transform",
+              open && "rotate-90 text-foreground"
+            )}
+          />
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="min-w-0 text-[15px] font-semibold break-words text-foreground">
+              {group.name}
             </span>
-          ) : (
-            !group.key && <IconFolderQuestion className="size-4 flex-none text-amber-400" />
-          )}
-          {group.review > 0 && (
-            <span className="flex-none text-[11.5px] text-amber-300">
-              {group.review} worth a look
-            </span>
-          )}
-        </span>
-        <span className="flex flex-none flex-col items-end gap-x-3 pt-0.5 font-mono text-[11px] text-muted-foreground tabular-nums sm:flex-row">
-          <span>{plural(group.versions.length, "version")}</span>
-          <span className="sm:w-16 sm:text-right">{formatBytes(group.size)}</span>
-        </span>
-      </button>
+            {group.library ? (
+              <span className="flex-none rounded-md border border-border bg-well px-2 py-0.5 text-[11.5px] font-semibold text-foreground-2">
+                {LIBRARY_LABELS[group.library]}
+              </span>
+            ) : (
+              !group.key && <IconFolderQuestion className="size-4 flex-none text-amber-400" />
+            )}
+            {group.review > 0 && (
+              <span className="flex-none rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[12px] font-semibold text-amber-300">
+                {group.review} needs review
+              </span>
+            )}
+          </span>
+          <span className="flex flex-none flex-col items-end gap-x-4 font-mono text-[13px] text-foreground-2 tabular-nums sm:flex-row">
+            <span>{plural(group.versions.length, "backup")}</span>
+            <span className="sm:w-20 sm:text-right">{formatBytes(group.size)}</span>
+          </span>
+        </button>
+      </div>
       {open && (
-        <ul className="divide-y divide-border/40 border-t border-border/40 bg-background/40 sm:pl-6">
-          {group.versions.map((version) => (
-            <li key={version.capture_id}>
-              <VersionLine version={version} onOpen={onOpenVersion} underTitle />
-            </li>
-          ))}
+        <ul className="divide-y divide-border/50 border-t border-border/60 bg-background/50 sm:pl-6">
+          {group.versions.map((version) => {
+            const checked = picked.has(version.capture_id);
+            return (
+              <li
+                key={version.capture_id}
+                className={cn("flex items-stretch transition-colors", checked && "bg-brand/[0.07]")}
+              >
+                <div className="flex items-start pt-4 pl-3.5 sm:pl-4 lg:items-center lg:pt-0">
+                  <Checkbox
+                    checked={checked}
+                    onCheckedChange={() => onToggleOne(version.capture_id)}
+                    aria-label={`Select ${version.display}`}
+                    className={TICK}
+                  />
+                </div>
+                <VersionLine version={version} onOpen={onOpenVersion} underTitle />
+              </li>
+            );
+          })}
         </ul>
       )}
     </li>

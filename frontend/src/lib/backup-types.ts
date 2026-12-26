@@ -493,6 +493,8 @@ export interface BackupIndex {
     versions: number;
     files: number;
     size: number;
+    /** The versions auto-delete never removes. */
+    pinned: IndexTally;
     by_state: Record<string, IndexTally>;
     by_group: Partial<Record<LinkGroup, IndexTally>>;
     by_library: Record<string, IndexTally>;
@@ -989,12 +991,20 @@ export const LIBRARY_LABELS: Record<BackupLibrary, string> = {
   anime: "Anime",
 };
 
-/** The four groups a kept version can be in, in the order the chips show them. */
-export const LINK_GROUPS: Array<{ id: LinkGroup; label: string }> = [
-  { id: "ok", label: "Can go back" },
-  { id: "review", label: "Worth a look" },
-  { id: "reclaim", label: "Saves nothing" },
-  { id: "unknown", label: "Cannot be judged" },
+/** The four restore-status groups shown as filter chips on Backups. */
+export const LINK_GROUPS: Array<{ id: LinkGroup; label: string; hint: string }> = [
+  { id: "ok", label: "Restorable", hint: "Has a valid library target and can be restored." },
+  {
+    id: "review",
+    label: "Needs review",
+    hint: "Missing target, unmatched title, or non-video backup requiring an admin decision.",
+  },
+  {
+    id: "reclaim",
+    label: "Duplicate",
+    hint: "Identical to the file currently in the library — safe to delete.",
+  },
+  { id: "unknown", label: "Unchecked", hint: "Library disk could not be read to verify status." },
 ];
 
 /**

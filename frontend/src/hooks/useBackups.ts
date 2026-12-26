@@ -59,13 +59,16 @@ export function useBackupsOverview() {
   });
 }
 
-export function useBackupTitles(library?: BackupLibrary) {
+/** With `pinned`, only the titles that hold a pinned version. */
+export function useBackupTitles(library?: BackupLibrary, pinned = false) {
   return useQuery({
-    queryKey: [KEY, "titles", library ?? "all"],
+    queryKey: [KEY, "titles", library ?? "all", pinned],
     queryFn: async () => {
-      const params = library ? `?library=${encodeURIComponent(library)}` : "";
+      const params = new URLSearchParams();
+      if (library) params.set("library", library);
+      if (pinned) params.set("pinned", "1");
       const response = await api.get<{ status: string; titles: TitleSummary[] }>(
-        `/backups/titles${params}`
+        `/backups/titles?${params}`
       );
       return response.data.titles;
     },
@@ -94,10 +97,21 @@ export function useBackupSlots(filters: {
   limit?: number;
   offset?: number;
   sort?: SlotSort;
+  /** Only the movies and episodes that hold a pinned version. */
+  pinned?: boolean;
 }) {
-  const { library, title, season, search, limit = 200, offset = 0, sort = "recent" } = filters;
+  const {
+    library,
+    title,
+    season,
+    search,
+    limit = 200,
+    offset = 0,
+    sort = "recent",
+    pinned = false,
+  } = filters;
   return useQuery({
-    queryKey: [KEY, "slots", library, title, season, search, limit, offset, sort],
+    queryKey: [KEY, "slots", library, title, season, search, limit, offset, sort, pinned],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (library) params.set("library", library);
@@ -107,6 +121,7 @@ export function useBackupSlots(filters: {
       params.set("limit", String(limit));
       params.set("offset", String(offset));
       params.set("sort", sort);
+      if (pinned) params.set("pinned", "1");
 
       const response = await api.get<{
         status: string;
@@ -551,6 +566,7 @@ export interface IndexFilters {
   group?: LinkGroup;
   state?: string;
   search?: string;
+  pinned?: boolean;
 }
 
 /**
@@ -559,19 +575,21 @@ export interface IndexFilters {
  * Asks for the server's largest page: the list is grouped by title, and a page
  * that ends inside a title would show it with too few versions.
  */
-export function useBackupIndex(filters: IndexFilters) {
-  const { library, group, state, search } = filters;
+export function useBackupIndex(filters: IndexFilters, enabled = true) {
+  const { library, group, state, search, pinned = false } = filters;
   return useQuery({
-    queryKey: [KEY, "index", library, group, state, search],
+    queryKey: [KEY, "index", library, group, state, search, pinned],
     queryFn: async () => {
       const params = new URLSearchParams({ limit: "2000" });
       if (library) params.set("library", library);
       if (group) params.set("group", group);
       if (state) params.set("state", state);
       if (search) params.set("search", search);
+      if (pinned) params.set("pinned", "1");
       const response = await api.get<{ status: string } & BackupIndex>(`/backups/index?${params}`);
       return response.data;
     },
+    enabled,
     placeholderData: keepPreviousData,
   });
 }

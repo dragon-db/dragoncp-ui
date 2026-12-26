@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import {
   IconAdjustments,
+  IconAlertTriangle,
   IconArrowBackUp,
   IconCheck,
   IconCircleDashed,
@@ -18,7 +19,6 @@ import {
   IconShieldExclamation,
   IconTool,
   IconTrash,
-  IconAlertTriangle,
 } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { TONE_BADGE } from "@/lib/pipeline";
@@ -43,7 +43,7 @@ const KIND_ICON: Record<string, Icon> = {
   leftovers: IconEraser,
 };
 
-/** What asked for a run, as the same quiet chip a sync's kind gets. */
+/** What asked for a run, as a clean readable chip. */
 export function BackupKindBadge({
   kind,
   label,
@@ -57,11 +57,11 @@ export function BackupKindBadge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-border bg-black/30 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase",
+        "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-well px-2 py-0.5 text-[11.5px] font-semibold tracking-wide text-foreground-2 uppercase",
         className
       )}
     >
-      <Glyph className="size-[11px]" />
+      <Glyph className="size-3.5" />
       {label}
     </span>
   );
@@ -92,12 +92,12 @@ export function BackupStateBadge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase",
+        "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold tracking-wide uppercase",
         TONE_BADGE[BACKUP_STATE_TONE[state] ?? "muted"],
         className
       )}
     >
-      <Glyph className={cn("size-3", state === "running" && "animate-spin")} />
+      <Glyph className={cn("size-3.5", state === "running" && "animate-spin")} />
       {label}
     </span>
   );

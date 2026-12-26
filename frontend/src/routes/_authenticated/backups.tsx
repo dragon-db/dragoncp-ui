@@ -1,8 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { BackupsPage } from "@/components/pages/backups";
 
-const TABS = ["library", "index", "review", "runs", "storage", "history"] as const;
-type BackupsTab = (typeof TABS)[number];
+const TABS = ["backups", "review", "runs", "storage", "history"] as const;
+export type BackupsTab = (typeof TABS)[number];
+
+function parseTab(raw: unknown): BackupsTab | undefined {
+  if (raw === "library" || raw === "index") return "backups";
+  return TABS.includes(raw as BackupsTab) ? (raw as BackupsTab) : undefined;
+}
 
 /**
  * `?tab=storage` opens the page on that tab, and `?run=<run id>` opens one
@@ -11,7 +16,7 @@ type BackupsTab = (typeof TABS)[number];
  */
 export const Route = createFileRoute("/_authenticated/backups")({
   validateSearch: (search: Record<string, unknown>): { tab?: BackupsTab; run?: string } => ({
-    tab: TABS.includes(search.tab as BackupsTab) ? (search.tab as BackupsTab) : undefined,
+    tab: parseTab(search.tab),
     run: typeof search.run === "string" && search.run ? search.run : undefined,
   }),
   component: BackupsPage,

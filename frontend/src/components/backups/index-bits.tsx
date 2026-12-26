@@ -22,26 +22,25 @@ const GROUP_LOOK: Record<
   LinkGroup,
   { icon: ComponentType<{ className?: string }>; badge: string; text: string }
 > = {
-  // Most versions are fine, so fine is a quiet line and not a pill.
   ok: {
     icon: IconCircleCheck,
-    badge: "border-transparent px-0 text-muted-foreground [&>svg]:text-emerald-400",
+    badge: "border-transparent px-0 text-foreground-2 [&>svg]:text-emerald-400",
     text: "text-emerald-400",
   },
   review: {
     icon: IconAlertTriangle,
-    badge: "border-amber-500/40 bg-amber-500/15 px-2 text-amber-300",
+    badge: "border-amber-500/40 bg-amber-500/15 px-2.5 text-amber-300",
     text: "text-amber-400",
   },
   reclaim: {
     icon: IconCopyCheck,
-    badge: "border-sky-500/40 bg-sky-500/10 px-2 text-sky-300",
+    badge: "border-sky-500/40 bg-sky-500/12 px-2.5 text-sky-300",
     text: "text-sky-300",
   },
   unknown: {
     icon: IconHelpCircle,
-    badge: "border-border bg-muted/40 px-2 text-muted-foreground",
-    text: "text-muted-foreground",
+    badge: "border-border bg-elevated px-2.5 text-foreground-2",
+    text: "text-foreground-2",
   },
 };
 
@@ -58,26 +57,24 @@ export function LinkBadge({
   className,
 }: {
   link: Pick<VersionLink, "group" | "label" | "explain">;
-  /** Show the full sentence on hover, where it is not written beside the badge. */
   hint?: boolean;
   className?: string;
 }) {
   const look = GROUP_LOOK[link.group] ?? GROUP_LOOK.unknown;
   const classes = cn(
-    "inline-flex max-w-full items-center gap-1.5 rounded-md border py-0.5 text-left text-[11.5px] leading-snug",
+    "inline-flex max-w-full items-center gap-1.5 rounded-md border py-0.5 text-left text-[13px] leading-snug font-medium",
     look.badge,
     className
   );
   const body = (
     <>
-      <look.icon className="size-3.5 flex-none" />
+      <look.icon className="size-4 flex-none" />
       <span className="min-w-0">{link.label}</span>
     </>
   );
   if (!hint) return <span className={classes}>{body}</span>;
   return (
     <Tooltip>
-      {/* A span: the row around it is already the button. */}
       <TooltipTrigger render={<span />} className={classes}>
         {body}
       </TooltipTrigger>
@@ -86,12 +83,10 @@ export function LinkBadge({
   );
 }
 
-/** The file a version is about: its video, or the first file it holds. */
 function mainFile(version: IndexVersion): string | null {
   return (version.files.find((file) => file.is_media) ?? version.files[0])?.name ?? null;
 }
 
-/** "S01E02" under its title's heading; the whole name everywhere else. */
 function shortName(version: IndexVersion): string {
   if (version.kind === "extras") return "Artwork and info files";
   const prefix = `${version.title} — `;
@@ -101,8 +96,7 @@ function shortName(version: IndexVersion): string {
 }
 
 /**
- * One kept version as a row: what it is, when and why it was kept, whether it
- * can go back, and its size. Stacks into a card on a phone.
+ * One kept version as a readable row on Index and Review.
  */
 export function VersionLine({
   version,
@@ -111,7 +105,6 @@ export function VersionLine({
 }: {
   version: IndexVersion;
   onOpen: (version: IndexVersion) => void;
-  /** The row sits under its title's heading, so it does not repeat the title. */
   underTitle?: boolean;
 }) {
   const file = mainFile(version);
@@ -120,45 +113,54 @@ export function VersionLine({
       type="button"
       onClick={() => onOpen(version)}
       className={cn(
-        "grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
+        "grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_1.25rem] items-center gap-x-3.5 gap-y-1.5 px-4 py-3 text-left transition-colors hover:bg-elevated/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
         underTitle
-          ? "lg:grid-cols-[minmax(0,1fr)_12rem_17rem_4.5rem_1rem]"
-          : "lg:grid-cols-[minmax(0,1fr)_12rem_4.5rem_1rem]"
+          ? "lg:grid-cols-[minmax(0,1fr)_13rem_18rem_5.5rem_1.25rem]"
+          : "lg:grid-cols-[minmax(0,1fr)_13.5rem_5.5rem_1.25rem]"
       )}
     >
       <span className="min-w-0">
-        <span className="block text-[13px] font-medium break-words">
+        <span className="block text-[14.5px] font-semibold break-words text-foreground">
           {underTitle ? shortName(version) : version.display}
           {version.pinned && (
-            <IconPinFilled className="ml-2 inline size-3 text-brand" aria-label="Pinned" />
+            <IconPinFilled className="ml-2 inline size-3.5 text-brand-hover" aria-label="Pinned" />
           )}
         </span>
         {file && (
           <span
             title={file}
-            className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground"
+            className="mt-0.5 hidden truncate font-mono text-[12.5px] text-foreground-2 lg:block"
           >
             {file}
           </span>
         )}
       </span>
 
-      <span className="self-start pt-0.5 text-right font-mono text-[11px] text-muted-foreground tabular-nums lg:order-3 lg:self-center lg:pt-0">
+      <span className="self-start pt-0.5 text-right font-mono text-[13px] font-medium whitespace-nowrap text-foreground-2 tabular-nums lg:order-3 lg:self-center lg:pt-0">
         {formatBytes(version.total_size)}
       </span>
-      <IconChevronRight className="size-4 self-start text-muted-foreground/60 lg:order-4 lg:self-center" />
+      <IconChevronRight className="size-4 self-start text-muted-foreground lg:order-4 lg:self-center" />
 
-      <span className="col-span-3 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-muted-foreground lg:order-1 lg:col-span-1 lg:flex-col lg:items-start">
+      {file && (
+        <span
+          title={file}
+          className="col-span-3 block truncate font-mono text-[12.5px] text-foreground-2 lg:hidden"
+        >
+          {file}
+        </span>
+      )}
+
+      <span className="col-span-3 flex flex-wrap items-center gap-x-2 text-[13px] text-foreground-2 lg:order-1 lg:col-span-1 lg:flex-col lg:items-start">
         <span className="tabular-nums">
           {!underTitle && version.library && (
             <span className="lg:hidden">{LIBRARY_LABELS[version.library]} · </span>
           )}
           {dateTime(version.captured_at, { year: "auto" }) || "—"}
         </span>
-        <span aria-hidden className="opacity-50 lg:hidden">
+        <span aria-hidden className="opacity-45 lg:hidden">
           ·
         </span>
-        <span>{version.reason_label}</span>
+        <span className="text-muted-foreground">{version.reason_label}</span>
       </span>
 
       {underTitle && (

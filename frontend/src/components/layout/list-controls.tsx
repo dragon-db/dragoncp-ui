@@ -96,18 +96,18 @@ export function FilterChips({
             onClick={() => onChange(choice.value)}
             className={cn(
               // 44px tall on a phone: a thumb, not a pointer, picks the filter.
-              "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors max-sm:min-h-11",
+              "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[13px] font-semibold transition-colors max-sm:min-h-11",
               selected
                 ? "border-brand/35 bg-brand/15 text-brand-foreground"
-                : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                : "border-transparent text-foreground-2 hover:bg-muted/60 hover:text-foreground"
             )}
           >
             {choice.label}
             {choice.count != null && (
               <span
                 className={cn(
-                  "font-mono text-[10.5px] tabular-nums",
-                  selected ? "text-brand-foreground/70" : "text-muted-foreground/60"
+                  "font-mono text-[12px] tabular-nums",
+                  selected ? "text-brand-foreground/80" : "text-muted-foreground"
                 )}
               >
                 {choice.count}

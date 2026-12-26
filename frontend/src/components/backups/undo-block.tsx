@@ -8,12 +8,10 @@ import { cn } from "@/lib/utils";
 import type { UndoAnswer, UndoState, WatchingStream } from "@/lib/backup-types";
 
 /**
- * Undo for a restore, wherever a restore is shown: its run, and the kept
- * versions of a title in Explore. A single part, so the offer, the "someone is
- * watching" refusal and the reason it is gone read the same in both places.
+ * Undo for a restore, shared between the Run pop-up and Explore's kept-versions
+ * pop-up.
  */
 
-/** A restore's Undo: the button while it is possible, the reason once it is not. */
 export function UndoBlock({
   runId,
   state,
@@ -21,13 +19,10 @@ export function UndoBlock({
   onDone,
   quietWhenGone = false,
 }: {
-  /** The restore this would undo. */
   runId: string;
   state: UndoState;
   onOpenRun?: (runId: string) => void;
-  /** Called once the undo has run (or been rehearsed). */
   onDone?: (answer: UndoAnswer) => void;
-  /** Draw nothing when undo is not possible, instead of the reason. */
   quietWhenGone?: boolean;
 }) {
   const undo = useUndoRestore();
@@ -38,8 +33,8 @@ export function UndoBlock({
     if (quietWhenGone) return null;
     return (
       <LinkedRun
-        text="This restore was undone. Every file is back where it was before it."
-        action={onOpenRun ? "See the undo" : undefined}
+        text="Restore undone — files returned to their prior locations."
+        action={onOpenRun ? "View undo run" : undefined}
         onClick={() => onOpenRun?.(state.undone_by!)}
       />
     );
@@ -70,22 +65,22 @@ export function UndoBlock({
   if (!state.available) {
     if (quietWhenGone) return null;
     return (
-      <div className="flex items-start gap-2.5 rounded-xl border border-border bg-card px-4 py-3 text-[12.5px]">
-        <IconArrowBackUp className="mt-px size-4 flex-none text-muted-foreground" />
+      <div className="flex items-start gap-2.5 rounded-xl border border-border bg-well/60 px-4 py-3 text-[13.5px]">
+        <IconArrowBackUp className="mt-0.5 size-4 flex-none text-foreground-2" />
         <div>
-          <div className="font-medium">Undo is not possible any more</div>
-          <p className="text-muted-foreground">{state.reason}</p>
+          <div className="font-semibold text-foreground">Undo unavailable</div>
+          <p className="mt-0.5 text-foreground-2">{state.reason}</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="rounded-xl border border-brand/35 bg-brand/[0.07] px-4 py-3 text-[12.5px]">
+    <div className="rounded-xl border border-brand/35 bg-brand/[0.08] px-4 py-3.5 text-[13.5px]">
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1">
-          <div className="font-medium">This restore can be undone</div>
-          <p className="text-muted-foreground">
+          <div className="font-semibold text-foreground">Restore can be undone</div>
+          <p className="mt-0.5 text-foreground-2">
             {state.returns ?? 0} file{state.returns === 1 ? " goes" : "s go"} back to Backups
             {state.comes_back
               ? `, and ${state.comes_back} return${state.comes_back === 1 ? "s" : ""} to the library`
@@ -98,7 +93,7 @@ export function UndoBlock({
           variant={watching ? "destructive" : "default"}
           disabled={undo.isPending}
           onClick={() => start(Boolean(watching))}
-          className="max-sm:h-11"
+          className="h-9 text-[13.5px] max-sm:h-11"
         >
           <IconArrowBackUp className="size-4" />
           {undo.isPending ? "Undoing…" : watching ? "Undo anyway" : "Undo this restore"}
@@ -108,14 +103,14 @@ export function UndoBlock({
         <p
           role="alert"
           className={cn(
-            "mt-2 flex items-start gap-2",
+            "mt-2.5 flex items-start gap-2 text-[13px]",
             watching ? "text-amber-300" : "text-rose-300"
           )}
         >
           {watching ? (
-            <IconEye className="mt-px size-4 flex-none" />
+            <IconEye className="mt-0.5 size-4 flex-none" />
           ) : (
-            <IconAlertTriangle className="mt-px size-4 flex-none" />
+            <IconAlertTriangle className="mt-0.5 size-4 flex-none" />
           )}
           <span className="text-pretty">{refusal}</span>
         </p>
@@ -134,11 +129,16 @@ export function LinkedRun({
   onClick: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 text-[12.5px]">
-      <IconArrowBackUp className="size-4 flex-none text-muted-foreground" />
-      <p className="min-w-0 flex-1 text-pretty">{text}</p>
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-well/60 px-4 py-3 text-[13.5px]">
+      <IconArrowBackUp className="size-4 flex-none text-foreground-2" />
+      <p className="min-w-0 flex-1 text-pretty text-foreground">{text}</p>
       {action && (
-        <Button size="sm" variant="outline" onClick={onClick} className="max-sm:h-11">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={onClick}
+          className="h-9 text-[13.5px] max-sm:h-11"
+        >
           {action}
         </Button>
       )}

@@ -101,18 +101,18 @@ export function FullPath({
   return (
     <div className={cn("min-w-0", className)}>
       {label && (
-        <div className="mb-1 font-mono text-[9.5px] tracking-[0.14em] text-muted-foreground uppercase">
+        <div className="mb-1 font-mono text-[11px] font-semibold tracking-[0.1em] text-foreground-2 uppercase">
           {label}
         </div>
       )}
-      <div className="flex min-w-0 items-start gap-1.5">
-        <code className="min-w-0 flex-1 font-mono text-[11.5px] leading-[1.5] break-all whitespace-pre-wrap">
-          {dir && <span className="text-muted-foreground/70">{dir}</span>}
+      <div className="flex min-w-0 items-start gap-2">
+        <code className="min-w-0 flex-1 font-mono text-[13px] leading-[1.55] break-all whitespace-pre-wrap">
+          {dir && <span className="text-muted-foreground">{dir}</span>}
           <span className={cn("font-semibold", nameTone)}>{name}</span>
         </code>
         {copyable && <CopyButton value={value} />}
       </div>
-      {meta && <div className="mt-0.5 text-[11px] text-muted-foreground">{meta}</div>}
+      {meta && <div className="mt-1 text-[13px] text-foreground-2">{meta}</div>}
     </div>
   );
 }
@@ -130,8 +130,8 @@ export function FullName({
   return (
     <span
       className={cn(
-        "min-w-0 text-[12.5px] leading-snug font-medium break-all",
-        muted ? "text-muted-foreground" : "text-foreground",
+        "min-w-0 text-[14px] leading-snug font-medium break-all",
+        muted ? "text-foreground-2" : "text-foreground",
         className
       )}
     >

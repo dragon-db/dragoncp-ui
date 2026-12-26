@@ -41,9 +41,9 @@ export function stageStrip(
 /** The states a run can be filtered by, in the order the chips show them. */
 export const RUN_STATE_FILTERS = [
   { value: "all", label: "All", states: [] as string[] },
-  { value: "live", label: "Working", states: ["waiting", "running"] },
-  { value: "completed", label: "Done", states: ["completed"] },
-  { value: "trouble", label: "Needs a look", states: ["partial", "failed", "interrupted"] },
-  { value: "refused", label: "Stopped", states: ["refused"] },
+  { value: "live", label: "Running", states: ["waiting", "running"] },
+  { value: "completed", label: "Completed", states: ["completed"] },
+  { value: "trouble", label: "Errors", states: ["partial", "failed", "interrupted"] },
+  { value: "refused", label: "Refused", states: ["refused"] },
   { value: "rehearsed", label: "Rehearsed", states: ["rehearsed"] },
 ] as const;

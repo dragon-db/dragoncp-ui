@@ -376,10 +376,26 @@ export function percentChange(change: number): string {
   return `${whole}% ${change < 0 ? "lower" : "higher"}`;
 }
 
+export interface CompareLabels {
+  /** Possessive/noun for the baseline file (e.g. "yours" or "the library copy"). */
+  base: string;
+  /** Noun for the candidate file, mid-sentence (e.g. "the remote copy" or "the kept version"). */
+  other: string;
+  /** Capitalised noun for the candidate file, sentence start. */
+  otherCap: string;
+}
+
+const DEFAULT_LABELS: CompareLabels = {
+  base: "yours",
+  other: "the remote copy",
+  otherCap: "The remote copy",
+};
+
 function bitrateSentence(
   change: BitrateChange,
   local: MediaInfo,
-  remote: MediaInfo
+  remote: MediaInfo,
+  labels: CompareLabels = DEFAULT_LABELS
 ): Difference | null {
   if (Math.abs(change.change) < BITRATE_STEP) return null;
   const about = change.estimated ? "about " : "";
@@ -393,7 +409,7 @@ function bitrateSentence(
     if (tone !== "neutral")
       return {
         tone,
-        text: `${lower ? "Less" : "More"} picture data: the remote copy's video is ${r}, yours is ${l} (${pct}).`,
+        text: `${lower ? "Less" : "More"} picture data: ${labels.other}'s video is ${r}, ${labels.base} is ${l} (${pct}).`,
       };
     if (change.unlike === "resolution") {
       const rr = resolutionLabel(
@@ -403,19 +419,19 @@ function bitrateSentence(
       const lr = resolutionLabel(mainVideo(local)?.width ?? null, mainVideo(local)?.height ?? null);
       return {
         tone,
-        text: `Video bitrate: the remote copy is ${r} at ${rr ?? "its size"}, yours is ${l} at ${lr ?? "its size"}.`,
+        text: `Video bitrate: ${labels.other} is ${r} at ${rr ?? "its size"}, ${labels.base} is ${l} at ${lr ?? "its size"}.`,
       };
     }
     return {
       tone,
-      text: `Video bitrate: the remote copy is ${r}, yours is ${l} (${pct}). Different video formats, so not like for like.`,
+      text: `Video bitrate: ${labels.other} is ${r}, ${labels.base} is ${l} (${pct}). Different video formats, so not like for like.`,
     };
   }
 
   if (tone !== "neutral")
     return {
       tone,
-      text: `${lower ? "Less" : "More"} data overall: the remote copy averages ${r}, yours ${l} (${pct}).`,
+      text: `${lower ? "Less" : "More"} data overall: ${labels.other} averages ${r}, ${labels.base} ${l} (${pct}).`,
     };
   const why =
     change.unlike === "tracks"
@@ -425,7 +441,7 @@ function bitrateSentence(
         : "Different video formats";
   return {
     tone,
-    text: `Overall bitrate: the remote copy averages ${r}, yours ${l} (${pct}). ${why}, so not like for like.`,
+    text: `Overall bitrate: ${labels.other} averages ${r}, ${labels.base} ${l} (${pct}). ${why}, so not like for like.`,
   };
 }
 
@@ -447,7 +463,11 @@ function bestAudio(info: MediaInfo): Map<string | null, MediaTrack> {
 /** Sound with a quarter less data, same language and channels, is a thinner encode. */
 const AUDIO_STEP = 0.25;
 
-function audioBitrateSentences(local: MediaInfo, remote: MediaInfo): Difference[] {
+function audioBitrateSentences(
+  local: MediaInfo,
+  remote: MediaInfo,
+  labels: CompareLabels = DEFAULT_LABELS
+): Difference[] {
   const out: Difference[] = [];
   const theirs = bestAudio(remote);
   for (const [key, mine] of bestAudio(local)) {
@@ -463,7 +483,7 @@ function audioBitrateSentences(local: MediaInfo, remote: MediaInfo): Difference[
     const l = named(mine, formatBitrate(mine.bitrate)!);
     out.push({
       tone: change < 0 ? "worse" : "better",
-      text: `${nameOf(key)} audio has ${change < 0 ? "less" : "more"} data: the remote copy is ${r}, yours is ${l}.`,
+      text: `${nameOf(key)} audio has ${change < 0 ? "less" : "more"} data: ${labels.other} is ${r}, ${labels.base} is ${l}.`,
     });
   }
   return out;
@@ -530,7 +550,8 @@ export function compareCopies(
   local: MediaInfo,
   remote: MediaInfo,
   localSize: number | null = null,
-  remoteSize: number | null = null
+  remoteSize: number | null = null,
+  labels: CompareLabels = DEFAULT_LABELS
 ): Difference[] {
   const out: Difference[] = [];
 
@@ -544,29 +565,35 @@ export function compareCopies(
     if (lr && rr && delta > 0)
       out.push({
         tone: "better",
-        text: `Sharper picture: the remote copy is ${rr}, yours is ${lr}.`,
+        text: `Sharper picture: ${labels.other} is ${rr}, ${labels.base} is ${lr}.`,
       });
     if (lr && rr && delta < 0)
       out.push({
         tone: "worse",
-        text: `Lower resolution: the remote copy is ${rr}, yours is ${lr}.`,
+        text: `Lower resolution: ${labels.other} is ${rr}, ${labels.base} is ${lr}.`,
       });
     if (rv.hdr && !lv.hdr)
-      out.push({ tone: "better", text: `The remote copy is ${rv.hdr}; yours is not HDR.` });
+      out.push({
+        tone: "better",
+        text: `${labels.otherCap} is ${rv.hdr}; ${labels.base} is not HDR.`,
+      });
     else if (lv.hdr && !rv.hdr)
-      out.push({ tone: "worse", text: `The remote copy is not HDR; yours is ${lv.hdr}.` });
+      out.push({
+        tone: "worse",
+        text: `${labels.otherCap} is not HDR; ${labels.base} is ${lv.hdr}.`,
+      });
     else if (lv.hdr && rv.hdr && lv.hdr !== rv.hdr)
       out.push({
         tone: "neutral",
-        text: `HDR differs: the remote copy is ${rv.hdr}, yours is ${lv.hdr}.`,
+        text: `HDR differs: ${labels.other} is ${rv.hdr}, ${labels.base} is ${lv.hdr}.`,
       });
     if (lv.format && rv.format && lv.format !== rv.format)
       out.push({
         tone: "neutral",
-        text: `Different video format: the remote copy is ${rv.format}, yours is ${lv.format}.`,
+        text: `Different video format: ${labels.other} is ${rv.format}, ${labels.base} is ${lv.format}.`,
       });
   } else if (lv && !rv) {
-    out.push({ tone: "worse", text: "The remote copy has no picture track." });
+    out.push({ tone: "worse", text: `${labels.otherCap} has no picture track.` });
   }
 
   // How much data the picture (or the whole file) gets.
@@ -576,7 +603,7 @@ export function compareCopies(
     remote,
     bitrateSplit(remote, remoteSize)
   );
-  const rateLine = rate && bitrateSentence(rate, local, remote);
+  const rateLine = rate && bitrateSentence(rate, local, remote, labels);
   if (rateLine) out.push(rateLine);
 
   // Length.
@@ -587,7 +614,7 @@ export function compareCopies(
     if (gap >= 60 && gap / Math.max(ld, rd) >= 0.03) {
       out.push({
         tone: "worse",
-        text: `Lengths differ by ${formatDuration(gap)}: the remote copy runs ${formatDuration(rd)}, yours ${formatDuration(ld)}.`,
+        text: `Lengths differ by ${formatDuration(gap)}: ${labels.other} runs ${formatDuration(rd)}, ${labels.base} ${formatDuration(ld)}.`,
       });
     }
   }
@@ -602,12 +629,12 @@ export function compareCopies(
     if (lost.length)
       out.push({
         tone: "worse",
-        text: `The remote copy has no ${listNames(lost.map(nameOf))} ${noun}.`,
+        text: `${labels.otherCap} has no ${listNames(lost.map(nameOf))} ${noun}.`,
       });
     if (gained.length)
       out.push({
         tone: "better",
-        text: `The remote copy adds ${listNames(gained.map(nameOf))} ${noun}.`,
+        text: `${labels.otherCap} adds ${listNames(gained.map(nameOf))} ${noun}.`,
       });
     if (type === "audio") {
       for (const [key, channels] of mine) {
@@ -621,7 +648,7 @@ export function compareCopies(
             : { tone: "better", text: `${nameOf(key)} audio goes from ${from} to ${to}.` }
         );
       }
-      out.push(...audioBitrateSentences(local, remote));
+      out.push(...audioBitrateSentences(local, remote, labels));
     }
   }
 
@@ -629,13 +656,13 @@ export function compareCopies(
   if ((local.fonts ?? 0) > 0 && remote.fonts === 0)
     out.push({
       tone: "worse",
-      text: "The remote copy carries no fonts, so styled subtitles may look plain.",
+      text: `${labels.otherCap} carries no fonts, so styled subtitles may look plain.`,
     });
 
   if ((local.chapters ?? 0) > 0 && remote.chapters === 0)
-    out.push({ tone: "neutral", text: "The remote copy has no chapters." });
+    out.push({ tone: "neutral", text: `${labels.otherCap} has no chapters.` });
   else if (local.chapters === 0 && (remote.chapters ?? 0) > 0)
-    out.push({ tone: "neutral", text: "The remote copy adds chapters." });
+    out.push({ tone: "neutral", text: `${labels.otherCap} adds chapters.` });
 
   return out;
 }

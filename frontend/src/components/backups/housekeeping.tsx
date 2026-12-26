@@ -15,28 +15,42 @@ import type { DiskUsage } from "@/lib/backup-types";
 
 export function DiskBar({ disk }: { disk: DiskUsage | null }) {
   if (!disk) return null;
-  const tone =
-    disk.percent_used >= 90 ? "bg-rose-500" : disk.percent_used >= 75 ? "bg-amber-500" : "bg-brand";
+  const barTone =
+    disk.percent_used >= 90
+      ? "bg-rose-400"
+      : disk.percent_used >= 75
+        ? "bg-amber-400"
+        : "bg-brand-gradient-x";
+  const pctTone =
+    disk.percent_used >= 90
+      ? "text-rose-400"
+      : disk.percent_used >= 75
+        ? "text-amber-400"
+        : "text-foreground";
 
   return (
-    <div className="rounded-xl border border-border bg-card px-4 py-3">
-      <div className="mb-2 flex items-baseline justify-between gap-2">
-        <span className="font-mono text-[10px] tracking-[0.06em] text-muted-foreground uppercase">
+    <div className="flex flex-col justify-between rounded-xl border border-border bg-card px-4 py-3.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-foreground-2 uppercase">
           Backup disk
         </span>
-        <span className="font-mono text-[11px] tabular-nums">
-          {formatBytes(disk.free)} free of {formatBytes(disk.total)}
+        <span className={cn("font-display text-lg font-semibold tabular-nums", pctTone)}>
+          {disk.percent_used}%
         </span>
       </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+      <div className="my-2 h-2 w-full overflow-hidden rounded-full bg-white/8">
         <div
-          className={cn("h-full rounded-full", tone)}
-          style={{ width: `${disk.percent_used}%` }}
+          className={cn("h-full rounded-full transition-all", barTone)}
+          style={{ width: `${Math.min(100, disk.percent_used)}%` }}
         />
       </div>
-      <div className="mt-1.5 text-[11px] text-muted-foreground">
-        {disk.percent_used}% used
-        {disk.percent_used >= 75 && ". Old versions are worth removing."}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-[13px] text-foreground-2 tabular-nums">
+        <span>
+          {formatBytes(disk.free)} free of {formatBytes(disk.total)}
+        </span>
+        {disk.percent_used >= 75 && (
+          <span className="text-amber-300">Disk above 75% — consider pruning old backups.</span>
+        )}
       </div>
     </div>
   );
@@ -45,7 +59,7 @@ export function DiskBar({ disk }: { disk: DiskUsage | null }) {
 /**
  * The Backups page's two standing actions, on the title's row: as buttons
  * from `sm` up, in a "⋯" menu on a phone, so the title and its controls share
- * one line there (operator, 2026-10-20).
+ * one line there.
  */
 export function HousekeepingActions({
   onOpenAutoDelete,
@@ -62,7 +76,7 @@ export function HousekeepingActions({
         variant="outline"
         size="sm"
         onClick={onOpenAutoDelete}
-        className="hidden sm:inline-flex"
+        className="hidden h-9 px-3 text-[13.5px] sm:inline-flex"
       >
         <IconTrash className="size-4" />
         Auto-delete
@@ -72,7 +86,7 @@ export function HousekeepingActions({
         size="sm"
         onClick={onRebuild}
         disabled={rebuilding}
-        className="hidden sm:inline-flex"
+        className="hidden h-9 px-3 text-[13.5px] sm:inline-flex"
       >
         <IconDatabaseCog className="size-4" />
         {rebuilding ? "Rebuilding…" : "Rebuild index"}
@@ -96,9 +110,9 @@ export function HousekeepingActions({
 export function HousekeepingNotices({ unsortedCount }: { unsortedCount: number }) {
   if (unsortedCount <= 0) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-400">
-        <IconFolderQuestion className="size-3.5" />
+    <div className="flex flex-wrap items-center gap-2 pt-1">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-3 py-1 text-[13px] font-medium text-amber-300">
+        <IconFolderQuestion className="size-4" />
         {unsortedCount} unidentified
       </span>
     </div>
