@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useSearch } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   IconAlertTriangle,
@@ -29,7 +29,7 @@ import { useTestMode } from "@/hooks/useConfig";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/explore-format";
 import {
-  useBackupIndex,
+  useSameSlotVersions,
   useBackupReview,
   useBackupRunEvents,
   useBackupsOverview,
@@ -42,7 +42,7 @@ import {
   type DeleteSelection,
 } from "@/hooks/useBackups";
 import type { BackupLibrary, DeletePreview, IndexVersion } from "@/lib/backup-types";
-import type { BackupsTab } from "@/routes/_authenticated/backups";
+import type { BackupsScope, BackupsTab } from "@/routes/_authenticated/backups";
 import { BackupHistory } from "@/components/backups/history";
 import { IndexView, type FocusTitleRequest } from "@/components/backups/index-view";
 import { ReviewView } from "@/components/backups/review-view";
@@ -69,19 +69,30 @@ import {
  * breakdown), History (activity trail including deleted versions).
  */
 
-function sameSlot(a: IndexVersion, b: IndexVersion): boolean {
-  if (a.kind !== "slot" || b.kind !== "slot") return false;
-  if (a.season_number !== b.season_number || a.episode_number !== b.episode_number) return false;
-  if (a.media_title_id != null && b.media_title_id != null) {
-    return a.media_title_id === b.media_title_id;
-  }
-  const aName = (a.title_folder || a.title || "").toLowerCase();
-  const bName = (b.title_folder || b.title || "").toLowerCase();
-  return a.library === b.library && Boolean(aName) && aName === bName;
-}
-
 export function BackupsPage() {
   const asked = useSearch({ from: "/_authenticated/backups" });
+  const navigate = useNavigate({ from: "/backups" });
+  const scope = useMemo<BackupsScope>(
+    () => ({
+      library: asked.library,
+      title: asked.title,
+      season: asked.season,
+      episode: asked.episode,
+    }),
+    [asked.library, asked.title, asked.season, asked.episode]
+  );
+  // The scope lives in the address bar, so a link can carry it and a reload keeps it.
+  const setScope = (next: BackupsScope) =>
+    void navigate({
+      search: (current) => ({
+        ...current,
+        library: next.title ? next.library : undefined,
+        title: next.title,
+        season: next.season,
+        episode: next.episode,
+      }),
+      replace: true,
+    });
   const [tab, setTab] = useState<BackupsTab>(asked.tab ?? (asked.run ? "runs" : "backups"));
   const [focusTitle, setFocusTitle] = useState<FocusTitleRequest | null>(null);
   const [showAutoDelete, setShowAutoDelete] = useState(false);
@@ -98,9 +109,9 @@ export function BackupsPage() {
 
   const overview = useBackupsOverview();
   const review = useBackupReview(Boolean(overview.data?.configured));
-  // Shared unfiltered index query: powers Upcoming auto-deletes, sibling lookup in
-  // VersionFactsPop, and primes the default Backups tab with zero duplicate requests.
-  const allIndex = useBackupIndex({}, Boolean(overview.data?.configured));
+  // The other versions of the movie or episode whose details are open. Asked
+  // from the server: the list on screen is one page and may not hold them.
+  const sameSlot = useSameSlotVersions(facts?.capture_id ?? null);
 
   useBackupRunEvents();
   const pin = usePinCapture();
@@ -143,6 +154,9 @@ export function BackupsPage() {
       title: nextTitle,
       seq: (current?.seq ?? 0) + 1,
     }));
+    // Another title was asked for: whatever the list was narrowed to before
+    // (a title, season or episode from a link) no longer applies.
+    setScope({});
     setTab("backups");
   }
 
@@ -203,11 +217,11 @@ export function BackupsPage() {
   }
 
   const factSiblings = useMemo(() => {
-    if (!facts) return [];
-    const list = allIndex.data?.versions ?? [];
-    const matches = list.filter((entry) => sameSlot(facts, entry));
-    return matches.length > 1 ? matches : [];
-  }, [facts, allIndex.data?.versions]);
+    const matches = facts ? (sameSlot.data ?? []) : [];
+    return matches.length > 1 && matches.some((entry) => entry.capture_id === facts?.capture_id)
+      ? matches
+      : [];
+  }, [facts, sameSlot.data]);
 
   const tabItems = useMemo(
     () => [
@@ -431,6 +445,8 @@ export function BackupsPage() {
             key={focusTitle?.seq ?? 0}
             overview={overview.data}
             initialFocus={focusTitle}
+            scope={scope}
+            onScope={setScope}
             onOpenVersion={setFacts}
             onRestoreVersions={(ids) => setRestoreIds(ids)}
             onDeleteVersions={(ids, seen) =>

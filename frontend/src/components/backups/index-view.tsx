@@ -6,6 +6,7 @@ import {
   IconListSearch,
   IconPinFilled,
   IconSortDescending2,
+  IconX,
 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -21,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ListSearch } from "@/components/layout/list-controls";
 import { SectionCard, SectionEmpty } from "@/components/layout/section-card";
 import { SelectionBar } from "@/components/backups/delete-dialog";
+import { KeepNewestPop } from "@/components/backups/keep-newest";
 import { IndexCheckLine } from "@/components/backups/index-check";
 import { VersionLine } from "@/components/backups/index-bits";
 import { useBackupIndex } from "@/hooks/useBackups";
@@ -39,10 +41,12 @@ import {
   type LinkGroup,
   type SlotSort,
 } from "@/lib/backup-types";
+import type { BackupsScope } from "@/routes/_authenticated/backups";
 
 const ALL = "all";
 const PINNED = "pinned";
 const OPEN_ALL_UNDER = 30;
+const ANY_SEASON = "any";
 const TICK = "max-sm:after:-inset-2";
 
 export interface FocusTitleRequest {
@@ -104,11 +108,18 @@ const GROUP_COUNT_TONE: Record<string, string> = {
  * Unified Backups browser (merged Library + Index):
  *
  * Every backup grouped by title with library switcher, status & Pinned pills,
- * Newest/Largest sort, search, multi-select bulk restore/delete, and folder-sync check.
+ * season filter, Newest/Largest sort, search, multi-select bulk restore/delete,
+ * "keep newest" cleanup, and folder-sync check.
+ *
+ * The server filters, sorts and pages (whole titles at a time); this lists
+ * what it sends. `scope` narrows the list to one title, season or episode and
+ * lives in the address bar, so Explore can link straight to it.
  */
 export function IndexView({
   overview,
   initialFocus,
+  scope,
+  onScope,
   onOpenVersion,
   onRestoreVersions,
   onDeleteVersions,
@@ -116,13 +127,24 @@ export function IndexView({
   overview: BackupsOverview | undefined;
   /** Optional initial title filter when jumped to from the Storage largest-titles card. */
   initialFocus?: FocusTitleRequest | null;
+  /** One title, season or episode to show only, from the address bar. */
+  scope: BackupsScope;
+  onScope: (next: BackupsScope) => void;
   onOpenVersion: (version: IndexVersion) => void;
   onRestoreVersions: (captureIds: string[]) => void;
   /** With what the list showed for each one: the server holds back any that changed. */
   onDeleteVersions: (captureIds: string[], seen: Record<string, string>) => void;
 }) {
   const [filter, setFilter] = useState<string>(ALL);
-  const [library, setLibrary] = useState<string>(initialFocus?.library ?? ALL);
+  const [pickedLibrary, setPickedLibrary] = useState<string>(initialFocus?.library ?? ALL);
+  // A title in scope belongs to one library, so that library is the one
+  // shown as chosen. Picking another library leaves the title behind.
+  const library = scope.title && scope.library ? scope.library : pickedLibrary;
+  const setLibrary = (next: string) => {
+    setPickedLibrary(next);
+    if (scope.title && scope.library && next !== scope.library) onScope({});
+  };
+  const [keepNewest, setKeepNewest] = useState<string[] | null>(null);
   const [sort, setSort] = useState<SlotSort>("recent");
   const [search, setSearch] = useState(initialFocus?.title ?? "");
   const [toggled, setToggled] = useState<Record<string, boolean>>(() =>
@@ -131,13 +153,19 @@ export function IndexView({
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const settledSearch = useDebouncedValue(search.trim());
 
-  const index = useBackupIndex({
-    library: library === ALL ? undefined : library,
-    group: filter.startsWith("group:") ? (filter.slice(6) as LinkGroup) : undefined,
-    state: filter.startsWith("state:") ? filter.slice(6) : undefined,
-    pinned: filter === PINNED,
-    search: settledSearch || undefined,
-  });
+  const index = useBackupIndex(
+    {
+      library: library === ALL ? undefined : library,
+      group: filter.startsWith("group:") ? (filter.slice(6) as LinkGroup) : undefined,
+      state: filter.startsWith("state:") ? filter.slice(6) : undefined,
+      pinned: filter === PINNED,
+      search: settledSearch || undefined,
+      title: scope.title,
+      season: scope.season,
+      episode: scope.episode,
+    },
+    sort
+  );
 
   const counts = index.data?.counts;
   const byGroup = counts?.by_group ?? overview?.links?.by_group;
@@ -218,9 +246,29 @@ export function IndexView({
   const versions = useMemo(() => index.data?.versions ?? [], [index.data?.versions]);
   const groups = useMemo(() => byTitle(versions, sort), [versions, sort]);
   const total = index.data?.total ?? 0;
+  const titlesTotal = index.data?.titles_total ?? groups.length;
   const shown = versions.length;
   const openByDefault = shown <= OPEN_ALL_UNDER;
-  const filtered = filter !== ALL || library !== ALL || Boolean(settledSearch);
+  const scoped = Boolean(scope.title || scope.episode) || scope.season !== undefined;
+  const filtered = filter !== ALL || library !== ALL || Boolean(settledSearch) || scoped;
+
+  // The seasons on offer are what the other filters leave. A season is worth
+  // choosing once the list is down to one title.
+  const seasonItems = useMemo(() => {
+    const seasons = Object.entries(index.data?.counts.by_season ?? {})
+      .map(([season, tally]) => ({ season: Number(season), tally }))
+      .sort((a, b) => a.season - b.season);
+    return [
+      { value: ANY_SEASON, label: "Any season" },
+      ...seasons.map(({ season, tally }) => ({
+        value: String(season),
+        label: `${season === 0 ? "Specials" : `Season ${season}`} (${tally.versions})`,
+      })),
+    ];
+  }, [index.data?.counts.by_season]);
+  const showSeasons =
+    scope.season !== undefined ||
+    (seasonItems.length > 2 && (Boolean(scope.title) || titlesTotal === 1));
 
   // Only keep picked ids that exist in the currently visible result set.
   const visibleMap = useMemo(
@@ -263,10 +311,34 @@ export function IndexView({
 
   function clearFilters() {
     setFilter(ALL);
-    setLibrary(ALL);
+    setPickedLibrary(ALL);
     setSearch("");
     setPicked(new Set());
+    if (scoped) onScope({});
   }
+
+  const scopeChips = [
+    scope.title ? { key: "title", label: scope.title, clear: () => onScope({}) } : null,
+    scope.season !== undefined
+      ? {
+          key: "season",
+          label: scope.season === 0 ? "Specials" : `Season ${scope.season}`,
+          clear: () => onScope({ ...scope, season: undefined, episode: undefined }),
+        }
+      : null,
+    scope.episode
+      ? {
+          key: "episode",
+          label:
+            scope.episode === "movie"
+              ? "The movie"
+              : scope.episode === "extras"
+                ? "Artwork and info files"
+                : scope.episode,
+          clear: () => onScope({ ...scope, episode: undefined }),
+        }
+      : null,
+  ].filter((chip) => chip !== null);
 
   return (
     <div className={cn("flex flex-col gap-4", activePicked.length > 0 && "pb-20 lg:pb-0")}>
@@ -346,6 +418,36 @@ export function IndexView({
                 </Select>
               )}
 
+              {showSeasons && (
+                <Select
+                  items={seasonItems}
+                  value={scope.season === undefined ? ANY_SEASON : String(scope.season)}
+                  onValueChange={(next) =>
+                    onScope({
+                      ...scope,
+                      season: next === ANY_SEASON ? undefined : Number(next),
+                      episode: undefined,
+                    })
+                  }
+                >
+                  <SelectTrigger
+                    aria-label="Filter by season"
+                    className="h-10 w-full bg-well text-[13.5px] sm:h-9 sm:w-44"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {seasonItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value} className="text-[13.5px]">
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              )}
+
               <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
                 <ListSearch
                   value={search}
@@ -392,6 +494,24 @@ export function IndexView({
                 </div>
               </div>
             </div>
+
+            {scopeChips.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                <span className="text-foreground-2">Showing only</span>
+                {scopeChips.map((chip) => (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={chip.clear}
+                    title="Show everything again"
+                    className="inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full border border-brand/45 bg-brand/15 py-1 pr-2 pl-3 font-medium text-brand-foreground transition-colors hover:bg-brand/25 sm:min-h-0"
+                  >
+                    <span className="truncate">{chip.label}</span>
+                    <IconX className="size-3.5 flex-none" />
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Row 2: Compact 2-col status grid on phones, inline pills on desktop */}
             <div
@@ -485,7 +605,7 @@ export function IndexView({
                 {filtered
                   ? `${total} of ${plural(counts?.versions ?? total, "backup")}`
                   : plural(total, "backup")}{" "}
-                in {plural(groups.length, "title")}
+                in {plural(titlesTotal, "title")}
               </span>
               <span className="ml-auto text-muted-foreground">
                 {sort === "size" ? "Largest first" : "Newest first"}
@@ -505,10 +625,22 @@ export function IndexView({
                 />
               ))}
             </ul>
-            {shown < total && (
-              <p className="border-t border-border px-4 py-3 text-[13px] text-foreground-2">
-                Only the newest {shown} are listed. Search or filter to see the others.
-              </p>
+            {index.hasMore && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-[13px] text-foreground-2">
+                <span>
+                  Showing {groups.length} of {plural(titlesTotal, "title")} ({shown} of{" "}
+                  {plural(total, "backup")}).
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={index.fetchingMore}
+                  onClick={() => void index.fetchMore()}
+                  className="h-9 text-[13px] max-sm:h-11"
+                >
+                  {index.fetchingMore ? "Loading…" : "Show more titles"}
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -530,9 +662,16 @@ export function IndexView({
               )
             )
           }
+          onKeepNewest={activePicked.length > 1 ? () => setKeepNewest(activePicked) : undefined}
           onClear={() => setPicked(new Set())}
         />
       </SectionCard>
+
+      <KeepNewestPop
+        captureIds={keepNewest}
+        onClose={() => setKeepNewest(null)}
+        onDone={() => setPicked(new Set())}
+      />
     </div>
   );
 }

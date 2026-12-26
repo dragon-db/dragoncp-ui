@@ -239,8 +239,8 @@ class HousekeepingMixin:
         return self.auto_delete_rule()
 
     def _select_by_rule(self, rule: Dict[str, Any], at: Optional[datetime] = None,
-                        held: Optional[Dict[str, Tuple[str, Optional[str]]]] = None
-                        ) -> List[Dict[str, Any]]:
+                        held: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
+                        only: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
         """
         The versions the rule removes, each with the part of the rule that chose it.
 
@@ -258,7 +258,12 @@ class HousekeepingMixin:
         Backups changed until then (the queue on the Backups page). `held`
         carries what each folder holds from one such question to the next, so
         the disk is read once. Each choice says since when it holds (`since`).
+
+        `only` names the versions that may be chosen (an admin's selection).
+        Every version is still counted, so "N newer ones exist" means the
+        same thing whether or not the newer ones were selected.
         """
+        allowed = None if only is None else set(only)
         now = at or utc_now()
         young = now - timedelta(hours=rule['grace_hours'])
         # The disk has the last word. Only a version whose folder was read
@@ -311,6 +316,7 @@ class HousekeepingMixin:
 
         def may_go(row: Dict[str, Any]) -> bool:
             return (not row.get('pinned') and row['capture_id'] not in chosen
+                    and (allowed is None or row['capture_id'] in allowed)
                     and not unsure.intersection(keys.get(row['capture_id']) or ())
                     and not self._undo_needs(row))
 
@@ -471,10 +477,11 @@ class HousekeepingMixin:
         return bool(run) and run.get('kind') == S.RESTORE and \
             bool(self.undo_state(run).get('available'))
 
-    def auto_delete_preview(self, **overrides) -> Dict[str, Any]:
+    def auto_delete_preview(self, only: Optional[Sequence[str]] = None,
+                            **overrides) -> Dict[str, Any]:
         """What the rule (as saved, or as given) would remove right now."""
         rule = self.auto_delete_rule(overrides)
-        chosen = self._select_by_rule(dict(rule, enabled=True))
+        chosen = self._select_by_rule(dict(rule, enabled=True), only=only)
         candidates = [dict(self._describe_choice(entry), rule=entry['rule'], why=entry['why'])
                       for entry in chosen]
         by_rule: Dict[str, Dict[str, int]] = {}
@@ -487,6 +494,50 @@ class HousekeepingMixin:
                 'candidate_count': len(candidates),
                 'candidate_size': sum(c['total_size'] for c in candidates),
                 'by_rule': by_rule, 'test_mode': test_mode_enabled()}
+
+    # ------------------------------------------- keep the newest N, by hand
+
+    @staticmethod
+    def _keep_newest_rule(keep: int) -> Dict[str, int]:
+        """The rule an admin's "keep the newest N" runs: that count and nothing else."""
+        return {'keep': keep, 'grace_hours': 0, 'keep_movies': 0, 'keep_shows': 0,
+                'keep_anime': 0, 'max_age_days': 0, 'extras_days': 0, 'unidentified_days': 0,
+                'max_gb': 0}
+
+    def keep_newest_preview(self, capture_ids: Sequence[str], keep: int) -> Dict[str, Any]:
+        """
+        What "keep the newest N" would delete out of an admin's selection.
+
+        It is the auto-delete count run once, by hand, over the chosen
+        versions only, so every protection of the rule holds: a pinned
+        version and one an Undo still needs stay; versions are counted per
+        movie and episode by the title itself, like for like, from what each
+        folder holds on disk; a file with several episodes goes only when
+        every one of them has N newer copies. The grace period does not
+        apply: the admin chose these. Reads only.
+        """
+        ids = [i for i in dict.fromkeys(capture_ids or []) if isinstance(i, str) and i]
+        preview = self.auto_delete_preview(only=ids, **self._keep_newest_rule(keep))
+        going = {entry['capture_id'] for entry in preview['candidates']}
+        return {'keep': preview['keep'], 'selected': len(ids),
+                'candidates': preview['candidates'],
+                'candidate_count': preview['candidate_count'],
+                'candidate_size': preview['candidate_size'],
+                'staying': len([i for i in ids if i not in going]),
+                'test_mode': test_mode_enabled()}
+
+    def keep_newest(self, capture_ids: Sequence[str], keep: int, approved: Sequence[str],
+                    actor: Optional[Actor] = None) -> Dict[str, Any]:
+        """
+        Delete what `keep_newest_preview` listed. `approved` is that list:
+        only a version that is in it, in the selection, and still chosen now
+        is removed, and each is counted again on disk as its turn comes.
+        """
+        ids = [i for i in dict.fromkeys(capture_ids or []) if isinstance(i, str) and i]
+        return self.auto_delete(
+            trigger=f"by an admin: keep the newest {int(keep)} of a selection", by_hand=True,
+            actor=actor, approved=list(approved or []), only=ids,
+            **self._keep_newest_rule(keep))
 
     def auto_delete_queue(self, days: int = 7) -> Dict[str, Any]:
         """
@@ -546,6 +597,7 @@ class HousekeepingMixin:
     def auto_delete(self, trigger: str = 'after a sync', parent_run_id: Optional[str] = None,
                     actor: Optional[Actor] = None, by_hand: bool = False,
                     approved: Optional[Sequence[str]] = None,
+                    only: Optional[Sequence[str]] = None,
                     **overrides) -> Dict[str, Any]:
         """
         Apply the auto-delete rule.
@@ -583,7 +635,7 @@ class HousekeepingMixin:
         if not rule['enabled'] and not by_hand:
             out['why'] = 'auto-delete is switched off'
             return out
-        chosen = self._select_by_rule(dict(rule, enabled=True))
+        chosen = self._select_by_rule(dict(rule, enabled=True), only=only)
         out.update(ran=True, applied=True)
         if approved is not None:
             seen = set(approved)
@@ -645,7 +697,6 @@ class HousekeepingMixin:
     # ---------------------------------------------------------- manual delete
 
     def delete(self, capture_ids: Optional[Sequence[str]] = None,
-               slot_keys: Optional[Sequence[str]] = None, keep_newest: int = 0,
                include_pinned: bool = False, unidentified: bool = False,
                actor: Optional[Actor] = None,
                seen_links: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
@@ -659,16 +710,16 @@ class HousekeepingMixin:
         one whose library cannot be read right now. Every delete an admin
         makes by id from a screen carries it (the routes insist).
 
-        `slot_keys` with `keep_newest` clears whole episodes down to their
-        newest N. `unidentified` takes everything in the Unidentified area.
-        Pinned versions are held back unless `include_pinned`, and how many
-        were held back is reported.
+        `unidentified` takes everything in the Unidentified area. Pinned
+        versions are held back unless `include_pinned`, and how many were
+        held back is reported. Clearing episodes down to their newest N is
+        not done here: that is `keep_newest`, which counts as auto-delete
+        counts and has its protections.
         """
         ids = list(capture_ids or [])
         if unidentified:
             ids += [row['capture_id'] for row in self.captures.by_kind('unsorted', limit=100000)]
-        selected, skipped_pinned = self.backups._select_for_delete(
-            ids or None, list(slot_keys) if slot_keys else None, keep_newest, include_pinned)
+        selected, skipped_pinned = self.backups._select_for_delete(ids or None, include_pinned)
         out: Dict[str, Any] = {'deleted': [], 'deleted_items': [], 'deleted_count': 0,
                                'reclaimed': 0, 'skipped_pinned': skipped_pinned,
                                'errors': [], 'held_back': [], 'run_id': None,
@@ -681,7 +732,7 @@ class HousekeepingMixin:
             S.MANUAL_DELETE, label,
             f"An admin asked to delete {self._plural(len(selected), 'version')} from Backups.",
             actor=actor or current_actor(),
-            options={'include_pinned': bool(include_pinned), 'keep_newest': keep_newest,
+            options={'include_pinned': bool(include_pinned),
                      'unidentified': bool(unidentified), 'skipped_pinned': skipped_pinned})
         out['run_id'] = handle.id
         chosen = [{'capture': row, 'rule': 'admin', 'why': 'Chosen by an admin.'}

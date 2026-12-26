@@ -324,8 +324,6 @@ class BackupsService:
     # ---- reclaiming space -------------------------------------------------
 
     def preview_delete(self, capture_ids: Optional[List[str]] = None,
-                       slot_keys: Optional[List[str]] = None,
-                       keep_newest: int = 0,
                        include_pinned: bool = False) -> Dict:
         """
         What a deletion would remove, and how much space it would free.
@@ -334,9 +332,7 @@ class BackupsService:
         files are the last copy of that version — so the count and the size go
         in front of the operator before anything happens.
         """
-        selected, skipped_pinned = self._select_for_delete(
-            capture_ids, slot_keys, keep_newest, include_pinned,
-        )
+        selected, skipped_pinned = self._select_for_delete(capture_ids, include_pinned)
 
         captures = []
         # Named to avoid shadowing the imported activity recorder.
@@ -403,11 +399,12 @@ class BackupsService:
         )
 
     def _select_for_delete(self, capture_ids: Optional[List[str]],
-                           slot_keys: Optional[List[str]],
-                           keep_newest: int,
                            include_pinned: bool) -> Tuple[List[Dict], int]:
         """
-        Resolve a selection to the captures it names.
+        Resolve a selection to the captures it names. By id only: a delete
+        never works out for itself which versions of an episode are "older".
+        That count belongs to auto-delete and to "keep the newest N", which
+        know a video from its side files and an episode inside a double one.
 
         Pinned versions are held back unless explicitly included — the whole
         point of a pin is that a sweep does not take it. How many were held back
@@ -418,13 +415,6 @@ class BackupsService:
         if capture_ids:
             for capture_record in self.captures.get_many(list(dict.fromkeys(capture_ids))):
                 records[capture_record['capture_id']] = capture_record
-
-        if slot_keys:
-            for slot_key in dict.fromkeys(slot_keys):
-                versions = self.captures.captures_for_slot(slot_key)
-                # `captures_for_slot` is already newest first.
-                for capture_record in versions[max(0, keep_newest):]:
-                    records[capture_record['capture_id']] = capture_record
 
         selected = list(records.values())
         if include_pinned:

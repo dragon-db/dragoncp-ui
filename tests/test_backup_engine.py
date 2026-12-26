@@ -2552,18 +2552,10 @@ class DeleteTests(EngineCase):
         result = self.engine.delete(capture_ids=[pinned['capture_id']], include_pinned=True)
         self.assertEqual(result['deleted'], [pinned['capture_id']])
 
-    def test_keep_newest_leaves_a_safety_net(self):
-        rows = [self.keep_version(1, tag, when=self.days_ago(days))
-                for tag, days in (('a', 9), ('b', 6), ('c', 3))]
-        slot_key = rows[0]['slot_key']
-        result = self.engine.delete(slot_keys=[slot_key], keep_newest=1)
-        self.assertEqual(sorted(result['deleted']),
-                         sorted([rows[0]['capture_id'], rows[1]['capture_id']]))
-        self.assertIsNotNone(self.captures.get(rows[2]['capture_id']))
-
-        result = self.engine.delete(slot_keys=[slot_key])
-        self.assertEqual(result['deleted'], [rows[2]['capture_id']])
-        self.assertEqual(self.tree(), [])
+    def test_a_delete_names_its_versions_and_never_counts_them_itself(self):
+        """Clearing an episode down to its newest N is `keep_newest`, not this."""
+        with self.assertRaises(TypeError):
+            self.engine.delete(slot_keys=['shows|example|S01E01'], keep_newest=1)
 
     def test_the_unidentified_area_can_be_cleared(self):
         kept = self.keep_version(1)
@@ -4469,6 +4461,183 @@ class AutoDeleteQueueTests(RoundTwoCase):
     def test_the_far_end_is_ninety_days(self):
         self.assertEqual(self.listed(4000)['days'], 90)
         self.assertEqual(self.listed(-3)['days'], 0)
+
+
+class KeepNewestBySelectionTests(RoundTwoCase):
+    """An admin ticks versions and asks to keep the newest N of each movie or episode."""
+
+    def aged(self, name, days):
+        version = self.kept(name)
+        self.age(version, self.days_ago(days))
+        return version
+
+    def going(self, ids, keep=1):
+        preview = self.engine.keep_newest_preview(ids, keep)
+        return [entry['capture_id'] for entry in preview['candidates']]
+
+    def clean(self, ids, keep=1):
+        return self.engine.keep_newest(ids, keep, approved=self.going(ids, keep))
+
+    def test_the_older_ones_of_the_selection_go_and_the_newest_stays(self):
+        old, mid, new = (self.aged(episode(1, tag), days)
+                         for tag, days in (('a', 3), ('b', 2), ('c', 1)))
+        other = self.aged(episode(2, 'a'), 3)
+        ids = [old, mid, new, other]
+        preview = self.engine.keep_newest_preview(ids, 1)
+        self.assertEqual(sorted(self.going(ids)), sorted([old, mid]))     # no grace period
+        self.assertEqual((preview['selected'], preview['staying']), (4, 2))
+        self.assertEqual(sorted(self.going(ids, keep=2)), [old])
+        result = self.clean(ids)
+        self.assertEqual(sorted(result['deleted']), sorted([old, mid]))
+        for version in (new, other):
+            self.assertIsNotNone(self.captures.get(version))
+
+    def test_only_a_ticked_version_can_go_but_every_version_is_counted(self):
+        old, mid, new = (self.aged(episode(1, tag), days)
+                         for tag, days in (('a', 3), ('b', 2), ('c', 1)))
+        self.assertEqual(self.going([mid]), [mid])       # one newer copy exists, unticked
+        self.assertEqual(self.going([new]), [])
+        result = self.clean([mid])
+        self.assertEqual(result['deleted'], [mid])
+        self.assertIsNotNone(self.captures.get(old))
+
+    def test_a_pinned_version_and_side_files_do_not_count_as_they_would_not_for_the_rule(self):
+        video = self.aged(episode(1, 'only'), 3)
+        subtitle = self.aged(episode(1, 'later', 'srt'), 2)
+        info = self.aged(episode(1, 'latest', 'nfo'), 1)
+        self.assertEqual(self.going([video, subtitle, info]), [])
+        pinned = self.aged(episode(2, 'a'), 3)
+        self.aged(episode(2, 'b'), 2)
+        self.engine.set_pinned(pinned, True)
+        self.assertEqual(self.going([pinned]), [])
+
+    def test_a_double_episode_goes_only_when_each_of_its_episodes_has_newer_copies(self):
+        double = self.aged(f"{SHOW} - S01E01E02 - Double.mkv", 5)
+        self.aged(episode(1, 'later'), 2)
+        self.assertEqual(self.going([double]), [])
+        self.aged(episode(2, 'later'), 1)
+        self.assertEqual(self.going([double]), [double])
+
+    def test_the_same_title_under_two_names_is_one_title(self):
+        self.link_title()
+        old = self.aged(episode(1, 'old'), 3)
+        self.rename_title('Renamed Example Show (2024)')
+        self.aged(episode(1, 'new'), 1)
+        self.assertEqual(self.going([old]), [old])
+
+    def test_only_the_list_that_was_shown_is_removed(self):
+        old, mid, _new = (self.aged(episode(1, tag), days)
+                          for tag, days in (('a', 3), ('b', 2), ('c', 1)))
+        ids = [old, mid]
+        result = self.engine.keep_newest(ids, 1, approved=[old])
+        self.assertEqual(result['deleted'], [old])
+        self.assertEqual(result['not_previewed'], [mid])
+        self.assertIsNotNone(self.captures.get(mid))
+
+    def test_a_newer_copy_that_left_since_the_preview_saves_the_older_one(self):
+        old = self.aged(episode(1, 'a'), 3)
+        new = self.aged(episode(1, 'b'), 1)
+        approved = self.going([old])
+        self.assertEqual(approved, [old])
+        os.unlink(os.path.join(self.version_dir(new), episode(1, 'b')))
+        result = self.engine.keep_newest([old], 1, approved=approved)
+        self.assertEqual(result['deleted'], [])
+        self.assertIsNotNone(self.captures.get(old))
+
+    def test_test_mode_deletes_nothing(self):
+        old = self.aged(episode(1, 'a'), 3)
+        self.aged(episode(1, 'b'), 1)
+        with patch.dict(os.environ, {'TEST_MODE': '1'}):
+            result = self.engine.keep_newest([old], 1, approved=[old])
+        self.assertEqual(result['deleted'], [])
+        self.assertIn('test mode', result['why'])
+        self.assertIsNotNone(self.captures.get(old))
+
+
+class BackupListPagingTests(RoundTwoCase):
+    """The Backups list: whole titles a page at a time, and its filters."""
+
+    def setUp(self):
+        super().setUp()
+        self.versions = {}
+        for show, names in (('Alpha Show (2020)', [episode(1, 'a'), episode(2, 'a')]),
+                            ('Bravo Show (2021)', [episode(1, 'b')]),
+                            ('Charlie Show (2022)', [episode(1, 'c'),
+                                                     f"{SHOW} - S02E01 - c.mkv"])):
+            for name in names:
+                folder = os.path.join(self.tv_root, show,
+                                      'Season 02' if 'S02' in name else SEASON)
+                path = touch(os.path.join(folder, name),
+                             text=name * (3 if 'Bravo' in show else 1))
+                self.versions[(show, name)] = self.engine.displace(
+                    [path], S.FILE_DELETE, label=show)['versions'][0]
+        self.engine.forget_links()
+
+    def page(self, **options):
+        return self.engine.index_view(**options)
+
+    def titles(self, answer):
+        return list(dict.fromkeys(entry['title_folder'] for entry in answer['versions']))
+
+    def test_a_page_is_whole_titles_and_every_title_can_be_reached(self):
+        first = self.page(titles_limit=2)
+        self.assertEqual((first['total'], first['titles_total'], first['titles_shown']),
+                         (5, 3, 2))
+        self.assertEqual(self.titles(first), ['Charlie Show (2022)', 'Bravo Show (2021)'])
+        self.assertEqual(len(first['versions']), 3)
+        rest = self.page(titles_limit=2, titles_offset=2)
+        self.assertEqual(self.titles(rest), ['Alpha Show (2020)'])
+        self.assertEqual(len(rest['versions']), 2)
+        self.assertEqual(self.page(titles_limit=2, titles_offset=4)['versions'], [])
+
+    def test_largest_first_is_sorted_over_everything_not_over_one_page(self):
+        answer = self.page(titles_limit=1, sort='size')
+        self.assertEqual(self.titles(answer), ['Bravo Show (2021)'])
+        everything = self.page(titles_limit=50, sort='size')
+        sizes = {}
+        for entry in everything['versions']:
+            sizes[entry['title_folder']] = (sizes.get(entry['title_folder'], 0)
+                                            + entry['total_size'])
+        self.assertEqual(list(sizes.values()), sorted(sizes.values(), reverse=True))
+
+    def test_without_title_paging_the_old_version_paging_still_answers(self):
+        answer = self.page(limit=2)
+        self.assertEqual(len(answer['versions']), 2)
+        self.assertNotIn('titles_total', answer)
+
+    def test_a_title_a_season_and_an_episode_narrow_the_list(self):
+        charlie = self.page(title='charlie show (2022)')
+        self.assertEqual(charlie['total'], 2)
+        self.assertEqual(sorted(charlie['counts']['by_season']), ['1', '2'])
+        second = self.page(title='Charlie Show (2022)', season=2)
+        self.assertEqual([entry['season_number'] for entry in second['versions']], [2])
+        # The seasons on offer are what the other filters leave, not what the season leaves.
+        self.assertEqual(sorted(second['counts']['by_season']), ['1', '2'])
+        one = self.page(title='Alpha Show (2020)', episode='S01E02')
+        self.assertEqual([entry['capture_id'] for entry in one['versions']],
+                         [self.versions[('Alpha Show (2020)', episode(2, 'a'))]])
+        self.assertEqual(self.page(episode='movie')['total'], 0)
+
+    def test_an_episode_inside_a_file_with_several_is_found(self):
+        whole = self.kept(f"{SHOW} - S01E01-E03 - Range.mkv")
+        self.engine.forget_links()
+        for code in ('S01E01', 'S01E02', 'S01E03'):
+            found = self.page(title=SHOW, episode=code)
+            self.assertEqual([entry['capture_id'] for entry in found['versions']],
+                             [whole], code)
+        self.assertEqual(self.page(title=SHOW, episode='S01E04')['total'], 0)
+
+    def test_the_versions_of_the_same_episode_as_one_version(self):
+        whole = self.kept(f"{SHOW} - S01E01-E03 - Range.mkv")
+        middle = self.kept(episode(2, 'single'))
+        other = self.kept(episode(4, 'single'))
+        self.engine.forget_links()
+        same = [entry['capture_id'] for entry in self.page(same_as=middle)['versions']]
+        self.assertEqual(sorted(same), sorted([whole, middle]))
+        self.assertEqual([entry['capture_id']
+                          for entry in self.page(same_as=other)['versions']], [other])
+        # All of them, whatever the page size: the details pop-up lists every one.
+        self.assertEqual(len(self.page(same_as=middle, limit=1)['versions']), 2)
 
 
 if __name__ == '__main__':

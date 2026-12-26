@@ -552,24 +552,73 @@ class BackupRouteTests(unittest.TestCase):
         self.assertEqual(body['reclaimed'], 3000)
         self.assertEqual(self.captures.totals()['capture_count'], 0)
 
-    def test_deleting_a_whole_item_by_slot(self):
-        self.displace(f"{SHOW} - S01E01 - v1.mkv", 'transfer_1')
-        self.displace(f"{SHOW} - S01E01 - v2.mkv", 'transfer_2')
-        slot_key = self.captures.recent()[0]['slot_key']
+    def test_a_delete_by_slot_is_gone_and_cannot_push_out_the_only_video(self):
+        """
+        The old "delete by episode, keep the newest N" counted any version:
+        two newer subtitle or info-file versions pushed out the only video.
+        Both delete routes take ids only now.
+        """
+        self.engine.save_auto_delete(enabled=False)
+        video = self.displace(f"{SHOW} - S01E01 - Only.mkv", 'transfer_1')
+        self.displace(f"{SHOW} - S01E01 - Only.en.srt", 'transfer_2')
+        self.displace(f"{SHOW} - S01E01 - Only.nfo", 'transfer_3')
+        slot_key = video['slot_key']
+        for path in ('/api/backups/delete', '/api/backups/delete/preview'):
+            for body in ({'slot_keys': [slot_key], 'keep_newest': 2},
+                         {'slot_keys': [slot_key]}):
+                answer = self.client.post(path, json=body)
+                self.assertEqual(answer.status_code, 400, (path, body))
+        self.assertEqual(self.captures.totals()['capture_count'], 3)
+        self.assertIsNotNone(self.captures.get(video['capture_id']))
 
-        body = self.client.post('/api/backups/delete', json={'slot_keys': [slot_key]}).get_json()
-        self.assertEqual(body['deleted_count'], 2)
+    def test_keep_newest_over_http_previews_then_removes_the_list_it_showed(self):
+        self.engine.save_auto_delete(enabled=False)
+        rows = [self.displace(f"{SHOW} - S01E01 - v{index}.mkv", f"transfer_{index}")
+                for index in range(3)]
+        ids = [row['capture_id'] for row in rows]
+        asked = {'capture_ids': ids, 'keep': 1}
+        preview = self.client.post('/api/backups/keep-newest/preview', json=asked).get_json()
+        approved = [entry['capture_id'] for entry in preview['candidates']]
+        self.assertEqual(sorted(approved), sorted(ids[:2]))
+        self.assertEqual((preview['selected'], preview['staying']), (3, 1))
+        self.assertEqual(self.captures.totals()['capture_count'], 3)          # reads only
 
-    def test_keep_newest_is_honoured_over_http(self):
-        for index in range(3):
-            self.displace(f"{SHOW} - S01E01 - v{index}.mkv", f"transfer_{index}")
-        slot_key = self.captures.recent()[0]['slot_key']
+        refused = self.client.post('/api/backups/keep-newest/apply', json=asked)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('Preview', refused.get_json()['message'])
+        body = self.client.post('/api/backups/keep-newest/apply',
+                                json=dict(asked, approved=approved)).get_json()
+        self.assertEqual(sorted(body['deleted']), sorted(approved))
+        self.assertEqual([row['capture_id'] for row in self.captures.recent()], [ids[2]])
 
-        body = self.client.post('/api/backups/delete', json={
-            'slot_keys': [slot_key], 'keep_newest': 1,
-        }).get_json()
-        self.assertEqual(body['deleted_count'], 2)
-        self.assertEqual(len(self.captures.captures_for_slot(slot_key)), 1)
+    def test_keep_newest_does_not_let_side_files_push_out_the_only_video(self):
+        self.engine.save_auto_delete(enabled=False)
+        rows = [self.displace(name, f"transfer_{index}") for index, name in enumerate((
+            f"{SHOW} - S01E01 - Only.mkv", f"{SHOW} - S01E01 - Only.en.srt",
+            f"{SHOW} - S01E01 - Only.nfo"))]
+        asked = {'capture_ids': [row['capture_id'] for row in rows], 'keep': 1}
+        preview = self.client.post('/api/backups/keep-newest/preview', json=asked).get_json()
+        self.assertEqual(preview['candidates'], [])
+
+    def test_keep_newest_refuses_what_it_cannot_read(self):
+        row = self.displace(f"{SHOW} - S01E01 - A.mkv")
+        good = [row['capture_id']]
+        for path in ('/api/backups/keep-newest/preview', '/api/backups/keep-newest/apply'):
+            for body in ({}, {'keep': 1}, {'capture_ids': [], 'keep': 1},
+                         {'capture_ids': 'all', 'keep': 1}, {'capture_ids': [7], 'keep': 1},
+                         {'capture_ids': good}, {'capture_ids': good, 'keep': 0},
+                         {'capture_ids': good, 'keep': '1'}, {'capture_ids': good, 'keep': True},
+                         {'capture_ids': good, 'keep': 51}, [good], 'all', 7, None):
+                answer = self.client.post(path, json=body)
+                self.assertEqual(answer.status_code, 400, (path, body))
+            answer = self.client.post(path, data='not json', content_type='application/json')
+            self.assertEqual(answer.status_code, 400, path)
+        self.assertEqual(self.captures.totals()['capture_count'], 1)
+
+    def test_the_delete_routes_refuse_a_body_that_is_not_an_object(self):
+        for path in ('/api/backups/delete', '/api/backups/delete/preview'):
+            for body in ([], ['x'], 'all', 7):
+                self.assertEqual(self.client.post(path, json=body).status_code, 400, (path, body))
 
     def test_a_pinned_version_is_reported_not_silently_kept(self):
         capture = self.displace(f"{SHOW} - S01E01 - A.mkv")

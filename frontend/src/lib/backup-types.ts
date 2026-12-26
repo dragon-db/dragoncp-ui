@@ -499,10 +499,17 @@ export interface BackupIndex {
     by_group: Partial<Record<LinkGroup, IndexTally>>;
     by_library: Record<string, IndexTally>;
     by_flag: Record<string, IndexTally>;
+    /** Per season number, of what the other filters leave (before the season filter). */
+    by_season?: Record<string, IndexTally>;
   };
-  /** How many match the filters. */
+  /** How many versions match the filters. */
   total: number;
+  /** One page of whole titles when the list is paged by title. */
   versions: IndexVersion[];
+  /** Paged by title: how many titles match, where this page starts and how many it holds. */
+  titles_total?: number;
+  titles_offset?: number;
+  titles_shown?: number;
   states: {
     states: IndexStateDef[];
     flags: Array<{ id: string; label: string }>;
@@ -585,6 +592,18 @@ export interface AutoDeleteQueueItem {
   due_now: boolean;
   /** When it becomes due if nothing in Backups changes until then. */
   eligible_at: string | null;
+}
+
+/** What "keep the newest N" would delete out of the ticked versions. */
+export interface KeepNewestPreview {
+  keep: number;
+  /** How many were ticked, and how many of them stay. */
+  selected: number;
+  staying: number;
+  candidates: PruneCandidate[];
+  candidate_count: number;
+  candidate_size: number;
+  test_mode: boolean;
 }
 
 /** `GET /api/backups/retention/queue`: due now, and due within `days`. */

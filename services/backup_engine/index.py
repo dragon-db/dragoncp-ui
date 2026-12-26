@@ -36,7 +36,9 @@ from models.backup_run import ITEM_DONE
 from security import validate_relative_path
 from services import records
 from services.backups import files as file_facts
-from services.backups.identity import LIBRARIES, media_type_for_library, parse_capture_id
+from services.backups.identity import (
+    LIBRARIES, episodes_of_version, media_type_for_library, parse_capture_id,
+)
 from services.backups.indexer import GONE, HOLDS, UNKNOWN
 from services.backups.layout import (
     EXTRAS_DIR, PLANS_DIR, STAGING_DIR, UNSORTED_DIR, recently_touched, utc_now,
@@ -150,6 +152,9 @@ QUIET_CHECK_SECONDS = 60.0
 SETTLING_SECONDS = 60.0
 #: How long the restore links worked out for one page load are reused.
 LINKS_FRESH_SECONDS = 15.0
+
+#: The most titles one page of the Backups list holds.
+TITLES_PAGE_MAX = 500
 
 
 def _is_version_name(name: str) -> bool:
@@ -747,7 +752,11 @@ class IndexMixin:
                    group: Optional[str] = None, reason: Optional[str] = None,
                    kind: Optional[str] = None, search: Optional[str] = None,
                    media_title_id: Optional[int] = None, pinned: bool = False,
-                   limit: int = 500, offset: int = 0) -> Dict[str, Any]:
+                   limit: int = 500, offset: int = 0, *, title: Optional[str] = None,
+                   season: Optional[int] = None, episode: Optional[str] = None,
+                   same_as: Optional[str] = None, sort: str = 'recent',
+                   titles_limit: Optional[int] = None,
+                   titles_offset: int = 0) -> Dict[str, Any]:
         """
         Every kept version with its files and its restore link.
 
@@ -755,12 +764,31 @@ class IndexMixin:
         which library, path, season and episode it belongs to. The counts are
         over the whole index, before the filters, so the filter chips can show
         how many each one holds.
+
+        `title` (the title's folder), `season` and `episode` (`S01E02`,
+        `movie` or `extras`) narrow the list to one title, season or episode;
+        a file that holds several episodes is listed under each. `same_as`
+        lists the versions of the same movie or episode as one version, all
+        of them, whatever `limit` says.
+        `by_season` counts what the other filters leave, per season, so a
+        season can be offered before it is chosen.
+
+        With `titles_limit` the list comes a page of whole titles at a time,
+        sorted over everything that matches (`sort`: `recent`, or `size` for
+        the titles that take the most room first), so a title is never cut in
+        two and nothing is out of reach however many versions there are.
+        Without it, `limit` and `offset` count versions (2,000 at most).
         """
         needle = (search or '').strip().lower()
+        wanted_title = (title or '').strip().casefold()
+        wanted_episode = (episode or '').strip()
+        linked = self._linked_versions()
+        twin = self._twin_test(same_as, linked) if same_as else None
+        by_season: Dict[str, Dict[str, int]] = {}
         counts = {'versions': 0, 'files': 0, 'size': 0, 'pinned': {'versions': 0, 'size': 0},
                   'by_state': {}, 'by_group': {}, 'by_library': {}, 'by_flag': {}}
         out: List[Dict[str, Any]] = []
-        for row, mine, link in self._linked_versions():
+        for row, mine, link in linked:
             size = row.get('total_size') or 0
             counts['versions'] += 1
             counts['files'] += len(mine)
@@ -796,13 +824,91 @@ class IndexMixin:
                     [row.get('title') or '', row['capture_id'], row.get('capture_path') or '']
                     + [f['relative_path'] for f in mine]).lower():
                 continue
+            if wanted_title and wanted_title not in {
+                    (link.get('title_folder') or '').casefold(),
+                    (row.get('title') or '').casefold()}:
+                continue
+            if twin is not None and not twin(row, mine):
+                continue
+            if row.get('season_number') is not None:
+                slot = by_season.setdefault(str(row['season_number']), {'versions': 0, 'size': 0})
+                slot['versions'] += 1
+                slot['size'] += size
+            if season is not None and row.get('season_number') != season:
+                continue
+            if wanted_episode and not self._is_episode(row, mine, wanted_episode):
+                continue
             out.append(self._index_row(row, mine, link))
         total = len(out)
-        return {
-            'counts': counts, 'total': total,
-            'versions': out[max(0, offset):max(0, offset) + max(1, min(limit, 2000))],
-            'states': self.link_catalogue(), 'check': self._check_facts(),
-        }
+        answer = {'counts': dict(counts, by_season=by_season), 'total': total,
+                  'states': self.link_catalogue(), 'check': self._check_facts()}
+        if same_as:
+            # The versions of one movie or episode: all of them, never a page.
+            answer['versions'] = out
+            return answer
+        if titles_limit is None:
+            answer['versions'] = out[max(0, offset):max(0, offset) + max(1, min(limit, 2000))]
+            return answer
+        # Whole titles, in the order the screen shows them. `out` is newest
+        # first, so a title's place is its newest version's.
+        titles: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for entry in out:
+            name = entry.get('title_folder') or entry.get('title') or ''
+            key = (entry.get('library') or '', name) if name else ('', '')
+            found = titles.setdefault(key, {'versions': [], 'size': 0})
+            found['versions'].append(entry)
+            found['size'] += entry.get('total_size') or 0
+        order = list(titles.values())
+        if sort == 'size':
+            order.sort(key=lambda found: -found['size'])
+            for found in order:
+                found['versions'].sort(key=lambda entry: -(entry.get('total_size') or 0))
+        start = max(0, titles_offset)
+        page = order[start:start + max(1, min(titles_limit, TITLES_PAGE_MAX))]
+        answer.update(versions=[entry for found in page for entry in found['versions']],
+                      titles_total=len(order), titles_offset=start, titles_shown=len(page))
+        return answer
+
+    @staticmethod
+    def _is_episode(row: Dict[str, Any], files: Sequence[Dict[str, Any]], wanted: str) -> bool:
+        """Whether a version is of `wanted`: `S01E02`, `movie` or `extras`."""
+        if wanted == 'extras':
+            return row.get('kind') == 'extras'
+        if row.get('kind') != 'slot':
+            return False
+        if wanted == 'movie':
+            return row.get('library') == 'movies'
+        return wanted.upper() in {str(key) for key in episodes_of_version(row, files)}
+
+    @staticmethod
+    def _twin_test(capture_id: str, linked):
+        """
+        A test for "a version of the same movie or episode as `capture_id`":
+        the same title (by the title table's id when both have one, else by
+        library and folder name) and, for an episode, at least one episode in
+        common. None of them match when the version is not in the index.
+        """
+        mine = next(((row, files, link) for row, files, link in linked
+                     if row['capture_id'] == capture_id), None)
+        if mine is None or mine[0].get('kind') != 'slot':
+            return lambda row, files: row['capture_id'] == capture_id
+        row, files, _link = mine
+        episodes = episodes_of_version(row, files)
+        name = (row.get('title') or '').casefold()
+
+        def twin(other: Dict[str, Any], other_files: Sequence[Dict[str, Any]]) -> bool:
+            if other.get('kind') != 'slot':
+                return False
+            if row.get('media_title_id') is not None and other.get('media_title_id') is not None:
+                if row['media_title_id'] != other['media_title_id']:
+                    return False
+            elif other.get('library') != row.get('library') or not name \
+                    or (other.get('title') or '').casefold() != name:
+                return False
+            if not episodes:
+                return not episodes_of_version(other, other_files)
+            return bool(episodes & episodes_of_version(other, other_files))
+        return twin
 
     def _linked_versions(self) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]],
                                              Dict[str, Any]]]:

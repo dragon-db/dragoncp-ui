@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { keptKeyForFile } from "./kept-versions.ts";
+import { backupsLink, keptKeyForFile } from "./kept-versions.ts";
 
 const kept = (...keys: string[]) => Object.fromEntries(keys.map((key) => [key, { versions: 1 }]));
 const RANGE = ["S01E01", "S01E02", "S01E03"];
@@ -23,4 +23,31 @@ test("a file the server found no episode in has no key", () => {
 
 test("a movie has one key", () => {
   assert.equal(keptKeyForFile("movies", {}, undefined), "movie");
+});
+
+test("the link into Backups carries the title, and the episode with its season", () => {
+  const title = { mediaType: "tvshows", folder: "Example Show (2024)", key: null, label: "" };
+  assert.deepEqual(backupsLink(title), {
+    tab: "backups",
+    library: "shows",
+    title: "Example Show (2024)",
+    season: undefined,
+    episode: undefined,
+  });
+  assert.deepEqual(backupsLink({ ...title, key: "S02E05" }, "anime"), {
+    tab: "backups",
+    library: "anime",
+    title: "Example Show (2024)",
+    season: 2,
+    episode: "S02E05",
+  });
+  const film = backupsLink({
+    mediaType: "movies",
+    folder: "Example Film (2020)",
+    key: "movie",
+    label: "",
+  });
+  assert.equal(film.library, "movies");
+  assert.equal(film.episode, "movie");
+  assert.equal(film.season, undefined);
 });

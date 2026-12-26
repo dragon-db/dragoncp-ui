@@ -1017,8 +1017,8 @@ class SecondLookTests(HandMadeCase):
         self.engine.check()
         real = self.engine._select_by_rule
 
-        def then_an_admin_deletes_the_newest(rule):
-            chosen = real(rule)
+        def then_an_admin_deletes_the_newest(rule, **more):
+            chosen = real(rule, **more)
             self.engine.delete(capture_ids=[made[3][1], made[4][1]])
             return chosen
 

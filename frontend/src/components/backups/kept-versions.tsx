@@ -26,7 +26,7 @@ import { VersionCompareView } from "@/components/backups/version-compare";
 import { useBackupRuns, useBackupSlot, useBackupsForMedia } from "@/hooks/useBackups";
 import { errorText } from "@/lib/api-error";
 import { formatBytes } from "@/lib/explore-format";
-import { lastRestore, type KeptScope } from "@/lib/kept-versions";
+import { backupsLink, lastRestore, type KeptScope } from "@/lib/kept-versions";
 import { dateTime, day } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import type { MediaVersion, MediaVersions } from "@/lib/backup-types";
@@ -434,6 +434,7 @@ function KeptBody({
           <>
             <Link
               to="/backups"
+              search={backupsLink(scope, data?.library)}
               className="mr-auto text-[13.5px] font-medium text-foreground-2 underline underline-offset-3 hover:text-foreground max-sm:py-2"
             >
               Pin or delete on the Backups page

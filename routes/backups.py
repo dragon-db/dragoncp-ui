@@ -61,6 +61,22 @@ def _fail(message: str, code: int = 400):
     return jsonify({'status': 'error', 'message': message}), code
 
 
+def _body() -> Dict:
+    """
+    The request's JSON object, or an empty one. A body that is missing, is
+    not JSON, or is JSON of another shape (a list, a string) reads as empty,
+    so the route answers 400 for what is missing and never breaks on it.
+    """
+    payload = request.get_json(silent=True)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _error(what: str, error: Exception):
+    """An answer for something that broke on the server, with the reason."""
+    print(f"❌ {what}: {error}")
+    return _fail(f"{what}: {error}", 500)
+
+
 def _capture_label(capture_id: str) -> str:
     """
     Name a backup version for the activity trail.
@@ -569,13 +585,12 @@ def api_backups_delete_preview():
     Reads only. Deleting a backup has no undo — those files are the last copy of
     that version — so the numbers go in front of the operator first.
     """
-    payload = request.json or {}
+    payload = _body()
     try:
         capture_ids = _id_list(payload, 'capture_ids')
-        slot_keys = _id_list(payload, 'slot_keys')
     except ValueError as error:
         return _fail(str(error))
-    if not capture_ids and not slot_keys:
+    if not capture_ids:
         return _fail('Select something to delete')
 
     try:
@@ -583,8 +598,6 @@ def api_backups_delete_preview():
             'status': 'success',
             **_service().preview_delete(
                 capture_ids=capture_ids,
-                slot_keys=slot_keys,
-                keep_newest=max(0, int(payload.get('keep_newest') or 0)),
                 include_pinned=bool(payload.get('include_pinned')),
             ),
         })
@@ -598,21 +611,20 @@ def api_backups_delete_many():
     """
     Remove several versions at once — the space-reclaiming action.
 
-    Accepts explicit `capture_ids`, or `slot_keys` to clear whole items, with
-    `keep_newest` to leave the most recent N of each. Pinned versions are held
-    back unless `include_pinned` is set, and the count held back is reported.
+    Takes explicit `capture_ids` only. Pinned versions are held back unless
+    `include_pinned` is set, and the count held back is reported. To clear
+    episodes down to their newest N, use `/backups/keep-newest/*`.
 
-    With `capture_ids`, `seen_links` is required and must name every one of
-    them with the link state its screen showed. A version whose state has
-    changed since, or whose library cannot be read now, is held back.
+    `seen_links` is required and must name every id with the link state its
+    screen showed. A version whose state has changed since, or whose library
+    cannot be read now, is held back.
     """
-    payload = request.json or {}
+    payload = _body()
     try:
         capture_ids = _id_list(payload, 'capture_ids')
-        slot_keys = _id_list(payload, 'slot_keys')
     except ValueError as error:
         return _fail(str(error))
-    if not capture_ids and not slot_keys:
+    if not capture_ids:
         return _fail('Select something to delete')
     seen = payload.get('seen_links')
     if seen is not None and not (isinstance(seen, dict) and all(
@@ -620,14 +632,12 @@ def api_backups_delete_many():
         return _fail("'seen_links' must map version ids to link states")
     # Every version chosen by id comes with what the screen said about it, so
     # no screen can delete on an old view of the library.
-    if capture_ids and any(capture_id not in (seen or {}) for capture_id in capture_ids):
+    if any(capture_id not in (seen or {}) for capture_id in capture_ids):
         return _fail(_NEEDS_SEEN)
 
     try:
         result = _engine().delete(
             capture_ids=capture_ids,
-            slot_keys=slot_keys,
-            keep_newest=max(0, int(payload.get('keep_newest') or 0)),
             include_pinned=bool(payload.get('include_pinned')),
             seen_links=seen,
         )
@@ -640,7 +650,6 @@ def api_backups_delete_many():
                    target_type='backup_capture',
                    detail=summarise(removed, reclaimed=result['reclaimed'],
                                     extra={'skipped_pinned': result['skipped_pinned'],
-                                           'by_slot': bool(slot_keys),
                                            'backup_run': result.get('run_id')}))
         return jsonify({'status': 'success', 'message': _deleted_message(result), **result})
     except Exception as error:  # noqa: BLE001
@@ -721,9 +730,20 @@ def api_backups_index():
 
     Each file says which library, path, season and episode it belongs to.
     Filters: `library`, `state` (a restore-link state), `group` (ok, review,
-    reclaim, unknown), `reason`, `kind`, `search`, `pinned`, `media_title_id`.
+    reclaim, unknown), `reason`, `kind`, `search`, `pinned`, `media_title_id`,
+    `title` (the title's folder), `season`, `episode` (`S01E02`, `movie`,
+    `extras`) and `same_as` (a version id: the versions of its movie or
+    episode).
+
+    Paging: `titles_limit` and `titles_offset` page by whole titles, sorted
+    over everything that matches by `sort` (`recent` or `size`); the answer
+    says `titles_total`. Without `titles_limit`, `limit` and `offset` count
+    versions, 2,000 at most.
     """
     try:
+        sort = request.args.get('sort') or 'recent'
+        if sort not in ('recent', 'size'):
+            return _fail('sort must be recent or size.')
         _engine().check_quietly()
         return jsonify({'status': 'success', **_engine().index_view(
             library=request.args.get('library') or None,
@@ -735,7 +755,14 @@ def api_backups_index():
             pinned=_flag('pinned'),
             media_title_id=request.args.get('media_title_id', type=int),
             limit=request.args.get('limit', 500, type=int),
-            offset=request.args.get('offset', 0, type=int))})
+            offset=request.args.get('offset', 0, type=int),
+            title=request.args.get('title') or None,
+            season=request.args.get('season', type=int),
+            episode=request.args.get('episode') or None,
+            same_as=request.args.get('same_as') or None,
+            sort=sort,
+            titles_limit=request.args.get('titles_limit', type=int),
+            titles_offset=request.args.get('titles_offset', 0, type=int))})
     except Exception as error:  # noqa: BLE001
         print(f"❌ Error reading the backups index: {error}")
         return _fail(f'Failed to read the index: {error}', 500)
@@ -901,6 +928,72 @@ def api_backups_save_retention():
         return _fail(str(error))
     except Exception as error:  # noqa: BLE001
         return _fail(f'Failed to save the rule: {error}', 500)
+
+
+def _keep_newest_request(payload: Dict):
+    """(ids, keep) of a "keep the newest N" request, or a refusal."""
+    try:
+        ids = _id_list(payload, 'capture_ids')
+    except ValueError:
+        ids = None
+    if not ids:
+        return None, _fail('Tick the backups to clean up first.')
+    keep = payload.get('keep')
+    if isinstance(keep, bool) or not isinstance(keep, int) or not 1 <= keep <= 50:
+        return None, _fail('keep must be a whole number from 1 to 50.')
+    return (ids, keep), None
+
+
+@backups_bp.route('/backups/keep-newest/preview', methods=['POST'])
+@require_auth
+def api_backups_keep_newest_preview():
+    """
+    What "keep the newest N" would delete out of the ticked versions
+    (`capture_ids`, `keep`). Reads only. Counted the way auto-delete counts,
+    with every protection it has; only ticked versions can be listed.
+    """
+    asked, refusal = _keep_newest_request(_body())
+    if refusal:
+        return refusal
+    try:
+        return jsonify({'status': 'success', **_engine().keep_newest_preview(*asked)})
+    except Exception as error:  # noqa: BLE001
+        return _error('Could not preview the cleanup', error)
+
+
+@backups_bp.route('/backups/keep-newest/apply', methods=['POST'])
+@require_auth
+def api_backups_keep_newest_apply():
+    """
+    Delete what the preview listed. `approved` is required: the ids the
+    preview showed. Only those are removed, and only the ones still chosen.
+    """
+    payload = _body()
+    asked, refusal = _keep_newest_request(payload)
+    if refusal:
+        return refusal
+    approved = payload.get('approved')
+    if not isinstance(approved, list) or not all(isinstance(i, str) for i in approved):
+        return _fail('Preview the list first. Only the versions the preview showed '
+                     'are removed.')
+    try:
+        result = _engine().keep_newest(*asked, approved=approved, actor=current_actor())
+        extra = len(result.get('not_previewed') or [])
+        more = (f" {extra} more would go now and were not in the list you saw. They were "
+                f"left alone: preview again to see them." if extra else '')
+        if not result.get('deleted_count'):
+            why = (result.get('why') or (result.get('errors') or [''])[0]
+                   or 'nothing in the list is chosen any more')
+            return jsonify({'status': 'success',
+                            'message': f"Nothing was removed: {why}.{more}", **result})
+        held = len(result.get('held_back') or [])
+        kept = f" {held} left alone, see the run for why." if held else ''
+        return jsonify({
+            'status': 'success',
+            'message': (f"Removed {result['deleted_count']} older version(s), freeing "
+                        f"{result['reclaimed'] / 1e9:.2f} GB.{kept}{more}"), **result})
+    except Exception as error:  # noqa: BLE001
+        return _error('Could not run the cleanup', error)
 
 
 @backups_bp.route('/backups/retention/queue')

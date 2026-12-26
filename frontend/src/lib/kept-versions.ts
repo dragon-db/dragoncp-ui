@@ -40,6 +40,34 @@ export function keptKeyForFile(
   return episodes.find((key) => kept?.[key]) ?? episodes[0];
 }
 
+/** Explore's name for a library, as Backups names it. */
+const BACKUPS_LIBRARY: Record<string, string> = {
+  movies: "movies",
+  tvshows: "shows",
+  anime: "anime",
+};
+
+/**
+ * Where "Pin or delete on the Backups page" goes: the Backups list narrowed
+ * to what the pop-up is showing, the title and, when it is on one episode,
+ * that episode and its season. `library` is the server's own answer when it
+ * has arrived.
+ */
+export function backupsLink(
+  scope: KeptScope,
+  library?: string
+): { tab: "backups"; library?: string; title: string; season?: number; episode?: string } {
+  // The key is the server's (`S01E02`), so its season is read from it, not from a file name.
+  const season = scope.key ? /^S(\d+)E\d+$/.exec(scope.key) : null;
+  return {
+    tab: "backups",
+    library: library ?? BACKUPS_LIBRARY[scope.mediaType],
+    title: scope.folder,
+    season: season ? Number(season[1]) : undefined,
+    episode: scope.key ?? undefined,
+  };
+}
+
 /**
  * The newest restore of this title (or of one episode of it) that really ran.
  *

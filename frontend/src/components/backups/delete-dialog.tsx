@@ -1,4 +1,4 @@
-import { IconFlask, IconPinFilled, IconRestore, IconTrash } from "@tabler/icons-react";
+import { IconFlask, IconPinFilled, IconRestore, IconStack2, IconTrash } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -224,6 +224,7 @@ export function SelectionBar({
   onDelete,
   onClear,
   onRestore,
+  onKeepNewest,
   restoreLabel,
   restoring = false,
   docked = true,
@@ -233,6 +234,8 @@ export function SelectionBar({
   onDelete: () => void;
   onClear: () => void;
   onRestore?: () => void;
+  /** Opens "keep the newest N, delete older" for what is ticked. */
+  onKeepNewest?: () => void;
   restoreLabel?: string;
   restoring?: boolean;
   docked?: boolean;
@@ -268,6 +271,18 @@ export function SelectionBar({
           >
             <IconRestore className="size-4" />
             {restoreLabel ?? `Restore ${count}`}
+          </Button>
+        )}
+        {onKeepNewest && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onKeepNewest}
+            title="Of each movie or episode ticked, keep the newest and delete the older ones"
+            className="h-9 text-[13.5px] max-sm:h-11"
+          >
+            <IconStack2 className="size-4" />
+            Keep newest…
           </Button>
         )}
         <Button

@@ -1,9 +1,16 @@
-import { useEffect } from "react";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import api, { activityApi } from "@/lib/api";
 import { HISTORY_LENS_ACTIONS } from "@/lib/backup-types";
 import type {
   AutoDeleteQueue,
+  KeepNewestPreview,
   BackupCatalogue,
   BackupCoverage,
   BackupIndex,
@@ -465,12 +472,9 @@ export function usePinCapture() {
 // are always shown first. `POST /backups/captures/<id>/delete` still exists for
 // API callers; it removes the files and the index entry together.
 
-/** Selection for a bulk delete: explicit versions, or whole items. */
+/** Selection for a bulk delete: the versions ticked, by id. */
 export interface DeleteSelection {
-  capture_ids?: string[];
-  slot_keys?: string[];
-  /** Leave the most recent N of each selected item. */
-  keep_newest?: number;
+  capture_ids: string[];
   include_pinned?: boolean;
   /**
    * What the review list said about each version (`id → link state`). The
@@ -587,30 +591,121 @@ export interface IndexFilters {
   state?: string;
   search?: string;
   pinned?: boolean;
+  /** One title, by its folder in the library. */
+  title?: string;
+  season?: number;
+  /** `S01E02`, `movie` or `extras`. */
+  episode?: string;
 }
+
+/** How many titles one page of the Backups list holds. */
+const TITLES_PER_PAGE = 60;
 
 /**
  * Every kept version, its files, and where each belongs in the library.
  *
- * Asks for the server's largest page: the list is grouped by title, and a page
- * that ends inside a title would show it with too few versions.
+ * The server sorts everything that matches and hands it out a page of whole
+ * titles at a time, so a title is never cut in two and nothing is out of
+ * reach, however many versions there are. `data` is every page loaded so far
+ * as one list; `fetchMore` asks for the next titles.
  */
-export function useBackupIndex(filters: IndexFilters, enabled = true) {
-  const { library, group, state, search, pinned = false } = filters;
-  return useQuery({
-    queryKey: [KEY, "index", library, group, state, search, pinned],
-    queryFn: async () => {
-      const params = new URLSearchParams({ limit: "2000" });
+export function useBackupIndex(filters: IndexFilters, sort: SlotSort = "recent", enabled = true) {
+  const { library, group, state, search, pinned = false, title, season, episode } = filters;
+  const query = useInfiniteQuery({
+    queryKey: [KEY, "index", library, group, state, search, pinned, title, season, episode, sort],
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({
+        titles_limit: String(TITLES_PER_PAGE),
+        titles_offset: String(pageParam),
+        sort,
+      });
       if (library) params.set("library", library);
       if (group) params.set("group", group);
       if (state) params.set("state", state);
       if (search) params.set("search", search);
       if (pinned) params.set("pinned", "1");
+      if (title) params.set("title", title);
+      if (season !== undefined) params.set("season", String(season));
+      if (episode) params.set("episode", episode);
       const response = await api.get<{ status: string } & BackupIndex>(`/backups/index?${params}`);
       return response.data;
     },
+    getNextPageParam: (last) => {
+      const next = (last.titles_offset ?? 0) + (last.titles_shown ?? 0);
+      return last.titles_shown && next < (last.titles_total ?? 0) ? next : undefined;
+    },
     enabled,
     placeholderData: keepPreviousData,
+  });
+  const pages = query.data?.pages;
+  const data = useMemo<BackupIndex | undefined>(() => {
+    if (!pages || pages.length === 0) return undefined;
+    return {
+      ...pages[0],
+      versions: pages.flatMap((page) => page.versions),
+      titles_shown: pages.reduce((sum, page) => sum + (page.titles_shown ?? 0), 0),
+    };
+  }, [pages]);
+  return {
+    data,
+    isLoading: query.isLoading,
+    isPlaceholderData: query.isPlaceholderData,
+    error: query.error,
+    refetch: query.refetch,
+    hasMore: Boolean(query.hasNextPage),
+    fetchMore: query.fetchNextPage,
+    fetchingMore: query.isFetchingNextPage,
+  };
+}
+
+/** The versions of the same movie or episode as one version, itself included. */
+export function useSameSlotVersions(captureId: string | null) {
+  return useQuery({
+    queryKey: [KEY, "index", "same-as", captureId],
+    queryFn: async () => {
+      // Every version of that one movie or episode: the server does not page this.
+      const params = new URLSearchParams({ same_as: captureId ?? "" });
+      const response = await api.get<{ status: string } & BackupIndex>(`/backups/index?${params}`);
+      return response.data.versions;
+    },
+    enabled: Boolean(captureId),
+  });
+}
+
+/**
+ * What "keep the newest N" would delete out of the ticked versions. Reads
+ * only. Asked again for every N and never served from an old answer: the list
+ * on screen is what "Delete" sends.
+ */
+export function useKeepNewestPreview(captureIds: string[], keep: number) {
+  return useQuery({
+    queryKey: [KEY, "keep-newest", captureIds, keep],
+    queryFn: async () => {
+      const response = await api.post<{ status: string } & KeepNewestPreview>(
+        "/backups/keep-newest/preview",
+        { capture_ids: captureIds, keep }
+      );
+      return response.data;
+    },
+    enabled: captureIds.length > 0,
+    staleTime: 0,
+    gcTime: 0,
+  });
+}
+
+/** Deletes the list the preview showed (`approved`) and nothing else. */
+export function useKeepNewestApply() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (asked: { capture_ids: string[]; keep: number; approved: string[] }) => {
+      const response = await api.post<RetentionRunResult & { status: string; message: string }>(
+        "/backups/keep-newest/apply",
+        asked
+      );
+      return response.data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: [KEY] }),
   });
 }
 
