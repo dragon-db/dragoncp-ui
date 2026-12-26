@@ -1076,8 +1076,8 @@ export function mediaLine(item: {
 
 /**
  * One kept file and the file in the library now, each read by the media
- * tools: `POST /api/backups/captures/<id>/compare`. `current` is null when
- * nothing is in the library in its place.
+ * tools: `POST /api/backups/captures/<id>/compare`. `current` is the file a
+ * restore would swap with; it is null when nothing is in the library in its place.
  */
 export interface VersionComparison {
   capture_id: string;
@@ -1085,4 +1085,6 @@ export interface VersionComparison {
   kept: MediaRead & { size: number | null };
   current: (MediaRead & { size: number | null }) | null;
   current_file: string | null;
+  /** Why no single library file can be compared with, e.g. several videos and no name match. */
+  note?: string | null;
 }

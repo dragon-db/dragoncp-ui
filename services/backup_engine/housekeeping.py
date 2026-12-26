@@ -272,7 +272,9 @@ class HousekeepingMixin:
         # good one. Nothing of its movie or episode is removed until it can
         # be read again.
         unsure = {key for row in unread
-                  for key in self._count_keys(row, slot_keys.get(row['capture_id']))}
+                  for key in self._count_keys(
+                      row, [key for key in [*(slot_keys.get(row['capture_id']) or []),
+                                            row.get('slot_key')] if key])}
         # Counted per title and episode, by the title table's id when the
         # version has one. The slot key is built from the folder name, so a
         # title that was renamed has its older versions under another key;
@@ -394,10 +396,19 @@ class HousekeepingMixin:
             files = self.captures.files(row['capture_id'])
         listed = {entry['relative_path']: entry.get('file_size') for entry in files}
         movie = row.get('library') == 'movies'
+        season, episode = row.get('season_number'), row.get('episode_number')
         empty = set()
         for name, full in names:
             if not is_media(os.path.basename(name)) or _extra_video(name, movie):
                 continue
+            if not movie and row.get('kind') == 'slot' and episode is not None:
+                # Filed under one episode and named as another: somebody
+                # renamed it in here, and nobody can tell which one it is.
+                # It is a copy of neither until an admin has looked.
+                named = episodes_in_name(os.path.basename(name), season)
+                if named and not any((key.season, key.episode) == (season, episode)
+                                     for key in named):
+                    return UNKNOWN, None
             try:
                 size = os.path.getsize(full)
             except OSError:

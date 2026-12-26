@@ -4140,5 +4140,247 @@ class OfflineLibraryRestoreTests(EngineCase):
         self.assertTrue(os.path.isfile(os.path.join(self.season_dir, episode(1, 'only'))))
 
 
+# ===========================================================================
+# PR review, round two
+# ===========================================================================
+
+def _aged(folder, seconds=600):
+    """Make a version folder look settled, so a check reads it."""
+    then = time.time() - seconds
+    os.utime(folder, (then, then))
+
+
+class RoundTwoCase(EngineCase):
+    def kept(self, name, text='kept'):
+        return self.engine.displace([self.lib(name, text=text)], S.FILE_DELETE,
+                                    label=SHOW)['versions'][0]
+
+    def link_title(self):
+        """Give the show a row in the title table, so its versions carry its id."""
+        from models.media_title import MediaTitleStore
+        self.engine.titles = MediaTitleStore(self.db)
+        self.title_id = self.engine.titles.add_local('tvshows', SHOW)
+
+    def rename_title(self, new_name, flat=False):
+        """Rename the show's folder, as a library manager does, and tell the title table."""
+        os.rename(os.path.join(self.tv_root, SHOW), os.path.join(self.tv_root, new_name))
+        self.season_dir = os.path.join(self.tv_root, new_name, SEASON)
+        if flat:
+            os.rmdir(self.season_dir)
+            self.season_dir = os.path.join(self.tv_root, new_name)
+        self.engine.titles.set_folder(self.title_id, 'tvshows', new_name)
+
+
+class RenamedTitleRestoreTests(RoundTwoCase):
+    """Two kept versions of one episode, kept under two names of the same title."""
+
+    def test_the_same_episode_cannot_go_back_twice(self):
+        self.link_title()
+        first = self.kept(episode(1, 'old'))
+        self.rename_title('Renamed Example Show (2024)')
+        second = self.kept(episode(1, 'new'))
+        self.assertNotEqual(self.captures.get(first)['slot_key'],
+                            self.captures.get(second)['slot_key'])
+        plan = self.engine.plan_restore([first, second])
+        self.assertIn('Only one can be in the library', plan['blocked'])
+        before = self.snapshot()
+        self.assertFalse(self.engine.restore([first, second])[0])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_not_when_the_title_keeps_its_episodes_elsewhere_now_either(self):
+        """Renamed, and the season folder is gone: the two would land in two folders."""
+        self.link_title()
+        first = self.kept(episode(1, 'old'))
+        self.rename_title('Another Example (2024)', flat=True)
+        second = self.kept(episode(1, 'new'))
+        self.assertTrue(self.engine.plan_restore([first, second])['blocked'])
+
+    def test_a_range_and_one_of_its_middle_episodes_cannot_go_back_together(self):
+        self.link_title()
+        whole = self.kept(f"{SHOW} - S01E01-E03 - Range.mkv")
+        self.rename_title('Example Show Alternative (2024)')
+        middle = self.kept(episode(2, 'single'))
+        other = self.kept(episode(4, 'single'))
+        self.assertFalse(self.engine.plan_restore([whole, other])['blocked'])
+        plan = self.engine.plan_restore([whole, middle])
+        self.assertIn('S01E02', plan['blocked'])
+
+    def test_different_episodes_of_a_renamed_title_still_go_back_together(self):
+        self.link_title()
+        first = self.kept(episode(1, 'old'))
+        self.rename_title('Renamed Example Show (2024)')
+        second = self.kept(episode(2, 'new'))
+        ok, message, _detail = self.engine.restore([first, second])
+        self.assertTrue(ok, message)
+        self.assertEqual(sorted(os.listdir(self.season_dir)),
+                         [episode(1, 'old'), episode(2, 'new')])
+
+
+class UndoBringsAnEpisodeBackTwiceTests(RoundTwoCase):
+    """A single episode restored over a file that held more than that episode."""
+
+    def restored_over(self, wide):
+        version = self.kept(episode(1, 'single'))
+        self.lib(wide, text='shared')
+        ok, message, detail = self.engine.restore([version])
+        self.assertTrue(ok, message)
+        return detail['run_id']
+
+    def test_it_is_refused_when_the_other_episode_was_downloaded_again(self):
+        run_id = self.restored_over(f"{SHOW} - S01E01E02 - Double.mkv")
+        self.lib(episode(2, 'later'), text='later')
+        before = self.snapshot()
+        ok, message, _detail = self.engine.undo(run_id)
+        self.assertFalse(ok)
+        self.assertIn('S01E02', message)
+        self.assertIn('twice', message)
+        self.assertEqual(self.snapshot(), before)
+        state = self.engine.undo_state(self.store.get(run_id))
+        self.assertFalse(state['available'])
+        self.assertIn(episode(2, 'later'), state['reason'])
+
+    def test_it_is_refused_for_the_middle_of_a_range_too(self):
+        run_id = self.restored_over(f"{SHOW} - S01E01-E03 - Range.mkv")
+        self.lib(episode(2, 'later'), text='later')
+        self.assertFalse(self.engine.undo(run_id)[0])
+
+    def test_it_is_refused_when_the_file_arrives_after_the_folder_is_locked(self):
+        run_id = self.restored_over(f"{SHOW} - S01E01-E03 - Range.mkv")
+        real = self.engine._hold
+
+        def later(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self.lib(episode(2, 'later'), text='later')
+            return answer
+
+        with patch.object(self.engine, '_hold', side_effect=later):
+            self.assertFalse(self.engine.undo(run_id)[0])
+        self.assertEqual(sorted(os.listdir(self.season_dir)),
+                         [episode(1, 'single'), episode(2, 'later')])
+
+    def test_another_episode_in_the_folder_does_not_stop_it(self):
+        run_id = self.restored_over(f"{SHOW} - S01E01-E03 - Range.mkv")
+        self.lib(episode(4, 'later'), text='unrelated')
+        ok, message, _detail = self.engine.undo(run_id)
+        self.assertTrue(ok, message)
+        self.assertEqual(sorted(os.listdir(self.season_dir)),
+                         [f"{SHOW} - S01E01-E03 - Range.mkv", episode(4, 'later')])
+
+
+class CheckNowFileByFileTests(RoundTwoCase):
+    """The check compares each kept file, not the count and the total size."""
+
+    def listed(self, version):
+        return {row['relative_path']: row['file_size'] for row in self.captures.files(version)}
+
+    def test_a_kept_file_renamed_inside_its_folder_is_read_again(self):
+        version = self.kept(episode(1, 'old'))
+        folder = self.version_dir(version)
+        os.rename(os.path.join(folder, episode(1, 'old')),
+                  os.path.join(folder, episode(1, 'new')))
+        _aged(folder)
+        report = self.engine.check(asked=True, deep=True)
+        self.assertEqual(len(report['reread']), 1)
+        self.assertEqual(list(self.listed(version)), [episode(1, 'new')])
+        ok, message, _detail = self.engine.restore([version])
+        self.assertTrue(ok, message)
+        self.assertTrue(os.path.isfile(os.path.join(self.season_dir, episode(1, 'new'))))
+
+    def test_two_files_that_changed_size_with_the_same_total_are_read_again(self):
+        names = [episode(1, 'old'), episode(1, 'old', 'srt')]
+        version = self.engine.displace([self.lib(name, text='abcd') for name in names],
+                                       S.FILE_DELETE, label=SHOW)['versions'][0]
+        folder = self.version_dir(version)
+        Path(folder, names[0]).write_bytes(b'a')
+        Path(folder, names[1]).write_bytes(b'1234567')
+        for name in names:
+            os.utime(os.path.join(folder, name), (time.time() - 600,) * 2)
+        _aged(folder)
+        self.engine.check(asked=True, deep=True)
+        self.assertEqual(sorted(self.listed(version).values()), [1, 7])
+
+    def test_a_folder_that_cannot_be_read_in_full_keeps_its_entry_as_it_is(self):
+        version = self.kept(episode(1, 'old'))
+        folder = self.version_dir(version)
+        os.rename(os.path.join(folder, episode(1, 'old')),
+                  os.path.join(folder, episode(1, 'new')))
+        _aged(folder)
+        real = file_facts.read_version
+
+        def partly(path):
+            found, readable = real(path)
+            return found, readable and os.path.normpath(path) != os.path.normpath(folder)
+
+        with patch.object(file_facts, 'read_version', side_effect=partly):
+            report = self.engine.check(asked=True, deep=True)
+        self.assertEqual(report['reread'], [])
+        self.assertFalse(report['in_step'])
+        self.assertIn('could not be read', report['not_listed'][0]['why'])
+        self.assertEqual(list(self.listed(version)), [episode(1, 'old')])
+        self.assertIsNotNone(self.captures.get(version))
+
+    def test_a_file_renamed_to_another_episode_counts_against_neither(self):
+        """Filed under episode 1, named as episode 2: nobody can tell which it is."""
+        old_one = self.kept(episode(1, 'keep'))
+        old_two = self.kept(episode(2, 'keep'))
+        for version in (old_one, old_two):
+            self.age(version, self.days_ago(20))
+        for tag in ('a', 'b'):
+            folder = self.version_dir(self.kept(episode(1, tag)))
+            os.rename(os.path.join(folder, episode(1, tag)),
+                      os.path.join(folder, episode(2, tag)))
+            _aged(folder)
+        self.engine.check(asked=True, deep=True)
+        self.assertEqual(self.engine.auto_delete()['deleted'], [])
+        self.assertEqual(self.engine.auto_delete(max_gb=0.000001)['deleted'], [])
+        for version in (old_one, old_two):
+            self.assertIsNotNone(self.captures.get(version))
+
+
+class CompareWithTheRestoreTargetTests(EngineCase):
+    """Compare reads the library file a restore would swap with."""
+
+    def setUp(self):
+        super().setUp()
+        self.readers = _Readers()
+        self.engine.media_tools = self.readers
+        self.folder = os.path.join(self.movie_root, FILM)
+
+    def kept_feature(self):
+        target = touch(os.path.join(self.folder, 'Feature.mkv'), text='old')
+        return self.engine.displace([target], S.FILE_DELETE, label=FILM)['versions'][0], target
+
+    def test_a_trailer_that_sorts_first_is_not_the_movie(self):
+        version, target = self.kept_feature()
+        touch(os.path.join(self.folder, 'A-trailer.mkv'), text='trailer')
+        touch(target, text='current')
+        planned = self.engine.plan_restore([version])['displaced']
+        self.assertEqual([entry['path'] for entry in planned], [target])
+        result = self.engine.compare(version)
+        self.assertEqual(result['current_file'], 'Feature.mkv')
+        self.assertIsNone(result['note'])
+        self.assertEqual(self.readers.library, [('local', 'movies', f"{FILM}/Feature.mkv")])
+        self.engine.forget_links()
+        link = self.engine.link_of(self.captures.get(version))
+        self.assertEqual(link['current']['name'], 'Feature.mkv')
+
+    def test_several_videos_and_none_with_its_name_is_said_not_guessed(self):
+        version, _target = self.kept_feature()
+        for name in ('A-trailer.mkv', 'Feature - Other Cut.mkv'):
+            touch(os.path.join(self.folder, name), text=name)
+        self.assertEqual(self.engine.plan_restore([version])['displaced'], [])
+        result = self.engine.compare(version)
+        self.assertIsNone(result['current'])
+        self.assertIsNone(result['current_file'])
+        self.assertIn('2 videos', result['note'])
+        self.assertEqual(self.readers.library, [])
+
+    def test_the_only_video_is_the_movie_whatever_it_is_called(self):
+        version, _target = self.kept_feature()
+        touch(os.path.join(self.folder, 'Feature - Upgraded.mkv'), text='new')
+        self.assertEqual(self.engine.compare(version)['current_file'],
+                         'Feature - Upgraded.mkv')
+
+
 if __name__ == '__main__':
     unittest.main()

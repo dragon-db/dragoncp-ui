@@ -798,13 +798,29 @@ class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
                             chosen['relative_path'])
         out: Dict[str, Any] = {'capture_id': capture_id, 'file': chosen['relative_path'],
                                'kept': self.media_tools.probe_kept(full),
-                               'current': None, 'current_file': None}
-        current = self.current_file(capture)
+                               'current': None, 'current_file': None, 'note': None}
+        # The file a restore of this one would swap with, found the way the
+        # restore finds it. Another video that happens to sort first in the
+        # folder (a trailer beside a movie) is not it.
+        root = self.library_root(capture.get('library') or '')
+        folder = self.title_folder(capture)
+        title_dir = os.path.join(root, folder) if root and folder else None
+        target = self._target_of(capture, chosen, root, title_dir) \
+            if root and chosen.get('is_media') else None
+        current = (self._current_in(capture, target, root) if target else None) \
+            or self.current_file(capture, target=target)
         media_type = media_type_for_library(capture.get('library'))
         if current and media_type:
             out['current_file'] = current['name']
             out['current'] = self.media_tools.probe('local', media_type,
                                                     current['library_path'])
+        elif target and capture.get('kind') == 'slot':
+            beside = [o['name'] for o in self.occupants(capture, os.path.dirname(target))
+                      if o['is_media']]
+            if len(beside) > 1:
+                out['note'] = (f"The folder holds {len(beside)} videos and none has this "
+                               f"file's name, so there is no single file to compare with. "
+                               f"A restore would place it beside them.")
         return out
 
     def coverage(self) -> Dict[str, Any]:

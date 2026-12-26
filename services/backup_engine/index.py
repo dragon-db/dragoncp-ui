@@ -248,16 +248,27 @@ class IndexMixin:
             return self._checked(out, started, actor, asked)
 
         now = time.time()
+        listed = self.captures.all_files()
         for capture_id, location in on_disk.items():
             if capture_id in busy:
                 continue
             row = rows.get(capture_id)
-            if row is not None and row.get('capture_path') == location.relative_path \
-                    and self._same_files(location.path, row):
-                continue
+            same = None
+            if row is not None and row.get('capture_path') == location.relative_path:
+                same = self._same_files(location.path, listed.get(capture_id) or [])
+                if same:
+                    continue
             if self._still_settling(location.path, now):
                 # Being written this minute, here or by the other DragonCP,
                 # which files it itself. The next check reads it.
+                continue
+            if same is None and row is not None \
+                    and row.get('capture_path') == location.relative_path:
+                # Part of the folder could not be looked at. What the list
+                # says about it stays until all of it can be read.
+                out['not_listed'].append({
+                    'path': location.relative_path,
+                    'why': 'Its folder could not be read this time.'})
                 continue
             carried = None
             if row is not None:
@@ -351,13 +362,29 @@ class IndexMixin:
                 'pinned': bool(row.get('pinned')), 'why': why}
 
     @staticmethod
-    def _same_files(version_dir: str, row: Dict[str, Any]) -> bool:
-        """Whether a version folder still holds what its index row says."""
-        count = size = 0
-        for _relative, full in file_facts.version_files(version_dir):
-            count += 1
-            size += file_facts.stat_facts(full)[0]
-        return count == (row.get('file_count') or 0) and size == (row.get('total_size') or 0)
+    def _same_files(version_dir: str, listed: Sequence[Dict[str, Any]]) -> Optional[bool]:
+        """
+        Whether a version folder still holds the files the index lists for
+        it: the same names, each with the same size and the same date. None
+        when the folder could not be read in full, which is neither yes nor no.
+
+        File by file, not by count and total size: a kept file renamed inside
+        its folder has the same count and the same bytes, and a restore looks
+        for it under the name in the list.
+        """
+        on_disk, readable = file_facts.read_version(version_dir)
+        if not readable:
+            return None
+        facts = {}
+        for relative, full in on_disk:
+            try:
+                stat = os.stat(full)
+            except OSError:
+                return None
+            facts[relative] = (stat.st_size, int(stat.st_mtime))
+        return facts == {entry['relative_path']: (entry.get('file_size') or 0,
+                                                   entry.get('modified_time') or 0)
+                         for entry in listed}
 
     @staticmethod
     def _still_settling(version_dir: str, now: float) -> bool:
@@ -606,7 +633,8 @@ class IndexMixin:
         # Looked for where a restore would look: in the folder the file goes
         # back to. That follows a library that names its season folders its
         # own way, or keeps episodes in the title folder.
-        current = self._current_in(capture, placed, root) or self.current_file(capture)
+        current = self._current_in(capture, placed, root) \
+            or self.current_file(capture, target=placed)
         if current is None:
             # "The library has no file for it" must be something that was
             # seen. A season folder that cannot be listed was not looked in.
@@ -628,9 +656,9 @@ class IndexMixin:
             return None
         folder = os.path.dirname(placed)
         videos = [found for found in self.occupants(capture, folder) if found['is_media']]
-        if not videos:
+        best = self._swaps_with(capture, videos, placed)
+        if best is None:
             return None
-        best = videos[0]
         return {'path': best['path'], 'name': best['name'], 'size': best['size'],
                 'mtime': best['mtime'], 'directory': folder,
                 'library_path': os.path.relpath(best['path'], root).replace(os.sep, '/')}

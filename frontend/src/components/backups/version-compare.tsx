@@ -259,6 +259,7 @@ export function VersionCompareView({
           queryError={query.isError ? errorText(query.error, "Could not read the files.") : null}
           onRetry={() => void query.refetch()}
           hasCurrent={hasCurrent}
+          note={data?.note}
           current={currentSide}
           kept={keptSide}
         />
@@ -281,6 +282,7 @@ function CompareSummary({
   queryError,
   onRetry,
   hasCurrent,
+  note,
   current,
   kept,
 }: {
@@ -288,6 +290,8 @@ function CompareSummary({
   queryError: string | null;
   onRetry: () => void;
   hasCurrent: boolean;
+  /** Why there is no single library file to compare with, when the server says so. */
+  note?: string | null;
   current: SideState;
   kept: SideState;
 }) {
@@ -318,7 +322,8 @@ function CompareSummary({
     return (
       <div className="flex items-center gap-2.5 rounded-lg border border-border bg-elevated px-4 py-3 text-[13.5px] text-foreground-2">
         <IconInfoCircle className="size-4 flex-none text-foreground-2" />
-        Nothing is in the library in its place right now. Showing what this backup holds.
+        {note ?? "Nothing is in the library in its place right now."} Showing what this backup
+        holds.
       </div>
     );
   }

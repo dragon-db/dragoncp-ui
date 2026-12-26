@@ -203,7 +203,7 @@ class SwapMixin:
                 capture_id, selected, place_at if len(ids) == 1 else None))
 
         targets: Dict[str, str] = {}
-        slots: Dict[str, str] = {}
+        slots: Dict[str, frozenset] = {}
         for version in plan.versions:
             if version.blocked:
                 continue
@@ -211,10 +211,38 @@ class SwapMixin:
             # Every episode the version holds counts: a double episode and a
             # kept copy of its second half cannot both go back.
             own = capture.get('slot_key') or ''
+            episodes = sorted(self._episodes_of(capture))
             keys = [f"{own.rsplit('|', 1)[0]}|{episode}"
-                    for episode in sorted(self._episodes_of(capture))] or ([own] if own else [])
+                    for episode in episodes] or ([own] if own else [])
+            # Counted by the title itself and by where it lands as well, not
+            # only by what its folder was called when it was kept: after a
+            # title is renamed, the older versions of an episode sit under
+            # another name and still go back to the same title. The season
+            # folder alone is not enough either: the title may keep its
+            # episodes somewhere else now than when the version was kept.
+            if capture.get('kind') == 'slot':
+                movie = capture.get('library') == 'movies'
+                same_title = []
+                if capture.get('media_title_id') is not None:
+                    same_title.append(f"title {capture.get('library')} "
+                                      f"{capture['media_title_id']}")
+                root = self.library_root(capture.get('library') or '')
+                folder = self.title_folder(capture)
+                if root and folder:
+                    same_title.append(os.path.normpath(os.path.join(root, folder)))
+                # The library's own top folder is nobody's title: files kept
+                # loose in it belong to different movies.
+                if version.target_dir and (not root or os.path.normpath(version.target_dir)
+                                           != os.path.normpath(root)):
+                    same_title.append(os.path.normpath(version.target_dir))
+                for where in dict.fromkeys(same_title):
+                    if episodes:
+                        keys += [f"{where}|{episode}" for episode in episodes]
+                    elif movie:
+                        keys.append(f"{where}|")
+            holds = frozenset(str(episode) for episode in episodes)
             clash = next((key for key in keys if key in slots), None)
-            if clash and clash == own:
+            if clash and (clash == own or slots[clash] == holds):
                 version.blocked = (f"Two versions of {version.display} were chosen. "
                                    f"Only one can be in the library: pick one.")
                 continue
@@ -223,7 +251,7 @@ class SwapMixin:
                                    f"{clash.rsplit('|', 1)[-1]}. Only one can be in the "
                                    f"library: pick one.")
                 continue
-            slots.update({key: version.capture_id for key in keys})
+            slots.update({key: holds for key in keys})
             for place in version.places:
                 target = os.path.normpath(place.target)
                 if targets.get(target, version.capture_id) != version.capture_id:
@@ -425,11 +453,15 @@ class SwapMixin:
         return found
 
     def current_file(self, capture: Dict[str, Any],
-                     episodes: Optional[Set[EpisodeKey]] = None) -> Optional[Dict[str, Any]]:
+                     episodes: Optional[Set[EpisodeKey]] = None,
+                     target: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """
-        The video the library holds for a version's movie or episode, if any.
+        The video the library holds for a version's movie or episode, if any:
+        the one a restore of the version would swap with (`_swaps_with`).
 
-        `episodes` narrows a version of a double episode to the one asked about.
+        `episodes` narrows a version of a double episode to the one asked
+        about. `target` is where the version's video would go back to; it is
+        worked out here when not given.
         """
         root = self.library_root(capture.get('library') or '')
         title_folder = self.title_folder(capture)
@@ -442,10 +474,37 @@ class SwapMixin:
         videos = [o for o in self.occupants(capture, folder, episodes) if o['is_media']]
         if not videos:
             return None
-        best = videos[0]
+        if target is None:
+            target = self._video_target(capture, root, title_dir)
+        best = self._swaps_with(capture, videos, target)
+        if best is None:
+            return None
         return {'path': best['path'], 'name': best['name'], 'size': best['size'],
                 'mtime': best['mtime'], 'directory': folder,
                 'library_path': os.path.relpath(best['path'], root).replace(os.sep, '/')}
+
+    def _video_target(self, capture: Dict[str, Any], root: str,
+                      title_dir: Optional[str]) -> Optional[str]:
+        """Where a version's (largest) video goes back to, or None."""
+        videos = sorted((f for f in self.captures.files(capture.get('capture_id') or '')
+                         if f.get('is_media')), key=lambda f: -(f.get('file_size') or 0))
+        return self._target_of(capture, videos[0], root, title_dir) if videos else None
+
+    def _swaps_with(self, capture: Dict[str, Any], found: List[Dict[str, Any]],
+                    target: Optional[str]) -> Optional[Dict[str, Any]]:
+        """
+        The one library video a version's video takes the place of, or None.
+
+        One rule for Restore, for "swaps with" on the screens and for
+        Compare, so all three name the same file. An episode's videos are all
+        that episode, so the first stands for them. A movie folder can hold
+        other videos on purpose (a trailer, another cut): there only the
+        video with the version's own name, or the only video, is the movie.
+        """
+        occupant = self._match_occupant(found, target or '')
+        if occupant is None and capture.get('library') != 'movies':
+            occupant = next((o for o in found if o['is_media']), None)
+        return occupant
 
     @staticmethod
     def _match_occupant(occupants: List[Dict[str, Any]], target: str) -> Optional[Dict[str, Any]]:
@@ -519,9 +578,7 @@ class SwapMixin:
             stems = {os.path.splitext(os.path.basename(place.target))[0] for place in videos}
             movie = (version.capture or {}).get('library') == 'movies'
             for place in videos:
-                occupant = self._match_occupant(found, place.target)
-                if occupant is None and found and not movie:
-                    occupant = found[0]
+                occupant = self._swaps_with(version.capture, found, place.target)
                 if occupant is None:
                     if len(found) > 1:
                         version.warnings.append(
@@ -1823,8 +1880,55 @@ class SwapMixin:
             if os.path.lexists(item['from_path']) and \
                     os.path.normpath(item['from_path']) not in targets:
                 return no(f"A new file is where {name} used to be.")
+        twice = self._back_twice(run, places, keeps)
+        if twice:
+            return no(twice)
         return {'available': True, 'reason': '', 'undone_by': None,
                 'returns': len(places), 'comes_back': len(keeps)}
+
+    def _back_twice(self, run: Dict[str, Any], places: Sequence[Dict[str, Any]],
+                    keeps: Sequence[Dict[str, Any]]) -> Optional[str]:
+        """
+        Why an undo would leave an episode in the library twice, or None.
+
+        The file that comes back may hold more than the file that leaves: a
+        double episode swapped out for a single one. If the other episode was
+        downloaded again since, under any name, bringing the double back puts
+        it there a second time. Every episode of every returning video is
+        looked for among the files that stay.
+        """
+        if run.get('library') == 'movies':
+            return None
+        leaving = {os.path.normpath(item['to_path']) for item in places}
+        back = {os.path.normpath(item['from_path']) for item in keeps}
+        for item in keeps:
+            name = os.path.basename(item['from_path'])
+            if not is_media(name) or (item.get('library') or run.get('library')) == 'movies':
+                continue
+            season = item.get('season_number')
+            if season is None:
+                season = run.get('season_number')
+            mine = episodes_in_name(name, season)
+            if not mine:
+                continue
+            folder = os.path.dirname(item['from_path'])
+            try:
+                names = sorted(os.listdir(folder))
+            except FileNotFoundError:
+                continue                        # the folder is made again by the undo
+            except OSError:
+                return (f"The folder {name} goes back to cannot be read right now, so it "
+                        f"cannot be told what is in it. Try again later.")
+            for other in names:
+                full = os.path.normpath(os.path.join(folder, other))
+                if full in leaving or full in back or not is_media(other):
+                    continue
+                shared = mine & episodes_in_name(other, season)
+                if shared:
+                    return (f"{self._episode_words(shared)} is in the library again, as "
+                            f"{other}. Undoing would bring back {name}, which holds it "
+                            f"too, and it would be there twice.")
+        return None
 
     def undo(self, run_id: str, ignore_playback: bool = False,
              actor: Optional[Actor] = None) -> Tuple[bool, str, Dict[str, Any]]:
