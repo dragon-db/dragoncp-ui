@@ -8,9 +8,7 @@ one line below, and nothing outside this package changes.
 """
 
 # Import order is menu order: the registry hands its ids out in the order they
-# were registered, and the sidebar renders that. Deliberately not alphabetical —
-# Discord is the one that does something today, Sonarr and Radarr are next, and
-# Jellyfin is a stub with no decided purpose. Alphabetical put Jellyfin second.
+# were registered, and the sidebar renders that. Not alphabetical on purpose.
 from services.connectors.adapters import discord  # noqa: F401
 from services.connectors.adapters import sonarr  # noqa: F401
 from services.connectors.adapters import radarr  # noqa: F401

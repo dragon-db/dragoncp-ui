@@ -94,6 +94,7 @@ import {
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { StatTiles } from "@/components/layout/stat-tiles";
 import { ago, dateTime } from "@/lib/time";
+import { libraryError } from "@/components/integrations/library-vocab";
 
 // Status / media chips and relative time come from the shared webhook helpers so
 // the page, its dialogs and the dashboard rail all present notifications alike.
@@ -174,6 +175,7 @@ const STATUS_FILTERS = [
   { value: "syncing", label: "Syncing" },
   { value: "MANUAL_SYNC_REQUIRED", label: "Manual" },
   { value: "failed", label: "Failed" },
+  { value: "cancelled", label: "Cancelled" },
 ] as const;
 
 const MEDIA_FILTERS = [
@@ -414,7 +416,7 @@ export function WebhooksPage() {
 
   const debouncedSearch = useDebouncedValue(notificationSearch, 300);
 
-  const [jsonId, setJsonId] = useState<string | null>(null);
+  const [jsonOf, setJsonOf] = useState<{ id: string; kind: "arrival" | "rename" } | null>(null);
   const [dryRunView, setDryRunView] = useState<{
     payload: unknown;
     label: string;
@@ -449,7 +451,7 @@ export function WebhooksPage() {
     return { liveByRunId: byRun, liveByTransferId: byTransfer };
   }, [liveActivity.items]);
 
-  const jsonQuery = useWebhookNotificationJson(jsonId ?? "");
+  const jsonQuery = useWebhookNotificationJson(jsonOf?.id ?? "", jsonOf?.kind);
   const renameDetailsQuery = useRenameNotificationDetails(renameDetailsId ?? "");
 
   const syncMutation = useTriggerWebhookSync();
@@ -704,13 +706,7 @@ export function WebhooksPage() {
   };
 
   const syncAllInGroup = async (group: WebhookItem) => {
-    const candidates = group.notifications.filter(
-      (notification) =>
-        notification.status === "pending" ||
-        notification.status === "failed" ||
-        notification.status === "MANUAL_SYNC_REQUIRED" ||
-        notification.status === "manual_sync_required"
-    );
+    const candidates = group.notifications.filter(isSyncable);
 
     if (!candidates.length) {
       toast.info("Nothing in this group needs a sync");
@@ -962,7 +958,9 @@ export function WebhooksPage() {
                       onComplete={runComplete}
                       onDryRun={runDryRun}
                       onViewDryRun={showStoredDryRun}
-                      onJson={(notification) => setJsonId(notification.notification_id)}
+                      onJson={(notification) =>
+                        setJsonOf({ id: notification.notification_id, kind: "arrival" })
+                      }
                       onDelete={runDelete}
                       selection={{
                         selected: selectAllMatching || selectedKeys.has(item.key),
@@ -1113,10 +1111,7 @@ export function WebhooksPage() {
                         size="sm"
                         variant="outline"
                         onClick={() =>
-                          window.open(
-                            `/api/webhook/rename/notifications/${notification.notification_id}/json`,
-                            "_blank"
-                          )
+                          setJsonOf({ id: notification.notification_id, kind: "rename" })
                         }
                       >
                         <IconCode className="mr-1.5 size-3.5" />
@@ -1163,7 +1158,7 @@ export function WebhooksPage() {
         </TabsContent>
       </Tabs>
 
-      <Dialog open={Boolean(jsonId)} onOpenChange={(open) => !open && setJsonId(null)}>
+      <Dialog open={Boolean(jsonOf)} onOpenChange={(open) => !open && setJsonOf(null)}>
         <DialogContent className="sm:max-w-4xl">
           <DialogHeader>
             <DialogTitle>Webhook JSON</DialogTitle>
@@ -1172,7 +1167,13 @@ export function WebhooksPage() {
           <Textarea
             readOnly
             className="min-h-[50vh] font-mono text-xs sm:min-h-[60vh]"
-            value={jsonQuery.data ? JSON.stringify(jsonQuery.data, null, 2) : "Loading…"}
+            value={
+              jsonQuery.data
+                ? JSON.stringify(jsonQuery.data, null, 2)
+                : jsonQuery.isError
+                  ? libraryError(jsonQuery.error, "Could not load this message.")
+                  : "Loading…"
+            }
           />
         </DialogContent>
       </Dialog>
@@ -1262,10 +1263,10 @@ export function WebhooksPage() {
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    window.open(
-                      `/api/webhook/rename/notifications/${renameDetailsQuery.data.notification.notification_id}/json`,
-                      "_blank"
-                    )
+                    setJsonOf({
+                      id: renameDetailsQuery.data.notification.notification_id,
+                      kind: "rename",
+                    })
                   }
                 >
                   <IconCode className="mr-1.5 size-3.5" />

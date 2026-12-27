@@ -7,7 +7,6 @@ Handles webhook data parsing and sync triggering for movies, series, and anime
 from datetime import datetime
 from typing import Dict, Tuple, List
 from services.path_service import PathService
-from services.sync_logger import log_sync, log_batch, log_validation, log_state_change
 
 
 class WebhookService:
@@ -264,7 +263,7 @@ class WebhookService:
     # automatic path from the receivers, and these manual ones. They used to
     # start transfers directly — no batch, no safety check for movies, and a
     # race with the waiting automatic batch that marked its webhooks failed
-    # while the manual copy ran. The names stay because callers use them.
+    # while the manual copy ran.
 
     def _engine(self):
         return getattr(self.transfer_coordinator, 'sync_engine', None)
@@ -373,7 +372,6 @@ class WebhookService:
                             transfer_id,
                             update_data
                         )
-                        title = webhook_notification.get('series_title', webhook_notification.get('title', 'Unknown'))
                         print(f"📋 Updated {updated_count} {media_type} notification(s) for transfer {transfer_id} to {update_data['status']}")
                         
                         # After successful series/anime transfer, mark all SYNCING notifications linked to this transfer as COMPLETED
@@ -402,7 +400,7 @@ class WebhookService:
         """
         try:
             if not transfer_id:
-                print(f"⚠️ No transfer_id provided for completion marking")
+                print("⚠️ No transfer_id provided for completion marking")
                 return
             
             print(f"🔄 Marking all notifications linked to transfer {transfer_id} as COMPLETED")

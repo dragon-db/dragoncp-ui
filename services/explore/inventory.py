@@ -16,7 +16,7 @@ shift fields. See the note on _RECORD_FORMAT.
 
 import os
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from .identity import (
     EpisodeKey,
@@ -72,6 +72,16 @@ class FileEntry:
     @property
     def depth(self) -> int:
         return len([p for p in self.relative_path.split('/') if p])
+
+    @property
+    def nested(self) -> bool:
+        """
+        In a folder the media server cannot see into: Repair's work.
+
+        An episode directly in the show's folder is misplaced too, but the
+        media server plays it, and nothing says which season folder it wants.
+        """
+        return self.misplaced and self.depth > 2
 
 
 @dataclass

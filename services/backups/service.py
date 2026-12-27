@@ -12,7 +12,6 @@ one back and deleting a kept version are all the Backup Engine's
 of this class and leaves a run behind for each.
 """
 
-import os
 import shutil
 from typing import Dict, List, Optional, Tuple
 
@@ -363,7 +362,7 @@ class BackupsService:
                     entry['files'] = describe_files(
                         self.captures.files(capture_record['capture_id']), entry['capture_dir'],
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 - a preview without the file names still previews
                     pass
             captures.append(entry)
 
@@ -388,11 +387,11 @@ class BackupsService:
         """
         try:
             files = self.captures.files(capture_record['capture_id'])
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a thinner record, never a refused delete
             files = []
         try:
             capture_dir = self.layout.absolute(capture_record.get('capture_path') or '')
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a thinner record, never a refused delete
             capture_dir = None
         return describe_capture(
             capture_record, files=files, display=self._display(capture_record), capture_dir=capture_dir,

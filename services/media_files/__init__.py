@@ -7,6 +7,8 @@ Restore) are built in many places and nested inside each other, so the one
 writer is registered here at start-up instead of being handed down through
 each of them. `recorder()` is None until then (and in tests that don't set
 one), and every call site treats None as "nothing to record".
+
+Rules, reasons and where to start: `docs/areas/file-history.md`.
 """
 
 _service = None

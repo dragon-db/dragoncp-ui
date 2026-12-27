@@ -7,7 +7,7 @@ files over rsync's own daemon, on a plain port, move at 27 MB/s. This package
 owns that daemon: generating it, installing it, controlling it and reporting on
 it, all from here.
 
-See `docs/plans/fast-transport.md` for the measurements and the reasoning.
+Rules, reasons and where to start: `docs/areas/fast-route.md`.
 """
 
 from .service import RemoteDaemonError, RemoteDaemonService

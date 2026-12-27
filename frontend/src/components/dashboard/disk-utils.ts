@@ -7,6 +7,7 @@ export function useDisks(): {
   disks: StorageDisk[];
   overview: StorageOverview | undefined;
   isLoading: boolean;
+  isError: boolean;
   warning: number;
   critical: number;
 } {
@@ -15,6 +16,7 @@ export function useDisks(): {
     disks: storage.data?.disks ?? [],
     overview: storage.data,
     isLoading: storage.isLoading,
+    isError: storage.isError,
     warning: storage.data?.warning_percent ?? 90,
     critical: storage.data?.critical_percent ?? 95,
   };

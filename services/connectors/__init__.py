@@ -2,6 +2,8 @@
 """
 The connector layer — one way to talk to an outside service.
 
+Rules, reasons and where to start: `docs/areas/integrations.md`.
+
 Anything in this application that wants to announce something writes this and
 nothing else:
 

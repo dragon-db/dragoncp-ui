@@ -58,6 +58,8 @@ REUSE_SECONDS = 300.0
 #: found for about half an hour, after which a grab of it fails; ours go a
 #: little sooner so the page says "search again" rather than Prowlarr failing.
 KEEP_SECONDS = 25 * 60.0
+TOO_OLD = {'ok': False, 'status': 410,
+           'error': 'This search is too old for Prowlarr. Search again.'}
 MAX_SEARCHES = 8
 #: Indexers asked at the same time, across every search in progress.
 SEARCH_WORKERS = 6
@@ -353,14 +355,14 @@ class ProwlarrService:
         if not answer.ok or not isinstance(answer.data, list):
             return ('unsure', UNSURE_NO_HISTORY)
         since = []
-        for record in answer.data:
-            if not isinstance(record, dict):
+        for entry in answer.data:
+            if not isinstance(entry, dict):
                 continue
-            number = _record_number(record)
+            number = _record_number(entry)
             if number is None or number <= before:
                 continue
-            if str(record.get('eventType') or '').lower() == 'indexerquery':
-                since.append(record)
+            if str(entry.get('eventType') or '').lower() == 'indexerquery':
+                since.append(entry)
         if not since:
             return ('unsure', UNSURE_NO_RECORD)
         if len(since) > 1:
@@ -409,6 +411,10 @@ class ProwlarrService:
                     :len(self._searches) - MAX_SEARCHES + 1]:
                 del self._searches[search_id]
 
+    def _forgotten(self, search) -> bool:
+        """Whether Prowlarr no longer knows the releases of this search."""
+        return self.clock() - search.started > KEEP_SECONDS
+
     def _release(self, search_id: str, release_id: int):
         with self._lock:
             search = self._searches.get(search_id)
@@ -437,8 +443,8 @@ class ProwlarrService:
                            if adapter is not None else 'Refused to send a release: Prowlarr is off',
                            target_type='prowlarr_release', target_label=label)
             return {'ok': False, 'status': 403, 'error': why}
-        if self.clock() - search.started > KEEP_SECONDS:
-            return {'ok': False, 'status': 410, 'error': 'This search is too old for Prowlarr to send from. Search again.'}
+        if self._forgotten(search):
+            return dict(TOO_OLD)
         if not private['guid'] or private['indexer_id'] is None:
             return {'ok': False, 'status': 400, 'error': 'Prowlarr gave no way to send this release.'}
 
@@ -531,6 +537,8 @@ class ProwlarrService:
             return {'ok': False, 'status': 503, 'error': 'Prowlarr is off or not set up in DragonCP.'}
         if not private['download_url']:
             return {'ok': False, 'status': 400, 'error': 'Prowlarr gave no file for this release.'}
+        if self._forgotten(search):
+            return dict(TOO_OLD)
         result = adapter.download(private['download_url'])
         if not result.ok:
             return {'ok': False, 'status': 502, 'error': result.error or 'Prowlarr did not send the file'}
@@ -559,6 +567,8 @@ class ProwlarrService:
         source = private['magnet_url'] or private['download_url']
         if not source:
             return {'ok': False, 'status': 400, 'error': 'This release has no magnet link.'}
+        if self._forgotten(search):
+            return dict(TOO_OLD)
         result = adapter.download(source)
         if not result.ok:
             return {'ok': False, 'status': 502, 'error': result.error or 'Prowlarr did not answer'}

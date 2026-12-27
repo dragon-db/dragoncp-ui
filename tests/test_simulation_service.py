@@ -19,6 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from models.database import DatabaseManager
+from models.sync_run import SyncRunStore
 from models.transfer import Transfer
 from services.simulation_service import SimulationService, SCENARIOS, MAX_TOTAL_MB
 
@@ -73,6 +74,17 @@ class SimulationSafetyTests(unittest.TestCase):
         self.assertEqual(result["transfers_removed"], 1)
         self.assertIsNone(self.model.get("sim_one"))
         self.assertIsNotNone(self.model.get("real_one"), "a real transfer was deleted")
+
+    def test_cleanup_removes_the_syncs_of_simulations_and_no_others(self):
+        runs = SyncRunStore(self.db)
+        for run_id, simulated in (("real_run", 0), ("sim_run", 1)):
+            runs.create({"run_id": run_id, "kind": "manual", "source": "manual",
+                         "state": "done", "media_type": "movies", "is_simulation": simulated})
+        self.coordinator.sync_engine.store = runs
+        self.service.stop = lambda: 0
+        self.service.cleanup()
+        self.assertIsNone(runs.get("sim_run"))
+        self.assertIsNotNone(runs.get("real_run"))
 
     def test_cleanup_removes_generated_files(self):
         run_dir = os.path.join(self.service.root, "run_x", "source")

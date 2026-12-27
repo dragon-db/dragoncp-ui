@@ -11,6 +11,7 @@ construction methods, you MUST integrate bounds checking.
 """
 
 import os
+import re
 from typing import Optional, Tuple
 
 from security import (
@@ -21,12 +22,21 @@ from security import (
 )
 
 
+#: Where each library is on the remote server. A `series` webhook is TV.
+REMOTE_ROOT_KEYS = {'tvshows': 'TVSHOW_PATH', 'series': 'TVSHOW_PATH', 'anime': 'ANIME_PATH'}
+
+#: What a season folder may be called. Sonarr lets an admin choose the name, and
+#: "Specials" is its own choice for season 0.
+SEASON_FOLDER = re.compile(r'(season[ ._-]*\d+|s\d{1,3}|specials)', re.IGNORECASE)
+
+
 class PathService:
     """
     Centralized service for path construction and manipulation.
     
-    Core principle: Destination folder structure should mirror source structure,
-    with only the base path replaced. This ensures that:
+    Core principle: the destination has the source's folder structure, with only
+    the base path replaced. Exception: `settle_destination` sends a title to the
+    folder it already has here, when that has another name. This ensures that:
     1. Folder names are identical (already sanitized by Radarr/Sonarr)
     2. Dry-run and actual sync use the same paths
     3. No issues with special characters in titles
@@ -115,22 +125,35 @@ class PathService:
             return folder_name
         
         elif media_type in ['tvshows', 'anime', 'series']:
-            # For series/anime, we need to determine if this is a season path or series path
-            folder_name = os.path.basename(source_path)
-            
-            # Check if this looks like a season folder
-            if folder_name.lower().startswith('season '):
-                # This is a season path, need to include both series and season
-                series_path = os.path.dirname(source_path)
-                series_folder = os.path.basename(series_path)
-                return f"{series_folder}/{folder_name}"
-            else:
-                # This is just a series folder path
-                return folder_name
+            folder_name, season_name = self._series_and_season(source_path, media_type)
+            return f"{folder_name}/{season_name}" if season_name else folder_name
         
         else:
             raise ValueError(f"Unknown media type: {media_type}")
     
+    def _series_and_season(self, source_path: str, media_type: str
+                           ) -> Tuple[str, Optional[str]]:
+        """
+        The show's folder and the season's, or None for the season when the path
+        is the show itself.
+
+        Inside the library as it is configured, the depth says which is which. A
+        path from elsewhere (Sonarr may see its folders under another root) is
+        judged by the last folder's name. Read as a show, a "Specials" folder
+        would put the episodes of every show together at the top of the library.
+        """
+        source_path = source_path.rstrip('/')
+        root = str(self.config.get(REMOTE_ROOT_KEYS.get(media_type, '')) or '').rstrip('/')
+        if root and source_path.startswith(root + '/'):
+            parts = [part for part in source_path[len(root):].split('/') if part]
+            if len(parts) <= 2:
+                return parts[0], (parts[1] if len(parts) == 2 else None)
+        last = os.path.basename(source_path)
+        parent = os.path.basename(os.path.dirname(source_path))
+        if parent and SEASON_FOLDER.fullmatch(last.strip()):
+            return parent, last
+        return last, None
+
     def get_base_destination(self, media_type: str) -> Optional[str]:
         """
         Get the configured destination base path for a media type.
@@ -175,18 +198,7 @@ class PathService:
             return (folder_name, None)
         
         elif media_type in ['tvshows', 'anime', 'series']:
-            current_folder = os.path.basename(source_path)
-            
-            # Check if this is a season path
-            if current_folder.lower().startswith('season '):
-                # Extract season and series folders
-                season_name = current_folder
-                series_path = os.path.dirname(source_path)
-                folder_name = os.path.basename(series_path)
-                return (folder_name, season_name)
-            else:
-                # Just a series folder
-                return (current_folder, None)
+            return self._series_and_season(source_path, media_type)
         
         else:
             raise ValueError(f"Unknown media type: {media_type}")

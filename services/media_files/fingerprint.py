@@ -15,8 +15,8 @@ Three readings, from cheapest to dearest:
     from the same first 1 MiB, so it costs nothing extra. It names the
     release and survives a rename; a remux makes a new one.
 
-The full SHA-256 of the whole file is not here: it takes seconds per file
-and is filled later, in the background.
+The full SHA-256 of the whole file is not here: it takes seconds per file.
+Filling it later was planned and never built, so `full_hash` is always empty.
 """
 
 import hashlib

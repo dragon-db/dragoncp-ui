@@ -89,7 +89,7 @@ def api_media_dry_run():
         if season_name and not validate_path_component(season_name):
             return jsonify({"status": "error", "message": "Invalid season name"}), 400
 
-        print(f"🔍 Manual dry-run requested from media browser")
+        print("🔍 Manual dry-run requested from media browser")
         print(f"   Media type: {media_type}")
         print(f"   Folder: {folder_name}")
         if season_name:
@@ -113,11 +113,9 @@ def api_media_dry_run():
         if season_name:
             # For series/anime with season
             source_path = f"{source_base}/{folder_name}/{season_name}"
-            is_season_folder = True
         else:
             # For movies or entire series folder
             source_path = f"{source_base}/{folder_name}"
-            is_season_folder = (media_type in ['tvshows', 'anime'])
         
         # Get destination path based on media type
         dest_path_map = {

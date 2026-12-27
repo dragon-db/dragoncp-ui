@@ -11,9 +11,9 @@ Three properties make this safe enough to run unattended after every transfer:
 
   * it only ever touches files that are ALREADY out of the library, so a
     failure here cannot damage media,
-  * it is a rename within one filesystem — instant regardless of file size,
-    because the backup area and the library are separate devices but the
-    staging folder and the tree are not,
+  * it is a rename within one filesystem, instant regardless of file size:
+    the staging folder and the tree are both inside the Backups folder,
+    whichever disk the library is on,
   * it is idempotent. If it dies part-way the staging folder still holds
     whatever is left, and the next run finishes the job.
 

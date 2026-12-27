@@ -66,6 +66,9 @@ IDLE_GRACE_SECONDS = 120.0
 #: control, for the same reason.
 IDLE_MARKER_FILENAME = 'dragoncp_rsyncd.idle'
 
+#: What the idle stop's command answers when another instance is copying.
+IN_USE_ELSEWHERE = 75
+
 #: Every remote command is prefixed with this. A non-interactive session usually
 #: has the user service manager's address set already, but "usually" is not a
 #: property to build the start button on.
@@ -98,6 +101,9 @@ class RemoteDaemonService:
         self._idle_timer: Optional[threading.Timer] = None
         self._idle_generation = 0
         self._idle_due_at: Optional[float] = None
+        # Whether this instance had the server running and has not seen it
+        # stopped since. The switch can be turned off while a copy uses it.
+        self._used = False
 
     # ---- configuration ----------------------------------------------------
 
@@ -397,7 +403,7 @@ class RemoteDaemonService:
             # swallows a failed stop on purpose — it is housekeeping that runs
             # after a transfer and must not raise — so taking the attempt as the
             # answer told operators the port was closed when it was still open.
-            released = self._release(lambda: False)
+            released = self._release(lambda: False, spare_others=False)
             shutdown_failed = not released
 
         # A shutdown that did not happen is not a successful install of an
@@ -521,8 +527,31 @@ class RemoteDaemonService:
     def start(self) -> Tuple[bool, str]:
         return self._service_action('start', 'started')
 
-    def stop(self) -> Tuple[bool, str]:
-        return self._service_action('stop', 'stopped')
+    def stop(self, spare_others: bool = False) -> Tuple[bool, str]:
+        """
+        Stop it. With `spare_others`, only when nobody is connected to it.
+
+        The look and the stop are one remote command, so no extra login. An
+        instance that finds the other one connected owes no stop any more: the
+        other one is using the server, and stops it after its own last copy.
+        """
+        if not spare_others:
+            return self._service_action('stop', 'stopped')
+        with self._ssh() as ssh:
+            code, _, err = self._run(ssh, (
+                f"if ss -Htn state established '( sport = :{self.port} )' 2>/dev/null "
+                f"| grep -q .; then exit {IN_USE_ELSEWHERE}; fi; "
+                f"systemctl --user stop {layout.UNIT_NAME}"))
+        if code == IN_USE_ELSEWHERE:
+            self._cancel_idle_stop()
+            self._used = False
+            return False, 'another DragonCP is copying through it, and will stop it'
+        if code != 0:
+            return False, f"Could not stop the transfer server: {err or code}"
+        self._forget_probe()
+        self._cancel_idle_stop()
+        self._used = False
+        return True, 'The transfer server was stopped'
 
     def restart(self) -> Tuple[bool, str]:
         return self._service_action('restart', 'restarted')
@@ -536,6 +565,7 @@ class RemoteDaemonService:
         if action == 'stop':
             # Stopped by hand or by the idle stop: either way no stop is owed.
             self._cancel_idle_stop()
+            self._used = False
             return True, f"The transfer server was {past}"
         result = self._probe_now(retries=3)
         # Kept, so the caller that asked for the start does not ask the server
@@ -560,6 +590,7 @@ class RemoteDaemonService:
             # Something is about to use it, so a stop that was waiting for it
             # to go idle is off. Whoever uses it releases it again afterwards.
             self._cancel_idle_stop()
+            self._used = True
             result = self.health()
             if result.ok:
                 return True, 'Ready'
@@ -602,15 +633,12 @@ class RemoteDaemonService:
         not at once, but `IDLE_GRACE_SECONDS` after the last job that used it,
         so the next job finds it running. Using it again calls the stop off.
 
-        An instance with the fast route switched off never started the server,
-        so it does not stop it either. Two instances can share one media host —
-        production and a test instance on the same machine — and the server
-        belongs to whichever uses the fast route. Before this check, every dry
-        run and every finished transfer on an instance that never used the
-        route connected to the media host and stopped the server anyway, which
-        cuts off the other instance's copy if it is using it.
+        An instance that never used the server does not stop it either.
+        Production and the beta share one remote server, and the other one may be
+        copying through it. The switch alone does not say so: turned off during
+        a copy, the server that copy used still has to be stopped.
         """
-        if not self.settings.get_bool('FAST_TRANSPORT_ENABLED'):
+        if not self.settings.get_bool('FAST_TRANSPORT_ENABLED') and not self._used:
             return False
         if self.start_at_boot:
             # Told to stay up. Nothing to do.
@@ -702,7 +730,8 @@ class RemoteDaemonService:
         self._schedule_idle_stop(still_needed)
         return True
 
-    def _release(self, still_needed: Callable[[], bool]) -> bool:
+    def _release(self, still_needed: Callable[[], bool],
+                 spare_others: bool = True) -> bool:
         """
         Switch it off once nothing needs it, if it is meant to run on demand.
 
@@ -735,11 +764,15 @@ class RemoteDaemonService:
                 # just started it would then skip the shutdown entirely. Asking
                 # the service manager to stop something already stopped costs
                 # one round trip and always succeeds.
-                stopped, message = self.stop()
+                #
+                # But not under a copy of the other instance. `still_needed`
+                # knows only this one's transfers, and none of those is running,
+                # so whoever is connected now is the other's.
+                stopped, message = self.stop(spare_others=spare_others)
                 if stopped:
                     print('🛑 Transfer server stopped — nothing left to transfer')
                 else:
-                    print(f"⚠️  Could not stop the transfer server: {message}")
+                    print(f"⚠️  Transfer server not stopped: {message}")
                 return stopped
         except Exception as error:  # noqa: BLE001 - housekeeping must not raise
             print(f"⚠️  Could not stop the transfer server: {error}")

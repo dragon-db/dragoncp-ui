@@ -87,6 +87,18 @@ class HistoryTests(_Base):
         self.assertEqual(found[0]['old_name'], os.path.basename(EP1))
         self.assertFalse(found[0]['in_backups'], 'no Backups copy was linked')
 
+    def test_an_edit_that_was_undone_is_not_the_one_that_was_lost(self):
+        path, _ = self.edited()
+        for step, job in enumerate(('job2', 'undo2'), 1):
+            self.put('tvshows', EP1, b'edited again' * step, when=time.time() + 10 * step)
+            self.service.edited(path, actor=ADMIN, edit_job_id=job, summary='A second edit',
+                                recipe={}, undone=job == 'undo2',
+                                undo_of='job2' if job == 'undo2' else None)
+        self.put('tvshows', EP1, b'a repaired download, longer', when=time.time() + 50)
+        self.service.folder_synced(self.season(), transfer_id='t4')
+        self.assertEqual([one['edit_job_id'] for one in self.service.edits_replaced_by('t4')],
+                         ['job1'])
+
     def test_the_new_file_keeps_the_choices_of_the_edit_it_lost(self):
         """What Re-apply fills the window in with."""
         path, file_id = self.edited()

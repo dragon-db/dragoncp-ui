@@ -102,7 +102,7 @@ class VerdictTests(unittest.TestCase):
             backups=[{'rel': 'a.mkv', 'local_size': 5}])
         verdict = report.verdict()
         self.assertIn('1 would be replaced', verdict)
-        self.assertNotIn('backed up first,', verdict)
+        self.assertEqual(1, verdict.count('1 '))
 
     def test_an_empty_plan_does_not_claim_rsync_said_so(self):
         report = dryrun.DryRunReport(ran=False)

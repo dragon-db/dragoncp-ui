@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """
-Radarr.
+Radarr: what is specific to it. What it shares with Sonarr is in `_arr.py`.
 
-Phase 1: stores an address and an API key, and proves they work. Nothing uses
-it yet.
-
-Phase 2 (TASK-020) is the same question Sonarr answers, and simpler — one
-movie, one file — so a movie sync can wait for the download to finish rather
-than starting on the notification.
+The auto-scanner asks it what it imported, the Library tab what it holds, and
+Remote space deletes a film through it. A film sync does not wait for downloads.
+Rules: `docs/areas/integrations.md`.
 """
 
 from typing import Any, Dict, List, Tuple

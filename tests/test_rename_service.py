@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from models.database import DatabaseManager
+from models.media_title import MediaTitleStore
 from models.webhook import RenameNotification
 from services.rename_service import RenameService
 
@@ -122,6 +124,47 @@ class RenameServiceTests(unittest.TestCase):
             os.path.join(self.anime_dest, self.series_folder, new_relative)))
         self.assertEqual(result.get('success_count'), 1)
 
+    def test_the_file_is_found_in_a_folder_spelled_differently_here(self):
+        """Sonarr's "Alpha Bravo … (2025)/Season 01" is "Alpha Bravo …/Season 1" here."""
+        ours = os.path.join(self.anime_dest, self.series_folder.replace(' (2025)', ''))
+        os.rename(os.path.join(self.anime_dest, self.series_folder), ours)
+        os.rename(os.path.join(ours, 'Season 01'), os.path.join(ours, 'Season 1'))
+
+        with patch.dict(os.environ, {'TEST_MODE': '0'}):
+            success, result = self.service.process_rename_webhook(self.webhook_data, 'anime')
+
+        self.assertTrue(success)
+        self.assertEqual((result['status'], result['success_count']), ('completed', 1))
+        self.assertEqual(os.listdir(os.path.join(ours, 'Season 1')),
+                         [os.path.basename(self.new_relative_path)])
+        self.assertEqual(os.listdir(self.anime_dest), [os.path.basename(ours)])
+
+    def test_the_folder_is_known_by_the_series_id_when_the_names_differ(self):
+        ours = os.path.join(self.anime_dest, 'Another Name Entirely')
+        os.rename(os.path.join(self.anime_dest, self.series_folder), ours)
+        MediaTitleStore(self.db).upsert('sonarr', 4711, media_type='anime',
+                                        title=self.series_folder,
+                                        local_folder='Another Name Entirely')
+        self.webhook_data['series']['tvdbId'] = 4711
+
+        with patch.dict(os.environ, {'TEST_MODE': '0'}):
+            success, result = self.service.process_rename_webhook(self.webhook_data, 'anime')
+
+        self.assertTrue(success)
+        self.assertEqual(result['success_count'], 1)
+        self.assertTrue(os.path.exists(os.path.join(ours, self.new_relative_path)))
+
+    def test_a_series_with_no_folder_here_does_not_read_completed(self):
+        os.remove(self.previous_local_path)
+        shutil.rmtree(os.path.join(self.anime_dest, self.series_folder))
+
+        success, result = self.service.process_rename_webhook(self.webhook_data, 'anime')
+
+        self.assertTrue(success, 'Sonarr is not told of an error: it was never synced here')
+        self.assertEqual(result['status'], 'not_here')
+        self.assertEqual(self.rename_model.get(result['notification_id'])['status'], 'not_here')
+        self.assertEqual(os.listdir(self.anime_dest), [])
+
     def test_process_rename_webhook_persists_completed_at(self):
         success, result = self.service.process_rename_webhook(self.webhook_data, 'anime')
 
@@ -153,10 +196,16 @@ class RenameServiceTests(unittest.TestCase):
         self.assertIn('Expected renamed file exists locally', verify_result['files'][0]['message'])
 
     def test_process_rename_webhook_reports_persistence_failure_after_rename(self):
+        self.service.socketio = MagicMock()
+        self.service.notification_service = MagicMock()
         with patch.object(self.rename_model, 'update', return_value=False) as mocked_update:
             success, result = self.service.process_rename_webhook(self.webhook_data, 'anime')
 
         self.assertFalse(success)
+        # The files changed, so open pages and Discord still hear of it.
+        self.assertIn('rename_completed',
+                      [call.args[0] for call in self.service.socketio.emit.call_args_list])
+        self.service.notification_service.send_rename_discord_notification.assert_called_once()
         self.assertTrue(result['persistence_error'])
         self.assertTrue(mocked_update.called)
         self.assertFalse(os.path.exists(self.previous_local_path))

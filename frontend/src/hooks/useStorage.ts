@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import type { StorageOverview } from "@/lib/storage-types";
 
 /**
@@ -11,15 +11,15 @@ import type { StorageOverview } from "@/lib/storage-types";
  */
 export function useStorage() {
   const queryClient = useQueryClient();
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket) return;
     const refresh = () => queryClient.invalidateQueries({ queryKey: ["storage"] });
     socket.on("storage_changed", refresh);
     return () => {
       socket.off("storage_changed", refresh);
     };
-  }, [queryClient]);
+  }, [queryClient, socket]);
 
   return useQuery({
     queryKey: ["storage"],

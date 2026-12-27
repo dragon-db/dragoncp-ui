@@ -5,7 +5,7 @@ happened to it.
 
 One row per file (`media_file`), one history line per change
 (`media_file_event`), and what an MKV tool read from it
-(`media_file_metadata`). Schema and reasons: docs/reference/database-schema.md.
+(`media_file_metadata`). Rules and reasons: `docs/areas/file-history.md`.
 
 The row is the file's identity
 ------------------------------
@@ -321,9 +321,15 @@ class MediaFileStore:
                 if not detail.get('edit_replaced'):
                     continue
                 edit = conn.execute(
-                    "SELECT at, actor_name, summary, edit_job_id FROM media_file_event "
+                    # An edit undone before the replacement was not lost with it.
+                    "SELECT at, actor_name, summary, edit_job_id FROM media_file_event e "
                     " WHERE media_file_id = ? AND kind = 'edited' AND id < ? "
-                    " ORDER BY id DESC LIMIT 1", (row['media_file_id'], row['id'])).fetchone()
+                    "   AND NOT EXISTS (SELECT 1 FROM media_file_event u "
+                    "                    WHERE u.media_file_id = e.media_file_id "
+                    "                      AND u.kind = 'undone' AND u.id < ? "
+                    "                      AND json_extract(u.detail, '$.undo_of') = e.edit_job_id) "
+                    " ORDER BY id DESC LIMIT 1",
+                    (row['media_file_id'], row['id'], row['id'])).fetchone()
                 out.append({
                     'media_file_id': row['media_file_id'], 'media_type': row['media_type'],
                     'rel_path': row['path_after'] or row['rel_path'],

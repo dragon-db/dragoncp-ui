@@ -23,7 +23,7 @@ class WebhookNotification:
         
         try:
             with self.db.get_connection() as conn:
-                cursor = conn.execute('''
+                conn.execute('''
                     INSERT INTO radarr_webhook (
                         notification_id, title, year, folder_path, poster_url, requested_by,
                         file_path, quality, size, languages, subtitles, 
@@ -185,80 +185,20 @@ class WebhookNotification:
 
 class SeriesWebhookNotification:
     """
-    SeriesWebhookNotification model for series/anime webhook notifications
-    
-    STATE LIFECYCLE DOCUMENTATION
-    =============================
-    
-    This model tracks webhook notifications through a comprehensive state lifecycle
-    designed for series/anime auto-sync with intelligent queuing and validation.
-    
-    POSSIBLE STATES:
-    ---------------
-    1. PENDING
-       - Initial state when webhook is received
-       - Notifications batch here during auto-sync wait period
-       - Transitions to: READY_FOR_TRANSFER, MANUAL_SYNC_REQUIRED
-       
-    2. READY_FOR_TRANSFER
-       - Dry-run validation passed, ready for transfer service to pick up
-       - Waiting for slot availability and path conflict checks
-       - Transitions to: SYNCING, QUEUED_SLOT, QUEUED_PATH
-       
-    3. QUEUED_SLOT
-       - Blocked by max concurrent transfer limit (3 transfers)
-       - Waiting for ANY transfer to complete to free a slot
-       - Transitions to: READY_FOR_TRANSFER (when slot available)
-       
-    4. QUEUED_PATH
-       - Blocked by same destination path conflict
-       - Waiting for SAME PATH transfer to complete
-       - Transitions to: READY_FOR_TRANSFER (when same path completes)
-       
-    5. SYNCING
-       - Transfer actively in progress
-       - rsync process running for this season folder
-       - Transitions to: COMPLETED, FAILED, CANCELLED
-       
-    6. COMPLETED
-       - Transfer finished successfully
-       - Terminal state
-       
-    7. FAILED
-       - Transfer failed or error occurred
-       - Terminal state (can be retried)
-       
-    8. MANUAL_SYNC_REQUIRED
-       - Dry-run validation failed (safety checks)
-       - Requires manual user intervention
-       - Terminal state (until manual sync)
-       
-    9. CANCELLED
-       - User cancelled the transfer
-       - Terminal state
-    
-    STATE TRANSITION RULES:
-    ----------------------
-    - BATCHING: Multiple webhooks for same series/season accumulate in PENDING
-      during wait period (tracked by auto_sync_scheduled_at field)
-      
-    - DRY-RUN: Performed once per batch. ALL notifications in batch get same
-      result and transition together (all to READY_FOR_TRANSFER or all to
-      MANUAL_SYNC_REQUIRED)
-      
-    - SAME-PATH GROUPING: When one notification transitions to SYNCING or
-      QUEUED_PATH, ALL notifications with same destination path transition
-      together (ensures consistency)
-      
-    - COMPLETION MARKING: Only notifications in SYNCING state are marked
-      COMPLETED when transfer finishes. PENDING notifications (arrived during
-      sync) stay PENDING for next cycle.
-    
-    QUEUE PRIORITY:
-    --------------
-    1. Path-specific queue (QUEUED_PATH) - Promoted when SAME PATH completes
-    2. Slot queue (QUEUED_SLOT) - Promoted when ANY transfer completes
-    
+    One row per message from Sonarr, for series and anime.
+
+    `status` is written by the sync engine, for every message on a sync at once:
+
+        pending             stored; waiting for its sync, or for a person
+        READY_FOR_TRANSFER  the safety check passed
+        QUEUED_SLOT         waiting for a free copy slot
+        QUEUED_PATH         waiting for another copy into the same folder
+        syncing             being copied
+        completed, failed, cancelled    how its sync ended
+
+    "Needs a person" is not a status. The row stays `pending` with
+    `requires_manual_sync` = 1 and the reason in `manual_sync_reason`. A stopped
+    safety check and a restart both set it. The screens show it as "Manual".
     """
     
     def __init__(self, db_manager):
@@ -270,7 +210,7 @@ class SeriesWebhookNotification:
         
         try:
             with self.db.get_connection() as conn:
-                cursor = conn.execute('''
+                conn.execute('''
                     INSERT INTO sonarr_webhook (
                         notification_id, media_type, series_title, series_title_slug, series_id,
                         series_path, year, tvdb_id, tv_maze_id, tmdb_id, imdb_id,
@@ -758,6 +698,7 @@ class RenameNotification:
     - 'completed': All files renamed successfully
     - 'partial': Some files renamed, some failed
     - 'failed': All files failed to rename
+    - 'not_here': This disk has no folder for the series, so nothing was renamed
     """
     
     def __init__(self, db_manager):
@@ -769,7 +710,7 @@ class RenameNotification:
         
         try:
             with self.db.get_connection() as conn:
-                cursor = conn.execute('''
+                conn.execute('''
                     INSERT INTO rename_webhook (
                         notification_id, media_type, series_title, series_id, series_path,
                         renamed_files, total_files, success_count, failed_count,
@@ -930,8 +871,8 @@ _SONARR_SEARCH_COLUMNS = (
 # 'movie'/'movies' select the Radarr table, anything else the Sonarr table.
 _MOVIE_TYPES = {'movie', 'movies'}
 
-# Not a stored status. `mark_for_manual_sync` leaves status as 'pending' and
-# raises the `requires_manual_sync` flag, so a filter on this name has to
+# Not a stored status. The sync engine leaves status as 'pending' and raises
+# the `requires_manual_sync` flag, so a filter on this name has to
 # become a filter on the flag - matching it against the status column matches
 # nothing, which is exactly what the UI's Manual filter used to do.
 #

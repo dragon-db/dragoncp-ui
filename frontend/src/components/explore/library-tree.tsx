@@ -6,6 +6,7 @@ import { ExpandAll } from "./view-switch";
 import { revealRow } from "./reveal-row";
 import { NestedTag, StatusBadge, TitlesTag, UpgradeTag } from "./explore-bits";
 import { formatAge, formatBytes } from "@/lib/explore-format";
+import { folderHere } from "@/lib/explore-rows";
 import type { ExploreSeriesSummary, ExploreSeason } from "@/lib/explore-types";
 import { namedFor, titleCounts, type NamedTba, type TitleStatus } from "@/lib/rename-types";
 import { MenuTarget, type MenuSpec } from "./row-menu";
@@ -189,10 +190,10 @@ export function LibraryTree({
               const inBranch = selectedSeries === entry.name;
               const seriesSelected = inBranch && (!selectedSeason || flat || !isOpen);
               const seasons = entry.seasons ?? [];
-              const seriesNamed = namedFor(named, entry.name);
+              const seriesNamed = namedFor(named, folderHere(entry));
               const tba = titleCounts(
                 entry.placeholders,
-                titles?.[entry.name],
+                titles?.[folderHere(entry)],
                 walkedAt,
                 undefined,
                 seriesNamed
@@ -247,7 +248,7 @@ export function LibraryTree({
                               item={season}
                               tba={titleCounts(
                                 season.placeholders,
-                                titles?.[entry.name],
+                                titles?.[folderHere(entry)],
                                 walkedAt,
                                 season.local_folder ?? season.name,
                                 seriesNamed

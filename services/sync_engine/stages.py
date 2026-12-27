@@ -73,8 +73,7 @@ STAGES: Tuple[Stage, ...] = (
           'the old version of each file that arrived is moved to Backups; a '
           'file that is only on this disk stays.'),
     Stage(FINISH, 'Finish', 'Close out its webhooks',
-          'Marks every webhook in the batch synced, or failed with the reason, '
-          'and releases a follow-up waiting behind it.'),
+          'Marks every webhook in the batch synced, or failed with the reason.'),
     Stage(TELL, 'Tell', 'Discord + Notifications',
           'Announces the outcome on Discord. Anything that needs a person also '
           'opens an alert in the Notifications tab.'),
@@ -257,6 +256,9 @@ KINDS: Dict[str, KindPolicy] = {
                                   'attempt stopped.'),
         },
     ),
+    # History only: since 2.4.6 a restore is a Backup Engine run
+    # (`services/backup_engine/swap.py`) and no sync of this kind is opened.
+    # Kept so that older rows still read correctly.
     RESTORE: KindPolicy(
         RESTORE, 'Restore',
         'An admin put an older version from the backup area back into the library.',
@@ -273,7 +275,7 @@ KINDS: Dict[str, KindPolicy] = {
                                'is busy: someone is watching it, and parking it '
                                'silently behind a sync is worse than saying so.'),
             TRANSFER: (DIFFERENT, 'A local copy from the backup area, not rsync from '
-                                  'the media server.'),
+                                  'the remote server.'),
             FINISH: (DIFFERENT, 'The file it replaced is kept as a new backup version, '
                                 'so a restore can be undone.'),
         },
@@ -288,7 +290,7 @@ KINDS: Dict[str, KindPolicy] = {
             BATCH: (SKIP, 'Each rehearsal transfer stands alone, so what it exercises is '
                           'the queue’s own rules — slots and folder locks.'),
             READY: (SKIP, 'Skipped: nothing is downloading in a rehearsal.'),
-            SAFETY: (SKIP, 'Skipped: the dry run checks the media server, and a '
+            SAFETY: (SKIP, 'Skipped: the dry run checks the remote server, and a '
                            'simulation copies sandbox files that live on this '
                            'machine.'),
             TRANSFER: (DIFFERENT, 'Real rsync on throwaway files, held to a set speed.'),

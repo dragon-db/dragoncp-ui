@@ -22,8 +22,7 @@ The shape is the one every writing feature in DragonCP follows:
 3. **Undo.** Names are put back with `mkvpropedit`; a rewritten file is put
    back from the copy kept in Backups.
 
-Safety rules (planning/media-tools.md, "Safety rules for anything that
-writes"):
+Safety rules (reasons in `docs/areas/media-tools.md`):
 
 * Paths stay inside the library folder; links are refused.
 * A file whose data a backup shares (two names, one file) is never edited in
@@ -53,12 +52,14 @@ from activity_log import OUTCOME_FAILED, OUTCOME_OK, record as record_activity
 from actor import SYSTEM_ACTOR
 from env_flags import test_mode_enabled
 from services.backup_engine import stages as backup_stages
+from services.backups.layout import TRACK_EDITS_DIR as WORK_DIR
 from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
 from services.media_tools import track_names as tn
 from services.media_tools.catalog import MATROSKA_EXTENSIONS
 from services import edited_ledger
 from services.media_tools.service import LIBRARIES, _inside_local
+from services.sizes import size_words
 
 log = logging.getLogger('dragoncp.media_tools.edits')
 
@@ -87,8 +88,6 @@ SPACE_MARGIN = 1 << 30
 DURATION_TOLERANCE = 1.5
 #: Rough rewrite speed, for the estimate the preview shows (bytes/second).
 REWRITE_SPEED = 150 * 1000 * 1000
-#: Under BACKUP_PATH: where a rewrite is written before it takes the original's place.
-WORK_DIR = '.track-edits'
 
 DEFAULT_RECIPE: Dict[str, Any] = {
     'names': {'video': 'clear', 'audio': 'clean', 'subtitles': 'clean'},
@@ -276,7 +275,8 @@ class TrackEditService:
     def preview(self, library: str, paths: Sequence[str], recipe: Dict[str, Any],
                 overrides: Dict[str, Dict[str, Dict[str, Any]]]) -> Dict[str, Any]:
         plan = self._plan(library, paths, recipe, overrides)
-        return self._public_plan(plan)
+        return dict(self._public_plan(plan),
+                    last_edit=self.last_edit_of(library, [f['path'] for f in plan['files']]))
 
     def _root(self, library: str) -> Tuple[Tuple, str]:
         lib = next((entry for entry in LIBRARIES if entry[0] == library), None)
@@ -366,7 +366,7 @@ class TrackEditService:
                        'changed in place (sudo apt install mkvtoolnix).')
         elif rewrite_bytes and free is not None and free - rewrite_bytes < SPACE_MARGIN:
             blocker = ('Not enough free space on the media server: rewriting these files needs '
-                       f'{_gb(rewrite_bytes + SPACE_MARGIN)} and {_gb(free)} is free. The '
+                       f'{_size(rewrite_bytes + SPACE_MARGIN)} and {_size(free)} is free. The '
                        'originals are kept in Backups, so each rewritten file adds its size.')
         busy = self._busy(root, folder)
         if busy and blocker is None:
@@ -520,25 +520,29 @@ class TrackEditService:
             return 'A sync is copying into this title right now. Try again when it finishes.'
         return None
 
-    def _hold(self, root: str, folder: str, job_id: str) -> Optional[str]:
+    def _hold(self, root: str, folders: Sequence[str], job_id: str) -> Dict[str, str]:
+        """Close these title folders to syncs, all or none: {hold id: folder}."""
         queue = getattr(self.coordinator, 'queue_manager', None)
+        holds: Dict[str, str] = {}
         if queue is None:
-            return None
-        hold_id = f'trackedit_{job_id}'
-        held, _ = queue.hold_folder(hold_id, self._folder_path(root, folder))
-        if not held:
-            raise TrackEditError('A sync is copying into this title right now. Try again when '
-                                 'it finishes.', 409)
-        return hold_id
+            return holds
+        for number, folder in enumerate(folders):
+            hold_id = f'trackedit_{job_id}' + (f'_{number}' if number else '')
+            held, _ = queue.hold_folder(hold_id, self._folder_path(root, folder))
+            if not held:
+                self._release(root, holds)
+                raise TrackEditError('A sync is copying into this title right now. Try again '
+                                     'when it finishes.', 409)
+            holds[hold_id] = folder
+        return holds
 
-    def _release(self, root: str, folder: str, hold_id: Optional[str]) -> None:
+    def _release(self, root: str, holds: Dict[str, str]) -> None:
         queue = getattr(self.coordinator, 'queue_manager', None)
-        if queue is None or hold_id is None:
-            return
-        try:
-            queue.unregister_transfer(hold_id, self._folder_path(root, folder))
-        except Exception:  # noqa: BLE001 - a stuck hold is cleared at the next start
-            log.exception('Could not release the folder held for a track edit')
+        for hold_id, folder in holds.items():
+            try:
+                queue.unregister_transfer(hold_id, self._folder_path(root, folder))
+            except Exception:  # noqa: BLE001 - a stuck hold is cleared at the next start
+                log.exception('Could not release the folder held for a track edit')
 
     # ================================================================ apply
 
@@ -569,9 +573,9 @@ class TrackEditService:
             if self._running:
                 raise TrackEditError('Another track edit is running. Wait for it to finish.', 409)
             job_id = uuid.uuid4().hex[:12]
-            hold_id = None
+            holds: Dict[str, str] = {}
             if not dry_run:
-                hold_id = self._hold(plan['root'], plan['folder'], job_id)
+                holds = self._hold(plan['root'], _title_folders(work), job_id)
             self._running = job_id
         try:
             actor_label = getattr(actor, 'label', None) if actor else None
@@ -587,21 +591,21 @@ class TrackEditService:
             self._jobs[job_id] = state
             self._insert_job(state, plan['recipe'] if kind == 'apply' else None)
             thread = threading.Thread(target=self._run_job, name=f'track-edit-{job_id}',
-                                      args=(state, plan, work, hold_id, actor), daemon=True)
+                                      args=(state, plan, work, holds, actor), daemon=True)
             thread.start()
         except BaseException:
             # No worker is running, so nothing else would ever give these back:
             # the folder would stay closed to syncs and every later edit refused.
             self._jobs.pop(job_id, None)
             self._forget_job(job_id)
-            self._release(plan['root'], plan['folder'], hold_id)
+            self._release(plan['root'], holds)
             with self._job_lock:
                 self._running = None
             raise
         return self.job(job_id)
 
     def _run_job(self, state: Dict[str, Any], plan: Dict[str, Any], work: List[Dict[str, Any]],
-                 hold_id: Optional[str], actor) -> None:
+                 holds: Dict[str, str], actor) -> None:
         try:
             for index, entry in enumerate(work):
                 row = state['files'][index]
@@ -626,7 +630,7 @@ class TrackEditService:
                     state['skipped'] += 1
         finally:
             state['current'] = None
-            self._release(plan['root'], plan['folder'], hold_id)
+            self._release(plan['root'], holds)
             self._tell_jellyfin(state, plan)
             self._finish(state, actor)
             with self._job_lock:
@@ -817,7 +821,7 @@ class TrackEditService:
         except OSError:
             free = None
         if free is not None and free - st.st_size < SPACE_MARGIN:
-            return f'Not enough free space to rewrite this file ({_gb(free)} free).', None
+            return f'Not enough free space to rewrite this file ({_size(free)} free).', None
         engine = getattr(self.coordinator, 'backup_engine', None)
         if engine is None or not engine.is_configured():
             return 'Backups are not available, so the original cannot be kept.', None
@@ -943,18 +947,20 @@ class TrackEditService:
             raise TrackEditError('That edit changed no file, so there is nothing to undo.', 409)
         lib, root = self._root(job['library'])
         mkvmerge, mkvpropedit, prefix = self._tools()
-        plan = {'library': lib[0], 'root': root, 'folder': job['folder'], 'recipe': None,
-                '_mkvmerge': mkvmerge, '_mkvpropedit': mkvpropedit, '_prefix': prefix}
-        busy = self._busy(root, job['folder'])
-        if busy:
-            raise TrackEditError(busy, 409)
         # Each file where it is now: one renamed since the edit is still that
-        # file, and Undo follows it (2.4.5).
+        # file, and Undo follows it (2.4.5). So may its title folder be.
         work = []
         for r in reversed(rows):
             current = self.path_now(r)
             work.append({'path': current, 'name': os.path.basename(current),
                          'action': r['action'], 'row': r})
+        folders = _title_folders(work)
+        for folder in folders:
+            busy = self._busy(root, folder)
+            if busy:
+                raise TrackEditError(busy, 409)
+        plan = {'library': lib[0], 'root': root, 'folder': folders[0], 'recipe': None,
+                '_mkvmerge': mkvmerge, '_mkvpropedit': mkvpropedit, '_prefix': prefix}
         return self._start(plan, work, kind='undo', dry_run=self._test_mode(), actor=actor,
                            undo_of=job_id)
 
@@ -1069,6 +1075,28 @@ class TrackEditService:
                 'SELECT id FROM media_edit_job WHERE library = ? AND folder = ? '
                 'ORDER BY started_at DESC LIMIT ?', (library, folder, limit)).fetchall()
         return [self.job(r['id']) for r in rows]
+
+    def last_edit_of(self, library: str, paths: Sequence[str]) -> Optional[Dict[str, Any]]:
+        """
+        The newest edit any of these files had, however old, or None.
+
+        A file is known by its row in the file history, which keeps its id
+        through a rename and an upgrade, so the edit a new file replaced is
+        found too. An edit still in place comes before one that was undone.
+        """
+        if not paths:
+            return None
+        marks = ','.join('?' * len(paths))
+        with self.db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT e.job_id FROM media_edit e "
+                "  LEFT JOIN media_file f ON f.id = e.media_file_id "
+                " WHERE e.action IN ('propedit', 'remux') "
+                f"  AND ((f.media_type = ? AND f.rel_path IN ({marks})) "
+                f"    OR (f.id IS NULL AND e.library = ? AND e.path IN ({marks}))) "
+                " ORDER BY e.status = 'done' DESC, e.id DESC LIMIT 1",
+                (library, *paths, library, *paths)).fetchone()
+        return self.job(row['job_id']) if row else None
 
     def ledger_rows(self, library: Optional[str] = None) -> List[Dict[str, Any]]:
         """
@@ -1241,14 +1269,17 @@ class TrackEditService:
         its record takes the new size and time, so Explore still reads the
         file as edited and that edit can be undone in its turn. The file's
         own time is left alone: a sync skips a file newer than the remote one.
+        It is found by the file's row in the file history as well as by path:
+        the file may have been renamed between the two edits.
         """
         with self.db.get_connection() as conn:
             beneath = conn.execute(
-                "SELECT id FROM media_edit WHERE library = ? AND path = ? AND id < ? "
+                "SELECT id FROM media_edit "
+                "WHERE (media_file_id = ? OR (library = ? AND path = ?)) AND id < ? "
                 "AND status = 'done' AND action IN ('propedit', 'remux') "
                 "AND size_after = ? AND mtime_after = ? ORDER BY id DESC LIMIT 1",
-                (library, row['path'], row['id'], row['size_before'],
-                 row['mtime_before'])).fetchone()
+                (row.get('media_file_id'), library, row['path'], row['id'],
+                 row['size_before'], row['mtime_before'])).fetchone()
             if beneath is None:
                 return
             conn.execute('UPDATE media_edit SET size_after = ?, mtime_after = ? WHERE id = ?',
@@ -1349,6 +1380,11 @@ def _snapshot(entry: Dict[str, Any], *, after: bool) -> Dict[str, Any]:
     }
 
 
+def _title_folders(work: Sequence[Dict[str, Any]]) -> List[str]:
+    """The title folders these files are in, each once."""
+    return list(dict.fromkeys(f['path'].strip('/').split('/')[0] for f in work))
+
+
 def _describe(entry: Dict[str, Any]) -> str:
     parts = []
     if entry['renames']:
@@ -1365,10 +1401,10 @@ def _describe(entry: Dict[str, Any]) -> str:
     return text
 
 
-def _gb(size: Optional[int]) -> str:
+def _size(size: Optional[int]) -> str:
     if size is None:
         return 'unknown'
-    return f'{size / 1e9:.1f} GB'
+    return size_words(size)
 
 
 def _remove(path: str) -> None:

@@ -76,7 +76,7 @@ export interface Transfer {
   /** True for transfers created by the simulation tool. */
   is_simulation?: boolean;
   /**
-   * How this transfer reached the media host. `daemon` is the fast transfer
+   * Which route this transfer took from the remote server. `daemon` is the fast transfer
    * server, `ssh` the original route, absent for a run that predates the choice
    * or never left this machine.
    *

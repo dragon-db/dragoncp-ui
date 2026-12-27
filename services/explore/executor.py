@@ -160,7 +160,7 @@ class ExploreExecutor:
         dest_root = unit['dest_root']
         mode = unit['mode']
         media_type = record['media_type']
-        series = record['series']
+        folder_name = unit['folder_name']
         season_name = unit.get('season_name')
         season_label = unit.get('season_label') or ''
 
@@ -243,7 +243,7 @@ class ExploreExecutor:
 
         # No engine: the moves are made here, around the start.
         done = self._move(dest_root, transfer_id, moves, fetch,
-                          {'media_type': media_type, 'title': series,
+                          {'media_type': media_type, 'title': record['series'],
                            'season_name': season_name})
         if not done.ok:
             return False, done.message, None
@@ -253,7 +253,7 @@ class ExploreExecutor:
             dest_root,
             operation_type=f"explore_{mode}",
             media_type=media_type,
-            folder_name=series,
+            folder_name=folder_name,
             season_name=season_name,
             extra_fields={
                 'explore_files_from': files_from,
@@ -383,7 +383,7 @@ class ExploreExecutor:
             media_type=record['media_type'],
             source_path=unit['source_root'],
             dest_path=unit['dest_root'],
-            folder_name=record['series'],
+            folder_name=unit['folder_name'],
             season_name=unit.get('season_name'),
             title=record['series'],
             operation_type=f"explore_{mode}",
@@ -452,6 +452,8 @@ def build_execution_spec(plan, season_name: Optional[str] = None) -> Dict:
         units.append({
             'season_label': unit.season_label,
             'season_name': season_name if season_name is not None else unit.season_name,
+            # The title's folder here: what transfers, history and Backups go by.
+            'folder_name': unit.folder_name,
             'source_root': unit.source_root,
             'dest_root': unit.dest_root,
             'mode': mode,

@@ -17,6 +17,7 @@ from env_flags import test_mode_enabled
 # Import services
 from services.backups import BackupsService
 from services.backups.layout import BackupFolderGone, BackupPathNotConfigured
+from services import transfer_resume
 from services.transfer_service import TransferService
 from services.notification_service import NotificationService
 from services.webhook_service import WebhookService
@@ -30,7 +31,7 @@ from services.backup_engine.intake import WATCHED as LEFT_WATCHED
 from models.alert import AlertStore
 from models.sync_run import SyncRunStore
 from models.backup_run import BackupRunStore
-from services.sync_logger import log_sync, log_validation, log_state_change
+from services.sync_logger import log_sync
 from services.queue_manager import QueueManager
 from services.path_service import PathService
 from services.settings_service import SettingsService
@@ -53,7 +54,7 @@ class TransferCoordinator:
     """Main coordinator that orchestrates all transfer-related operations"""
     
     def __init__(self, config, db_manager, socketio=None):
-        print(f"🔄 Initializing TransferCoordinator")
+        print("🔄 Initializing TransferCoordinator")
         self.config = config
         self.db = db_manager
         self.socketio = socketio
@@ -122,7 +123,7 @@ class TransferCoordinator:
 
         # The scheduled auto-scanner — what a webhook never delivered — and the
         # scheduler that runs it. One scheduler for everything DragonCP does on
-        # a clock; this release gives it the Sonarr and Radarr auto-scanners.
+        # a clock; `app.py` registers the jobs of the services it builds.
         self.auto_scanner = AutoScanner(db_manager, self.media_index, self.sync_engine,
                                         config, alerts=self.alerts)
         self.scheduler = SchedulerService(db_manager, alerts=self.alerts)
@@ -143,7 +144,7 @@ class TransferCoordinator:
         self._op_locks: Dict[str, threading.Lock] = {}
         self._op_guard = threading.Lock()
 
-        print(f"✅ TransferCoordinator initialized")
+        print("✅ TransferCoordinator initialized")
 
         # Clean up stale transfer tracking before resuming. Nothing is started
         # here: the sync engine first looks at what the restart interrupted
@@ -218,26 +219,26 @@ class TransferCoordinator:
         extra_fields is merged into the transfer row on whichever path it takes
         (running, path-queued or slot-queued). Explore uses it to attach the
         approved file list, so a promoted or restarted run rebuilds the same
-        command instead of falling back to a whole-directory mirror.
+        command instead of falling back to a copy of the whole folder.
 
         Returns tuple of (success, status_code)
         """
         extra_fields = extra_fields or {}
         
-        log_sync("TransferCoordinator", f"start_transfer() called", 
+        log_sync("TransferCoordinator", "start_transfer() called", 
                 icon="🎯", transfer_id=transfer_id)
         log_sync("TransferCoordinator", f"dest_path: {dest_path}", 
                 icon="📁", transfer_id=transfer_id, indent=1)
         
         # STRICT VALIDATION: Check for duplicate destination BEFORE creating transfer
-        log_sync("TransferCoordinator", f"Checking for duplicate destination...", 
+        log_sync("TransferCoordinator", "Checking for duplicate destination...", 
                 icon="🔍", transfer_id=transfer_id)
         is_duplicate, existing_transfer_id = self.queue_manager.check_duplicate_destination(dest_path, transfer_id)
         log_sync("TransferCoordinator", f"is_duplicate={is_duplicate}, existing={existing_transfer_id}", 
                 icon="📋", transfer_id=transfer_id, indent=1)
         
         if is_duplicate:
-            print(f"🚫 PATH CONFLICT DETECTED - QUEUING!")
+            print("🚫 PATH CONFLICT DETECTED - QUEUING!")
             print(f"   Transfer {transfer_id} -> {dest_path}")
             print(f"   Existing transfer {existing_transfer_id} already syncing to this path")
             
@@ -274,7 +275,7 @@ class TransferCoordinator:
             self.transfer_model.create(transfer_data)
             
             # Update webhook notification status to QUEUED_PATH if this is from a webhook
-            # This will be handled by the calling service (webhook_service or auto_sync_scheduler)
+            # This will be handled by the calling service (the sync engine)
             
             print(f"✅ Transfer {transfer_id} queued (QUEUED_PATH) - will start when path is free")
             
@@ -292,7 +293,7 @@ class TransferCoordinator:
             return (True, 'QUEUED_PATH')  # Transfer queued due to path conflict
         
         # Register transfer with queue manager
-        print(f"📝 Registering transfer with queue manager...")
+        print("📝 Registering transfer with queue manager...")
         can_start, queue_status = self.queue_manager.register_transfer(transfer_id, dest_path)
         print(f"   can_start: {can_start}, queue_status: {queue_status}")
         
@@ -328,7 +329,7 @@ class TransferCoordinator:
         
         # If can start immediately, create with 'pending' status and start transfer
         if can_start:
-            print(f"✅ Can start immediately, creating transfer record...")
+            print("✅ Can start immediately, creating transfer record...")
             # Create transfer record with 'pending' status (will be updated to 'running' by start_rsync_process)
             transfer_data = {
                 'transfer_id': transfer_id,
@@ -345,7 +346,7 @@ class TransferCoordinator:
             
             transfer_data.update(extra_fields)
             self.transfer_model.create(transfer_data)
-            print(f"✅ Transfer record created with status 'pending'")
+            print("✅ Transfer record created with status 'pending'")
             
             # Where rsync sends anything this transfer displaces.
             backup_dir = self._staging_dir(transfer_id)
@@ -365,7 +366,7 @@ class TransferCoordinator:
             # Start the actual transfer process. The engine flips its run to
             # "copying" first, so a webhook arriving from here on goes to the
             # follow-up batch rather than into a copy that may have started.
-            print(f"🚀 Calling start_rsync_process...")
+            print("🚀 Calling start_rsync_process...")
             self._hook('before_transfer_start', transfer_id)
             success = self.transfer_service.start_rsync_process(transfer_id, source_path, dest_path, operation_type, backup_dir)
             print(f"   start_rsync_process returned: {success}")
@@ -679,14 +680,13 @@ class TransferCoordinator:
         is allowed to start (tell the sync engine, announce, let the transfer
         server go), or None when there is nothing.
         """
-        max_wait = 24 * 60 * 60  # 24 hours max wait
-        waited = 0
         check_interval = 5  # How often a wait with no run to watch looks again
 
-        while waited < max_wait:
+        # For as long as it takes. Giving up on a copy that is still running
+        # would leave its slot and its folder taken until a restart.
+        while True:
             if attempt is not None:
                 if not attempt.done.wait(check_interval):
-                    waited += check_interval
                     continue
                 transfer = self.transfer_model.get(transfer_id)
                 status = attempt.outcome or (transfer['status'] if transfer else 'unknown')
@@ -701,7 +701,6 @@ class TransferCoordinator:
                 transfer = self.transfer_model.get(transfer_id)
                 if transfer and transfer['status'] in ['running', 'pending']:
                     time.sleep(check_interval)
-                    waited += check_interval
                     continue
                 status = transfer['status'] if transfer else 'unknown'
 
@@ -760,6 +759,37 @@ class TransferCoordinator:
             return announce
         return None
 
+    @contextmanager
+    def pieces_go_with_their_rows(self):
+        """
+        Around the deletion of transfer rows: the half-copied pieces of each row
+        that is gone afterwards go too.
+
+        Without its row nobody can resume the copy, and the daily sweep leaves a
+        tray it does not know alone, because it may be the other instance's. So
+        what is ours is written down while the rows are still there. Only pieces:
+        a library file rsync put in the tray stays for the Backup Engine.
+        """
+        ours = {}
+        try:
+            if not test_mode_enabled():
+                root = self.backups.layout.staging_root()
+                for name in os.listdir(root) if os.path.isdir(root) else []:
+                    if transfer_resume.has_fragments(os.path.join(root, name)) \
+                            and self.transfer_model.get(name):
+                        ours[name] = os.path.join(root, name)
+        except Exception as error:  # noqa: BLE001 - the rows may still go
+            print(f"⚠️  Could not look for half-copied files: {error}")
+        yield
+        for transfer_id, staging in ours.items():
+            if self.transfer_model.get(transfer_id) is None \
+                    and not self.transfer_service.copy_alive(transfer_id):
+                transfer_resume.discard_fragments(staging)
+                try:
+                    os.rmdir(staging)        # only when nothing else is in it
+                except OSError:
+                    pass
+
     def cancel_transfer(self, transfer_id: str) -> bool:
         """Cancel a running or queued transfer"""
         with self._operating_on(transfer_id):
@@ -770,19 +800,22 @@ class TransferCoordinator:
             result = self.transfer_service.cancel_transfer(transfer_id)
 
             if result:
-                if not copy_alive:
-                    # Nothing is copying, so there is no watcher to wait for.
-                    self.queue_manager.unregister_transfer(transfer_id)
                 # A queued or paused transfer has no completion watcher, so nothing
-                # else would ever close its run.
-                if before.get('status') in ('queued', 'paused', 'pending'):
-                    # Nor would anything settle what it had already set aside
-                    # or displaced: a paused copy has a tray, and an Explore
-                    # download waits with a list of files to keep.
+                # else would settle what it had already set aside or displaced (a
+                # paused copy has a tray, and an Explore download waits with a list
+                # of files to keep) or close its run.
+                unwatched = before.get('status') in ('queued', 'paused', 'pending')
+                if unwatched:
+                    # Before the folder is given on: the next copy would find
+                    # files being put back under it.
                     try:
                         self._settle_backups(transfer_id, 'cancelled')
                     except Exception as error:  # noqa: BLE001 - the cancel stands
                         print(f"⚠️  Backup Engine error for {transfer_id}: {error}")
+                if not copy_alive:
+                    # Nothing is copying, so there is no watcher to wait for.
+                    self.queue_manager.unregister_transfer(transfer_id)
+                if unwatched:
                     self._hook('on_transfer_finished', transfer_id, 'cancelled')
 
             return result
@@ -1401,7 +1434,7 @@ class TransferCoordinator:
                     'incoming_files': []
                 }
             
-            print(f"🔍 Dry-run validation:")
+            print("🔍 Dry-run validation:")
             print(f"   Source (server): {source_path}")
             print(f"   Destination (local): {dest_path}")
             

@@ -24,6 +24,7 @@ from security import validate_path_component, validate_relative_path
 from services.backup_engine import stages as S
 from services.backups.identity import library_for_media_type
 from services.backups.reporting import summarise, summary_line
+from services.sizes import size_words
 
 backups_bp = Blueprint('backups', __name__)
 
@@ -96,7 +97,7 @@ def _capture_label(capture_id: str) -> str:
             elif season is not None:
                 parts.append(f"Season {int(season)}")
             return ' '.join(str(p) for p in parts if p)
-    except Exception:
+    except Exception:  # noqa: BLE001 - the id below will do as a name
         pass
     return capture_id
 
@@ -516,7 +517,7 @@ def _deleted_message(result: Dict) -> str:
     held = result.get('held_back') or []
     held_note = (f". {len(held)} left alone: {held[0]['reason']}" if held else '')
     return (f"Deleted {result['deleted_count']} version(s), "
-            f"reclaiming {result['reclaimed'] / 1e9:.2f} GB{pinned_note}{held_note}")
+            f"reclaiming {size_words(result['reclaimed'])}{pinned_note}{held_note}")
 
 
 @backups_bp.route('/backups/captures/<capture_id>/delete', methods=['POST'])
@@ -646,7 +647,7 @@ def api_backups_delete_many():
             record('backup.bulk_delete',
                    f"Deleted {result['deleted_count']} backup version(s) "
                    f"({summary_line(removed)}), "
-                   f"reclaiming {result['reclaimed'] / 1e9:.2f} GB",
+                   f"reclaiming {size_words(result['reclaimed'])}",
                    target_type='backup_capture',
                    detail=summarise(removed, reclaimed=result['reclaimed'],
                                     extra={'skipped_pinned': result['skipped_pinned'],
@@ -815,7 +816,7 @@ def api_backups_remove_leftovers():
         if result['removed']:
             record('backup.remove_leftovers',
                    f"Removed {len(result['removed'])} leftover(s) from the Backups folder, "
-                   f"freeing {result['reclaimed'] / 1e6:.1f} MB",
+                   f"freeing {size_words(result['reclaimed'])}",
                    target_type='backup_capture',
                    detail={'removed': result['removed'][:50],
                            'reclaimed_bytes': result['reclaimed'],
@@ -826,7 +827,7 @@ def api_backups_remove_leftovers():
                        'the live server.')
         elif result['removed']:
             message = (f"Removed {len(result['removed'])} leftover(s), freeing "
-                       f"{result['reclaimed'] / 1e6:.1f} MB."
+                       f"{size_words(result['reclaimed'])}."
                        + (f" {len(result['refused']) + len(result['errors'])} could not be "
                           f"removed." if result['refused'] or result['errors'] else ''))
         else:
@@ -969,7 +970,7 @@ def api_backups_keep_newest_apply():
         return jsonify({
             'status': 'success',
             'message': (f"Removed {result['deleted_count']} older version(s), freeing "
-                        f"{result['reclaimed'] / 1e9:.2f} GB.{kept}{more}"), **result})
+                        f"{size_words(result['reclaimed'])}.{kept}{more}"), **result})
     except Exception as error:  # noqa: BLE001
         return _error('Could not run the cleanup', error)
 
@@ -1039,7 +1040,7 @@ def api_backups_retention_apply():
         return jsonify({
             'status': 'success',
             'message': (f"Removed {result['deleted_count']} old version(s), "
-                        f"reclaiming {result['reclaimed'] / 1e9:.2f} GB.{more}"),
+                        f"reclaiming {size_words(result['reclaimed'])}.{more}"),
             **result,
         })
     except Exception as error:  # noqa: BLE001

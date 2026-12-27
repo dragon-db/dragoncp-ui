@@ -531,6 +531,19 @@ class LeftoverTests(IndexCase):
         self.assertFalse(item['removable'])
         self.assertIn('15 minutes', item['why_not'])
 
+    def test_the_work_folder_of_edit_tracks_is_never_offered(self):
+        work = os.path.join(self.backup_root, '.track-edits')
+        os.makedirs(work)
+        age(self.backup_root, 3600)
+        self.assertEqual(self.leftovers(), {}, 'an empty one is there to be used again')
+        rewrite = touch(os.path.join(work, 'a-job', episode(1, 'new')))
+        age(self.backup_root, 3600)
+        item = self.leftovers()['.track-edits']
+        self.assertFalse(item['removable'])
+        self.assertIn('Edit tracks', item['why_not'])
+        self.assertEqual(self.engine.remove_leftovers(['.track-edits'])['removed'], [])
+        self.assertTrue(os.path.isfile(rewrite))
+
     def test_removing_leftovers_is_a_run_and_touches_nothing_else(self):
         row = self.kept(1)
         touch(os.path.join(self.backup_root, '.rsync-partial', 'piece.tmp'), size=10)

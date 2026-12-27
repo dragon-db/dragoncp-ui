@@ -220,8 +220,9 @@ KINDS: Dict[str, KindPolicy] = {
         'Renaming a track changes a few words inside the file. No copy is kept: '
         'the old and new names are stored with the edit and in the file history.',
         stages={
-            GUARD: (DIFFERENT, 'Refused when the file shares its data with a kept '
-                               'version, because the edit would change both.'),
+            GUARD: (DIFFERENT, 'Only for a file that shares its data with no other '
+                               'file. One that does is rewritten instead, and its '
+                               'original kept.'),
             MOVE: (SKIP, 'Skipped: nothing leaves the library. Undo writes the old '
                          'names back from the edit record.'),
             FILE: (SKIP, 'Skipped: the edit table and the file history already hold '

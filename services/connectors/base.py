@@ -225,7 +225,7 @@ class Connector:
         """This connector's secret, by name. Returns '' when unset."""
         try:
             return self._secrets(name) or ''
-        except Exception:
+        except Exception:  # noqa: BLE001 - unreadable reads as not saved
             return ''
 
     def setting(self, name: str, default: str = '') -> str:

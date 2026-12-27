@@ -26,6 +26,7 @@ from services.media_files import replaced_edits
 from services.connectors.events import (
     ACCENT_RENAME,
     FAILURE,
+    INFO,
     SUCCESS,
     SYNC_AUTO,
     SYNC_MANUAL,
@@ -44,9 +45,8 @@ ROUTE_LABELS = {
 }
 
 #: What a log line must end in to name a media file: everything the library
-#: counts as video (the master media table reads the same log), plus two
-#: more that a sync can bring.
-_MEDIA_EXTENSIONS = tuple(sorted(VIDEO_EXTENSIONS | {'.flv', '.webm'}))
+#: counts as video (the master media table reads the same log).
+_MEDIA_EXTENSIONS = tuple(sorted(VIDEO_EXTENSIONS))
 
 #: How a line in a transfer's log starts when it is a message and not a file
 #: rsync copied. Only messages that can end in a file name need to be here: a
@@ -214,34 +214,39 @@ class NotificationService:
             if not logs:
                 return stats
 
-            # Look through the logs for summary information (usually at the end)
+            def found(name, value):
+                if stats[name] is None:
+                    stats[name] = value
+
+            # From the end, and the first find stays: a retry adds to the same
+            # log, and the summary of the last try is the one that counts.
             for line in reversed(logs):
                 # Extract transfer statistics from rsync output
                 # Number of regular files transferred: "Number of regular files transferred: 1"
                 if 'Number of regular files transferred:' in line:
                     match = re.search(r'Number of regular files transferred:\s*(\d+)', line)
                     if match:
-                        stats['regular_files_transferred'] = int(match.group(1))
+                        found('regular_files_transferred', int(match.group(1)))
 
                 # Number of deleted files: "Number of deleted files: 0"
                 if 'Number of deleted files:' in line:
                     match = re.search(r'Number of deleted files:\s*(\d+)', line)
                     if match:
-                        stats['deleted_files'] = int(match.group(1))
+                        found('deleted_files', int(match.group(1)))
 
                 # Total file size: "Total file size: 3.70G bytes"
                 if 'Total transferred file size:' in line:
                     match = re.search(r'Total transferred file size:\s*([0-9.,]+[KMGT]?)\s*bytes', line)
                     if match:
-                        stats['total_transferred_size'] = match.group(1)
+                        found('total_transferred_size', match.group(1))
 
                 # Speed and bytes info: "sent 103 bytes  received 3.70G bytes  4.68M bytes/sec"
                 if 'sent' in line and 'bytes' in line and 'received' in line and 'bytes/sec' in line:
                     match = re.search(r'sent\s+([0-9.,]+[KMGT]?)\s+bytes\s+received\s+([0-9.,]+[KMGT]?)\s+bytes\s+([0-9.,]+[KMGT]?)\s+bytes/sec', line)
                     if match:
-                        stats['bytes_sent'] = match.group(1)
-                        stats['bytes_received'] = match.group(2)
-                        stats['avg_speed'] = match.group(3) + ' bytes/sec'
+                        found('bytes_sent', match.group(1))
+                        found('bytes_received', match.group(2))
+                        found('avg_speed', match.group(3) + ' bytes/sec')
 
             print(f"📊 Parsed transfer stats: {stats}")
             return stats
@@ -450,7 +455,7 @@ class NotificationService:
         Args:
             rename_result: what the rename produced — series_title, total_files,
                 success_count, failed_count, status ('completed' | 'partial' |
-                'failed'), renamed_files, media_type.
+                'failed' | 'not_here'), renamed_files, media_type.
         """
         try:
             series_title = rename_result.get('series_title', 'Unknown Series')
@@ -465,6 +470,9 @@ class NotificationService:
                 severity, status_icon, status_text = SUCCESS, '✅', 'Completed'
             elif status == 'partial':
                 severity, status_icon, status_text = WARNING, '⚠️', 'Partial'
+            elif status == 'not_here':
+                # Normal for a series that was never synced: no alarm.
+                severity, status_icon, status_text = INFO, 'ℹ️', 'Not on this disk'
             else:
                 severity, status_icon, status_text = FAILURE, '❌', 'Failed'
 

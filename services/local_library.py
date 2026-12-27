@@ -29,6 +29,11 @@ reduced to letters and digits alone, which survives every sanitising rule seen
 here, and the answer is written to `media_title.local_folder` so the match is
 made once rather than guessed at every read.
 
+A name can be two titles, such as two films a remake apart. The stored folder
+and the year in the folder name keep them apart. When neither does, `locate`
+names the folders in doubt instead of picking one: a wrong pick would call a
+title "here" that is not, and that is what a remote delete goes by.
+
 Counting episodes, not files
 ----------------------------
 Sonarr's per-season `episodeFileCount` counts *episodes* that have a file, so a
@@ -43,16 +48,12 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from models.media_title import MATCH_ADMIN
 from services import edited_ledger
+from services.explore.identity import MEDIA_EXTENSIONS as VIDEO_EXTENSIONS
 from services.explore.identity import parse_episode_keys
-
-#: What counts as media. Artwork, subtitles and `.nfo` files sit beside the
-#: video and must not make an empty season folder look full.
-VIDEO_EXTENSIONS = frozenset({
-    '.mkv', '.mp4', '.avi', '.m4v', '.mov', '.wmv', '.ts', '.m2ts', '.mpg', '.mpeg',
-})
 
 #: Rescanned at most this often. A library walk is a few hundred `scandir` calls
 #: — cheap, but not worth doing on every row of a rendering page.
@@ -128,12 +129,104 @@ def has_episode_code(file_name: str) -> bool:
     return bool(parse_episode_keys(file_name))
 
 
+def _place(row: Dict[str, Any]) -> Tuple[str, str]:
+    """(library, folder name) of a title row or a scanned folder."""
+    return row.get('media_type') or '', row.get('local_folder') or row.get('folder') or ''
+
+
+def _fit(year: Any, folder_year: Any) -> int:
+    """2 when a title's year is the folder's, 1 when either has none, 0 when they differ."""
+    if not year or not folder_year:
+        return 1
+    return 2 if int(year) == int(folder_year) else 0
+
+
+class Titles:
+    """The titles one service lists: who else a folder here could belong to.
+
+    `local_rows` are the folders no service lists; one a person gave a TMDB
+    entry to is only ever that entry's.
+    """
+
+    def __init__(self, rows: Iterable[Dict[str, Any]] = (),
+                 local_rows: Iterable[Dict[str, Any]] = ()):
+        self._by_name: Dict[str, List[Dict[str, Any]]] = {}
+        self._holders: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for row in rows:
+            self._by_name.setdefault(normalise(row.get('title') or ''), []).append(row)
+            self.learned(row)
+        self._picked = {_place(row): row['tmdb_id'] for row in local_rows
+                        if row.get('tmdb_id') and row.get('tmdb_matched_by') == MATCH_ADMIN}
+
+    def learned(self, row: Dict[str, Any]) -> None:
+        """A title now has a folder of its own."""
+        if row.get('local_folder'):
+            self._holders[_place(row)] = row
+
+    @staticmethod
+    def _replaced(row: Dict[str, Any], name: str, year: Any) -> bool:
+        """Whether a row is this very title under an id the service has dropped."""
+        return (not row.get('present_in_service', 1)
+                and normalise(row.get('title') or '') == name
+                and _fit(year, row.get('year')) > 0)
+
+    def is_anothers(self, folder: Dict[str, Any], own: Dict[str, Any],
+                    title: str, year: Any) -> bool:
+        """Whether a folder is known to be another title's."""
+        place, name = _place(folder), normalise(title)
+        holder = self._holders.get(place) or self._holders.get(('', place[1]))
+        if holder is not None and holder.get('id') != own.get('id') \
+                and not self._replaced(holder, name, year):
+            return True
+        picked = self._picked.get(place)
+        return bool(picked and own.get('tmdb_id') and picked != own['tmdb_id'])
+
+    def match(self, title: str, year: Any, folders: Sequence[Dict[str, Any]],
+              own: Optional[Dict[str, Any]] = None,
+              places: Optional[Set[Tuple[str, str]]] = None
+              ) -> Tuple[List[Dict[str, Any]], bool]:
+        """(which of these folders of its name are the title's, whether that is in doubt).
+
+        A folder with the title's year goes before one with no year, and one
+        with another year is never it. It is in doubt when another title of the
+        same name with no folder of its own has as good a claim, or when the
+        folders left differ in year. `places` are the folders on the disk: a
+        title whose stored folder is not among them has none.
+        """
+        own, name = own or {}, normalise(title)
+        free = [f for f in folders if not self.is_anothers(f, own, title, year)]
+        best = max((_fit(year, f.get('year')) for f in free), default=0)
+        if not best:
+            return [], False
+        rivals = []
+        for row in self._by_name.get(name, []):
+            homeless = not row.get('local_folder') or (
+                places is not None and _place(row) not in places)
+            if homeless and row.get('id') != own.get('id') \
+                    and not self._replaced(row, name, year):
+                rivals.append((row, max(_fit(row.get('year'), f.get('year')) for f in free)))
+        mine, doubt = [], False
+        for folder in free:
+            if _fit(year, folder.get('year')) < best:
+                continue
+            # A rival with a better folder of its own does not want this one.
+            claims = [_fit(row.get('year'), folder.get('year')) for row, top in rivals
+                      if _fit(row.get('year'), folder.get('year')) == top]
+            if max(claims, default=0) > best:
+                continue
+            doubt = doubt or max(claims, default=0) == best
+            mine.append(folder)
+        return mine, doubt or len({f.get('year') for f in mine}) > 1
+
+
 class LocalLibrary:
     """The destination folders, walked and cached."""
 
     def __init__(self, config):
         self.config = config
-        self._cache: Optional[Dict[str, Any]] = None
+        #: (every folder by its path, the same by normalised name, their places)
+        self._cache: Optional[Tuple[Dict[str, Any], Dict[str, List[Dict[str, Any]]],
+                                    Set[Tuple[str, str]]]] = None
         self._cached_at = 0.0
         self._lock = threading.Lock()
 
@@ -149,25 +242,28 @@ class LocalLibrary:
             path = ''
             try:
                 path = (self.config.get(key) or '').strip()
-            except Exception:
+            except Exception:  # noqa: BLE001 - unreadable reads as not set
                 path = ''
             if path and os.path.isdir(path):
                 found.append({'media_type': media_type, 'path': path})
         return found
 
     def scan(self, force: bool = False) -> Dict[str, Any]:
-        """Every title folder, keyed by its normalised name.
+        """Every title folder, keyed by its path."""
+        return self._walked(force)[0]
 
-        Returns a mapping rather than a list because every caller is asking the
-        same question — "is this particular title here" — and doing that by
-        scanning a list once per title turns a page render into a quadratic walk.
-        """
+    def _walked(self, force: bool = False) -> Tuple[Dict[str, Any],
+                                                    Dict[str, List[Dict[str, Any]]],
+                                                    Set[Tuple[str, str]]]:
+        """The last walk. Names are indexed because every caller asks "is this
+        particular title here", once per title of a page."""
         with self._lock:
             fresh = self._cache is not None and (time.time() - self._cached_at) < CACHE_SECONDS
             if fresh and not force:
                 return self._cache
 
-            index: Dict[str, Any] = {}
+            folders: Dict[str, Any] = {}
+            names: Dict[str, List[Dict[str, Any]]] = {}
             for root in self.roots():
                 try:
                     entries = list(os.scandir(root['path']))
@@ -176,20 +272,19 @@ class LocalLibrary:
                 for entry in entries:
                     if not entry.is_dir() or entry.name.startswith('.'):
                         continue
-                    record = self._read_title(entry, root['media_type'])
                     key = normalise(entry.name)
                     if not key:
                         continue
-                    # A title present in two libraries — a show filed under both
-                    # anime and tv_shows — keeps whichever holds files, because
-                    # that is the one the question is about.
-                    existing = index.get(key)
-                    if existing is None or record['file_count'] > existing['file_count']:
-                        index[key] = record
+                    record = self._read_title(entry, root['media_type'])
+                    folders[record['path']] = record
+                    names.setdefault(key, []).append(record)
 
-            self._cache = index
+            places = {_place(record) for record in folders.values()}
+            # A title can know its folder before it knows the library.
+            places |= {('', name) for _media_type, name in places}
+            self._cache = folders, names, places
             self._cached_at = time.time()
-            return index
+            return self._cache
 
     def _read_title(self, entry, media_type: str) -> Dict[str, Any]:
         """One title folder: its seasons, and how many media files and episodes each holds.
@@ -381,25 +476,45 @@ class LocalLibrary:
 
     def find(self, title: str, year: Optional[int] = None,
              folder: str = '') -> Optional[Dict[str, Any]]:
-        """The folder holding a title, by stored name first and title second.
+        """The folder holding a title, or None when it is not here or cannot be told."""
+        return self.locate(title, year, folder)[0]
+
+    def locate(self, title: str, year: Optional[int] = None, folder: str = '',
+               own: Optional[Dict[str, Any]] = None, titles: Optional[Titles] = None,
+               libraries: Sequence[str] = ()) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+        """(the folder holding a title, the folders in doubt when that cannot be told).
 
         A folder already recorded on the title wins outright: it was learned
-        from a transfer that actually used it, which is stronger evidence than
-        any name comparison.
+        from a transfer that actually used it, or from a match nothing else
+        contested. `own` is the title's row, `titles` the service's others,
+        `libraries` the ones its titles can live in.
         """
-        index = self.scan()
-        if folder:
-            record = index.get(normalise(folder))
-            if record:
-                return record
-        record = index.get(normalise(title))
-        if record is None:
-            return None
-        # The year is a tie-breaker, not a requirement: plenty of folders carry
-        # no year, and refusing those would report a present title as missing.
-        if year and record.get('year') and int(record['year']) != int(year):
-            return None
-        return record
+        _folders, names, places = self._walked()
+        own, titles = own or {}, titles or Titles()
+
+        def called(name: str) -> List[Dict[str, Any]]:
+            return [record for record in names.get(normalise(name), [])
+                    if not libraries or record['media_type'] in libraries]
+
+        def fullest(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+            # One title in two libraries, or in two spellings: a folder that
+            # holds files, then the library it is known in.
+            return max(records, key=lambda record: (
+                record['file_count'] > 0, record['media_type'] == own.get('media_type'),
+                record['file_count']))
+
+        stored = [record for record in called(folder) if record['folder'] == folder
+                  and not titles.is_anothers(record, own, title, year)]
+        if stored:
+            return fullest(stored), []
+        # The stored folder may have been renamed since, only in its spelling
+        # or by losing its year.
+        for name, its_year in ((folder, year_of(folder) or year), (title, year)):
+            mine, doubt = titles.match(name, its_year, called(name), own, places)
+            if mine:
+                return (None, sorted(record['folder'] for record in mine)) if doubt \
+                    else (fullest(mine), [])
+        return None, []
 
 
 def _media_below(path: str, prefix: str) -> List[Dict[str, Any]]:

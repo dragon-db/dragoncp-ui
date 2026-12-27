@@ -22,7 +22,6 @@ SECURITY: the access rule is the whole point of the generated configuration.
 """
 
 import hashlib
-import posixpath
 from typing import List, Optional, Tuple
 
 from . import layout

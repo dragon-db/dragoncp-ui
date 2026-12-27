@@ -200,7 +200,7 @@ class RenamesService:
         if self.media_titles is not None:
             try:
                 item = self.media_titles.get_by_folder(folder)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - no stored title: it is looked up
                 item = None
             if item and item.get('source') == 'sonarr':
                 for row in rows:
@@ -935,7 +935,7 @@ class RenamesService:
         if announce and self.socketio is not None:
             try:
                 self.socketio.emit('rename_completed', result)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
                 pass
         if announce and self.notification_service is not None and not dry_run:
             self.notification_service.send_rename_discord_notification(result)
@@ -965,7 +965,9 @@ class RenamesService:
         root = self.config.get(LIBRARIES.get(media_type, '')) if media_type in LIBRARIES else None
         if not root:
             raise RenamesError('That library is not configured here', 409)
-        folder = os.path.basename(str(row.get('series_path') or '').rstrip('/'))
+        # The folder here, from the files: Sonarr's own can be spelled differently.
+        folder = os.path.relpath(self._local_twin(root, row, files[0]['local_new_path']),
+                                 root).split(os.sep)[0]
         blocker = self._blocker(media_type, folder)
         if blocker:
             raise RenamesError(blocker, 409)
@@ -1038,8 +1040,8 @@ class RenamesService:
                 try:
                     if folder:
                         self.check_folder(media_type, folder)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as error:  # noqa: BLE001
+                    print(f"⚠️  Could not re-check {folder} after an undo: {error}")
         sonarr_renamed = any(f.get('sonarr_rename') for f in files) or \
             (row.get('trigger_kind') in (None, 'webhook'))
         return {
@@ -1326,7 +1328,7 @@ class RenamesService:
             return
         try:
             self.socketio.emit(event, payload)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     def scheduler_job(self):
@@ -1380,7 +1382,8 @@ class RenamesService:
                 break
         try:
             summary = self.check_folder(media_type, folder)
-        except Exception:  # noqa: BLE001
+        except Exception as error:  # noqa: BLE001
+            print(f"⚠️  Could not re-check {folder} after a refresh: {error}")
             summary = {}
         self._emit('titles_checked', {'trigger': 'refresh', 'media_type': media_type,
                                       'folder': folder, **summary})

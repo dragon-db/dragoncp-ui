@@ -4,7 +4,6 @@ DragonCP Webhook Routes
 Handles webhook receivers for Radarr/Sonarr and webhook management
 """
 
-import os
 import logging
 from datetime import datetime
 from flask import Blueprint, jsonify, request, Response, g
@@ -166,7 +165,7 @@ def api_webhook_movies_receiver():
         )
         
         if is_test:
-            print(f"🧪 TEST webhook received - webhook connectivity verified")
+            print("🧪 TEST webhook received - webhook connectivity verified")
             # Emit toast notification via WebSocket
             emit_socketio_event(
                 'test_webhook_received',
@@ -253,7 +252,7 @@ def api_webhook_movies_receiver():
                 "run_id": result.run_id,
             })
         else:
-            print(f"🎬 Auto-sync disabled, holding notification for manual sync")
+            print("🎬 Auto-sync disabled, holding notification for manual sync")
             return jsonify({
                 "status": "success",
                 "message": f"Webhook received for {parsed_data['title']}. Manual sync required.",
@@ -308,7 +307,7 @@ def api_webhook_series_receiver():
         )
         
         if is_test:
-            print(f"🧪 TEST series webhook received - webhook connectivity verified")
+            print("🧪 TEST series webhook received - webhook connectivity verified")
             emit_socketio_event(
                 'test_webhook_received',
                 {
@@ -342,7 +341,7 @@ def api_webhook_series_receiver():
                     "result": result
                 }), 200 if success else 400
             else:
-                print(f"⚠️  Rename service not initialized, skipping rename webhook")
+                print("⚠️  Rename service not initialized, skipping rename webhook")
                 return jsonify({
                     "status": "error",
                     "message": "Rename service not initialized"
@@ -401,7 +400,7 @@ def api_webhook_series_receiver():
                 "run_id": result.run_id,
             })
         else:
-            print(f"📺 Series auto-sync disabled, holding notification for manual sync")
+            print("📺 Series auto-sync disabled, holding notification for manual sync")
             return jsonify({
                 "status": "success",
                 "message": f"Series webhook received for {parsed_data['series_title']} Season {parsed_data.get('season_number', 'Unknown')}. Manual sync required.",
@@ -456,7 +455,7 @@ def api_webhook_anime_receiver():
         )
         
         if is_test:
-            print(f"🧪 TEST anime webhook received - webhook connectivity verified")
+            print("🧪 TEST anime webhook received - webhook connectivity verified")
             emit_socketio_event(
                 'test_webhook_received',
                 {
@@ -490,7 +489,7 @@ def api_webhook_anime_receiver():
                     "result": result
                 }), 200 if success else 400
             else:
-                print(f"⚠️  Rename service not initialized, skipping rename webhook")
+                print("⚠️  Rename service not initialized, skipping rename webhook")
                 return jsonify({
                     "status": "error",
                     "message": "Rename service not initialized"
@@ -549,7 +548,7 @@ def api_webhook_anime_receiver():
                 "run_id": result.run_id,
             })
         else:
-            print(f"🍙 Anime auto-sync disabled, holding notification for manual sync")
+            print("🍙 Anime auto-sync disabled, holding notification for manual sync")
             return jsonify({
                 "status": "success",
                 "message": f"Anime webhook received for {parsed_data['series_title']} Season {parsed_data.get('season_number', 'Unknown')}. Manual sync required.",

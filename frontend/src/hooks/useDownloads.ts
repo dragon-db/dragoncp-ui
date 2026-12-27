@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import type { DownloadDetails, DownloadsOverview, DownloadsReview } from "@/lib/downloads-types";
 import type { SpaceJob } from "@/lib/remote-space-types";
 
@@ -12,20 +12,23 @@ import type { SpaceJob } from "@/lib/remote-space-types";
  */
 export function useDownloads(enabled = true) {
   const queryClient = useQueryClient();
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket || !enabled) return;
     const update = () => queryClient.invalidateQueries({ queryKey: ["downloads"] });
     socket.on("downloads_changed", update);
     return () => {
       socket.off("downloads_changed", update);
     };
-  }, [enabled, queryClient]);
+  }, [enabled, queryClient, socket]);
 
   return useQuery({
     queryKey: ["downloads"],
     queryFn: async () => (await api.get<DownloadsOverview>("/downloads")).data,
     staleTime: 60000,
+    // The measurement runs in the background, and its event only reaches a page
+    // with live updates on.
+    refetchInterval: (query) => (query.state.data?.measuring ? 5000 : false),
     enabled,
   });
 }

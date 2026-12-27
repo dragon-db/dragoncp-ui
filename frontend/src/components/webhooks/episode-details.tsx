@@ -15,6 +15,7 @@ import {
   episodeFileOf,
   fileBytes,
   formatSize,
+  isSyncable,
   releaseTypeOf,
   type EpisodeEntry,
   type WebhookItem,
@@ -213,7 +214,7 @@ export function EpisodeDetailPanel({
 
       {/* Actions */}
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        {(notification.status === "pending" || notification.status === "failed") && (
+        {isSyncable(notification) && (
           <Button size="sm" variant="outline" onClick={() => actions.onSync(notification)}>
             <IconPlayerPlay className="mr-1.5 size-3.5" />
             {notification.status === "failed" ? "Retry" : "Sync"}

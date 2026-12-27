@@ -18,10 +18,8 @@ from services.sync_engine.stages import (
     ACTIVE_STATES,
     OPEN_STATES,
     PENDING,
-    RUNNING,
     STAGE_DONE,
     STAGE_IDS,
-    WAITING,
 )
 
 #: The two webhook tables, by the media they carry.
@@ -502,9 +500,8 @@ class SyncRunStore:
                         exclude_status: Optional[Sequence[str]] = None) -> int:
         """Set fields on every webhook of a run, optionally narrowed by status.
 
-        The two webhook tables are not the same shape — the manual-sync flag and
-        the dry-run result exist only for series — so each table is given only
-        the fields it has.
+        The two webhook tables are not the same shape (the dry-run result
+        exists only for series), so each table is given only the fields it has.
         """
         if not updates:
             return 0

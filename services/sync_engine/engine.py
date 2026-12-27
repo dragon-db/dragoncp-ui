@@ -5,9 +5,9 @@ The sync engine: one pipeline every sync goes through.
     Receive → Identify → Batch → Ready check → Safety check
             → Queue → Transfer → Finish → Tell
 
-A webhook, the auto-scanner, a manual press, an Explore plan, a restart, a
-restore and a simulation all enter through `submit()`. What differs between
-them is written in `stages.KINDS` — which stages run, which run differently,
+A webhook, the auto-scanner, a manual press, an Explore plan, a restart and a
+simulation all enter through `submit()`. (A restore does not: it is a Backup
+Engine run.) What differs between them is written in `stages.KINDS` — which stages run, which run differently,
 and the sentence explaining every skip — and nowhere else.
 
 The engine orchestrates; it does not copy files. `TransferCoordinator` and the
@@ -131,8 +131,8 @@ def _named_files_only(operation_type: Optional[str],
     """A copy of exactly what was named (one file, or an Explore list), not the folder.
 
     Such a copy stands alone: it never joins a batch, and no webhook joins it.
-    Joined to a batch it would be widened into a whole-folder mirror, with
-    deletions nobody approved; joined by a webhook, it would mark that episode
+    Joined to a batch it would be widened into a copy of the whole folder,
+    which nobody approved; joined by a webhook, it would mark that episode
     synced without ever looking for it. Where both want the same folder, the
     queue keeps them apart.
     """
@@ -315,8 +315,8 @@ class SyncEngine:
         #: Says whether anyone is watching a file a sync would replace
         #: (`services/jellyfin/playback.py`). Set by the app; None: not asked.
         self.playback_guard = None
-        #: Moves the local files an Explore plan's arrivals replace into
-        #: Backups, at the moment the queue takes the sync and not before
+        #: Tells the Backup Engine which local files an Explore plan's arrivals
+        #: replace, as the queue takes the sync. They move after the copy
         #: (`ExploreExecutor.carry_out_moves`). Set by Explore.
         self.explore_moves = None
 
@@ -466,7 +466,7 @@ class SyncEngine:
         try:
             if self.settings is not None:
                 return int(self.settings.get_int(key, fallback))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the fallback below is safe
             pass
         return fallback
 
@@ -504,7 +504,7 @@ class SyncEngine:
             if not run:
                 return
             self.socketio.emit('sync_run_updated', self.summarise(run))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     def _update(self, run_id: str, **fields) -> None:
@@ -553,7 +553,7 @@ class SyncEngine:
             return []
         try:
             return list(config.get_destination_paths())
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - no folder is allowed, so the sync is refused
             return []
 
     def _webhook_row(self, table: str, notification_id: str) -> Optional[Dict[str, Any]]:
@@ -565,7 +565,7 @@ class SyncEngine:
             return None
         try:
             return model.get(notification_id)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - reads as gone; the callers handle that
             return None
 
     # ---------------------------------------------------------------- identify
@@ -833,7 +833,7 @@ class SyncEngine:
             options['simulation_bwlimit'] = request.simulation_bwlimit
 
         state = S.HELD if request.hold else S.WAITING_STATE
-        run = self.store.create({
+        self.store.create({
             'run_id': run_id,
             'kind': request.kind,
             'source': request.source,
@@ -1126,7 +1126,7 @@ class SyncEngine:
         if self.media_index is not None:
             try:
                 adapter = self.media_index._adapter('sonarr')
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - not connected: the fixed wait is used
                 adapter = None
 
         if adapter is None:
@@ -2016,11 +2016,10 @@ class SyncEngine:
             if run['kind'] == S.RESTART:
                 existing = self.coordinator.transfer_model.get(transfer_id)
 
-            # An Explore plan's old files go to Backups here: after the
-            # playback check and any wait, as the queue takes the sync. Moved
-            # when the plan was approved, they were gone from the library for
-            # the whole wait, watched or not, and a sync cancelled while it
-            # waited had to put them back.
+            # The Backup Engine is told here which old files an Explore plan
+            # replaces. They stay in the library until the copy has ended. Only
+            # a file standing where a folder must be made is set aside now, so
+            # not before the playback check and any wait are over.
             moves = None
             if existing is None and options.get('explore_moves') is not None \
                     and callable(self.explore_moves):
@@ -2180,14 +2179,14 @@ class SyncEngine:
                                        exclude_status=SETTLED_STATUSES)
 
     def on_transfer_started(self, transfer_id: str) -> None:
-        """rsync is running: record how it reaches the media server."""
+        """rsync is running: record how it reaches the remote server."""
         run = self.store.by_transfer(transfer_id)
         if not run or self.coordinator is None:
             return
         transfer = self.coordinator.transfer_model.get(transfer_id) or {}
         transport = transfer.get('transport')
         if run.get('is_simulation') or transport is None:
-            how = 'locally (a simulation never touches the media server)' \
+            how = 'locally (a simulation never touches the remote server)' \
                 if run.get('is_simulation') else 'over the configured route'
         elif transport == 'daemon':
             how = 'over the fast transfer server'
@@ -2344,7 +2343,7 @@ class SyncEngine:
         if notifier is not None and transfer.get('logs'):
             try:
                 stats = notifier.parse_transfer_logs(transfer.get('logs') or []) or {}
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the message goes out without numbers
                 stats = {}
         progress = transfer.get('progress') or ''
 
@@ -2463,7 +2462,6 @@ class SyncEngine:
 
     def _tell(self, run: Dict[str, Any], transfer_id: str, status: str) -> None:
         run_id = run['run_id']
-        policy = S.policy(run['kind'])
         if run['kind'] == S.SIMULATION or run.get('is_simulation'):
             self._stage(run_id, S.TELL, S.SKIPPED, S.policy(S.SIMULATION).note(S.TELL))
         elif status == 'cancelled':
@@ -2892,7 +2890,9 @@ class SyncEngine:
             operation_type=run.get('operation_type') or 'folder', actor=actor,
             options={k: v for k, v in options.items()
                      if k in ('tvdb_id', 'tmdb_id', 'series_id', 'plan_id', 'mode',
-                              'files_to_fetch', 'moved_to_backup')},
+                              'files_to_fetch', 'moved_to_backup',
+                              # The approved plan: which old files leave.
+                              'explore_moves', 'explore_fetch', 'playback_files')},
             extra_fields=extra if files_from else {},
             # The Explore list's transfer never started, so its id is free;
             # keeping it keeps the plan's records pointing at this copy.
@@ -3040,7 +3040,7 @@ class SyncEngine:
         if self.alerts is not None:
             try:
                 alerts = self.alerts.for_run(run_id)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the page shows the sync without its alerts
                 alerts = []
 
         summary = self.summarise(

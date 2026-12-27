@@ -41,9 +41,9 @@ _STOPPED_FROM_OUTSIDE = (19, 20)
 # A line of rsync's --itemize-changes output for something it would bring
 # over or create: a file, folder, link or device. Unchanged items start with
 # ".", and "*deleting" is not a transfer.
+_ITEM_ARRIVES = re.compile(r'^[<>ch][fdLDS][.+?cstpoguaxn]{9} ')
 # What rsync prints for a file `--update` skips because the one here is newer.
 _IS_NEWER = ' is newer'
-_ITEM_ARRIVES = re.compile(r'^[<>ch][fdLDS][.+?cstpoguaxn]{9} ')
 
 
 def route_failed(return_code: int) -> bool:
@@ -80,8 +80,6 @@ class TransferRoute:
 # UI is told about every one over the socket; this only bounds writes.
 PROGRESS_WRITE_INTERVAL = 1.0
 
-# Said when DragonCP restarted during a copy and could not read how it ended.
-# Starts with the prefix the sync engine looks for (`UNKNOWN_RESULT_PREFIX`).
 # How long an rsync that has to be stopped is given to go on its own before it
 # is killed. It puts its half-copied file away first, which takes a moment.
 STOP_TERM_SECONDS = 10.0
@@ -98,6 +96,8 @@ class CopyNotRecorded(RuntimeError):
     """
 
 
+# Said when DragonCP restarted during a copy and could not read how it ended.
+# Starts with the prefix the sync engine looks for (`UNKNOWN_RESULT_PREFIX`).
 UNKNOWN_RESULT_MESSAGE = ('Result unknown: DragonCP restarted while this was copying and '
                           'could not read how rsync finished. Check the folder, then retry '
                           'or mark it done.')
@@ -796,7 +796,7 @@ class TransferService:
         run itself did not finish.
         """
         try:
-            print(f"🔍 Starting dry-run validation")
+            print("🔍 Starting dry-run validation")
             print(f"   Source: {source_path}")
             print(f"   Dest: {dest_path}")
             
@@ -855,7 +855,7 @@ class TransferService:
             validation_result['rsync_exit_code'] = result.returncode
 
             # rsync's own verdict comes first. A dry run that could not finish —
-            # the media server unreachable, the folder missing — lists nothing,
+            # the remote server unreachable, the folder missing — lists nothing,
             # and nothing listed would otherwise read as "nothing to change".
             # 24 is files vanishing mid-scan (Sonarr moving an import), which is
             # still a complete answer.
@@ -898,7 +898,7 @@ class TransferService:
             validation_result['safe_to_sync'] = True
             validation_result['reason'] = "All safety checks passed"
 
-            print(f"📊 Dry-run results:")
+            print("📊 Dry-run results:")
             print(f"   Server files: {validation_result['server_file_count']}")
             print(f"   Local files: {validation_result['local_file_count']}")
             print(f"   Incoming: {validation_result['incoming_count']}")
@@ -908,7 +908,7 @@ class TransferService:
             return validation_result
             
         except subprocess.TimeoutExpired:
-            print(f"❌ Dry-run timed out")
+            print("❌ Dry-run timed out")
             return {
                 'safe_to_sync': False,
                 'reason': 'Dry-run operation timed out',
@@ -1198,11 +1198,10 @@ class TransferService:
             # Get SSH connection details
             ssh_user = self.config.get("REMOTE_USER")
             ssh_host = self.config.get("REMOTE_IP")
-            ssh_password = self.config.get("REMOTE_PASSWORD", "")
             ssh_key_path = self.config.get("SSH_KEY_PATH", "")
 
             if is_simulation:
-                print(f"🎭 Simulation transfer - running rsync locally, no SSH")
+                print("🎭 Simulation transfer - running rsync locally, no SSH")
             print(f"🔑 SSH User: {ssh_user}")
             print(f"🔑 SSH Host: {ssh_host}")
             print(f"🔑 SSH Key Path: {ssh_key_path}")
@@ -1603,10 +1602,10 @@ class TransferService:
         """
         Run one Explore plan.
 
-        The plan already decided exactly which files move, and anything being
-        superseded or removed was moved into the backup directory before this
-        was called. So rsync is handed a literal file list and is deliberately
-        NOT given:
+        The plan already decided exactly which files move, and the Backup Engine
+        moves each replaced file to Backups after the copy, once the new one is
+        proven on disk. So rsync is handed a literal file list and is
+        deliberately NOT given:
 
           --delete       the plan owns removals; rsync must not invent any
           --update       an upgrade whose local copy has a newer mtime would
@@ -1742,7 +1741,7 @@ class TransferService:
         if stopping:
             try:
                 process.terminate()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - it had already ended
                 pass
         elif callable(self.on_route_fallback):
             try:
@@ -1812,7 +1811,7 @@ class TransferService:
         if attempt.stop is not None:
             try:
                 process.terminate()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - it had already ended
                 pass
         return process
 
@@ -2191,7 +2190,7 @@ class TransferService:
             with self._process_lock:
                 current = self.transfer_model.get(transfer_id) or transfer
                 pid = current.get('rsync_process_id')
-                has_process = bool(pid) and self._is_process_running(pid)
+                has_process = bool(pid) and self._is_process_running(pid, transfer_id)
 
                 # Recorded on the run before the process check, not inside it.
                 # `has_process` is a point-in-time answer: rsync can have exited
@@ -2256,7 +2255,7 @@ class TransferService:
         with self._process_lock:
             current = self.transfer_model.get(transfer_id) or transfer
             pid = current.get('rsync_process_id')
-            has_process = bool(pid) and self._is_process_running(pid)
+            has_process = bool(pid) and self._is_process_running(pid, transfer_id)
 
             # The request goes on the run first, so its monitor does not race
             # us to 'failed'. Left there even when there is no process to
@@ -2337,7 +2336,8 @@ class TransferService:
                 active_running_transfer_ids.append(transfer['transfer_id'])
 
                 # Check if process is still running
-                if transfer['rsync_process_id'] and self._is_process_running(transfer['rsync_process_id']):
+                if transfer['rsync_process_id'] and self._is_process_running(
+                        transfer['rsync_process_id'], transfer['transfer_id']):
                     print(f"📋 Resuming monitoring for transfer {transfer['transfer_id']} (PID: {transfer['rsync_process_id']})")
                     # A run like any other, so a pause or cancel of it is
                     # honoured and its watcher waits for it to really end.
@@ -2368,18 +2368,24 @@ class TransferService:
 
         return active_running_transfer_ids
     
-    def _is_process_running(self, pid: int) -> bool:
-        """Check if a process is still running"""
-        try:
-            import psutil
+    def _is_process_running(self, pid: int, transfer_id: str) -> bool:
+        """
+        Whether this pid is still this transfer's rsync.
+
+        A pid in the database can be from before a reboot and belong to another
+        program by now, or to another copy. That one must be neither watched nor
+        stopped. Every copy names its own tray, which has the transfer's id.
+        """
+        import psutil
+        with self._process_lock:
+            started = self.transfers.get(transfer_id)
+        if started is not None and getattr(started, 'pid', None) == pid:
             return psutil.pid_exists(pid)
-        except ImportError:
-            # Fallback method without psutil
-            try:
-                os.kill(pid, 0)
-                return True
-            except OSError:
-                return False
+        try:
+            process = psutil.Process(pid)
+            return 'rsync' in process.name() and transfer_id in ' '.join(process.cmdline())
+        except psutil.Error:
+            return False
     
     def _resume_transfer_monitoring(self, transfer_id: str,
                                     attempt: Optional[CopyAttempt] = None):

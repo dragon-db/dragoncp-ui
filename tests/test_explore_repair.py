@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from models.database import DatabaseManager
+from services.explore import service as explore_service
 from services.explore.service import ExploreError, ExploreService
 from tests.test_explore_service import MB, FakeConfig, FakeCoordinator, FakeSSH
 
@@ -444,6 +445,45 @@ class RepairTests(unittest.TestCase):
         self.assertIn('Could not check', service.repair_plan('tvshows', self.SERIES)['blocker'])
         with self.assertRaises(ExploreError):
             service.repair_apply('tvshows', self.SERIES)
+
+    def test_the_folder_is_held_while_files_move_and_given_back(self):
+        """A sync that arrives during a repair waits for it, whatever its season."""
+        self.stranded('Season 01', 'Show - S01E01 - Title.mkv')
+        queue = self.coordinator.queue_manager
+        title = os.path.join(self.local_root, self.SERIES)
+        real = explore_service.repair_mod.apply_repair
+        during = []
+
+        def repair(*args, **kwargs):
+            during.append(queue.hold_folder('sync_1', os.path.join(title, 'Season 02')))
+            return real(*args, **kwargs)
+
+        with patch.object(explore_service.repair_mod, 'apply_repair', side_effect=repair):
+            result = self.repair_service().repair_apply('tvshows', self.SERIES)
+
+        self.assertEqual(result['moved_count'], 1)
+        self.assertEqual([held for held, _by in during], [False])
+        self.assertEqual([path for _id, path in queue.held], [title])
+        self.assertEqual(queue.released, queue.held)
+        self.assertEqual(queue.busy, {})
+
+    def test_the_folder_is_given_back_when_a_repair_breaks(self):
+        self.stranded('Season 01', 'Show - S01E01 - Title.mkv')
+        with patch.object(explore_service.repair_mod, 'apply_repair', side_effect=OSError('disk went away')):
+            with self.assertRaises(OSError):
+                self.repair_service().repair_apply('tvshows', self.SERIES)
+        self.assertEqual(self.coordinator.queue_manager.busy, {})
+
+    def test_a_folder_held_by_other_work_refuses_the_repair(self):
+        rel = self.stranded('Season 01', 'Show - S01E01 - Title.mkv')
+        queue = self.coordinator.queue_manager
+        season = os.path.join(self.local_root, self.SERIES, 'Season 01')
+        queue.hold_folder('tracks_1', season)
+        with self.assertRaises(ExploreError) as caught:
+            self.repair_service().repair_apply('tvshows', self.SERIES)
+        self.assertEqual(caught.exception.status, 409)
+        self.assertTrue(self.exists(rel))
+        self.assertEqual(queue.released, [])
 
     # ---- applying ---------------------------------------------------------
 

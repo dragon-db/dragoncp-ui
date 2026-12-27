@@ -334,6 +334,20 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
         </div>
       )}
 
+      {(data?.unread_folders ?? []).length > 0 && (
+        <div className="note" role="status">
+          <IconAlertTriangle className="ico" aria-hidden />
+          <div>
+            <b>Part of the remote server could not be read</b>
+            <span>
+              Something in {(data?.unread_folders ?? []).join(" and ")} is closed to DragonCP.
+              Nothing is offered for removal until a measurement can read all of it.
+            </span>
+          </div>
+          <span />
+        </div>
+      )}
+
       {(data?.skipped_folders ?? []).length > 0 && (
         <div className="note plain" role="status">
           <IconFolder className="ico" aria-hidden />
@@ -375,9 +389,11 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
             disabled={oldItems.length === 0}
             onClick={() => tickMany(oldItems)}
           >
-            {oldItems.length
-              ? `Pick the ones over ${days} days old · ${formatSize(data?.old.bytes ?? 0)}`
-              : `None is over ${days} days old`}
+            {!data
+              ? `Pick the ones over ${days} days old`
+              : oldItems.length
+                ? `Pick the ones over ${days} days old · ${formatSize(data?.old.bytes ?? 0)}`
+                : `None is over ${days} days old`}
           </button>
         </div>
 
@@ -423,6 +439,8 @@ export function LeftoverDownloads({ popOpen, running, onReview }: Props) {
                 says which files the library still shares with a download.
               </p>
             </>
+          ) : !data ? (
+            <span className="big">—</span>
           ) : (
             <>
               <span className="big">Not measured yet</span>

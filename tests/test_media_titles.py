@@ -448,6 +448,19 @@ class ScanTests(_ScanBase):
         self.assertIsNone(self.row(local['id']))
         self.assertEqual(self.row(film)['local_folder'], 'Odd Name (2011)')
 
+    def test_a_folder_two_films_could_own_is_given_to_neither(self):
+        self.folder('MOVIE_DEST_PATH', 'Remake')
+        old = self.store.upsert(SOURCE_RADARR, 61, title='Remake', year=1990)
+        new = self.store.upsert(SOURCE_RADARR, 62, title='Remake', year=2020)
+        self.assertEqual(self.service.scan_folders()['learned'], 0)
+        self.assertEqual([self.row(old)['local_folder'], self.row(new)['local_folder']],
+                         [None, None])
+        # Once one of them has a folder of its own, the other is the only one left.
+        self.folder('MOVIE_DEST_PATH', 'Remake (2020)')
+        self.assertEqual(self.service.scan_folders()['learned'], 2)
+        self.assertEqual([self.row(old)['local_folder'], self.row(new)['local_folder']],
+                         ['Remake', 'Remake (2020)'])
+
     def test_two_films_of_one_name_are_two_titles(self):
         self.folder('MOVIE_DEST_PATH', 'Remake (1990)')
         self.folder('MOVIE_DEST_PATH', 'Remake (2020)')

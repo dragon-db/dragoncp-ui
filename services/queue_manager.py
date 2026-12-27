@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
 DragonCP Queue Manager
-Manages transfer queue with max concurrent transfers and destination validation
+Decides when a copy may start: one writer per folder, a few copies at once.
+
+Rules, reasons and where to start: `docs/areas/queue.md`.
 """
 
 import threading
 import os
-from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 
@@ -308,7 +309,7 @@ class QueueManager:
                 self.active_destinations[normalized_dest] = transfer_id
                 print(f"⏳ Transfer {transfer_id} should be QUEUED -> {dest_path}")
                 print(f"   (Currently {len(self.running_transfers)}/{self.slot_limit()} transfers running)")
-                print(f"   Destination reserved to prevent duplicates")
+                print("   Destination reserved to prevent duplicates")
                 return (False, 'queued')
     
     def hold_folder(self, hold_id: str, dest_path: str,
@@ -644,7 +645,8 @@ class QueueManager:
     def force_unregister_stale_transfers(self, promote: bool = True):
         """
         Cleanup method to remove stale entries from tracking and rebuild queue state.
-        Should be called on app startup or periodically.
+        For the start only. On a running app it would drop the folders kept by
+        `hold_folder` (a restore, an edit at work), which are in memory only.
 
         `promote=False` rebuilds without starting anything. Start-up uses it so
         the sync engine can look at what a restart interrupted before the queue

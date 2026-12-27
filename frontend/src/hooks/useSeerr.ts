@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import type {
   IssuesPage,
   RequestChanges,
@@ -22,15 +22,15 @@ import type {
 /** Refetch everything Seerr when the server says something changed. */
 export function useSeerrLive(enabled = true) {
   const queryClient = useQueryClient();
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket || !enabled) return;
     const refresh = () => queryClient.invalidateQueries({ queryKey: ["seerr"] });
     socket.on("seerr_changed", refresh);
     return () => {
       socket.off("seerr_changed", refresh);
     };
-  }, [enabled, queryClient]);
+  }, [enabled, queryClient, socket]);
 }
 
 export function useSeerrSummary(enabled = true) {

@@ -33,16 +33,17 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from models.media_title import SOURCE_RADARR, SOURCE_SONARR, MediaTitleStore
+from models.media_title import (
+    MEDIA_TYPES_FOR, SOURCE_LOCAL, SOURCE_RADARR, SOURCE_SONARR, MediaTitleStore,
+)
 from models.transfer import escape_like
 from services import library_compare as cmp
 from services.connectors.adapters._arr import (
-    UNKNOWN,
     InFlight,
     first_status_message,
     seconds_left,
 )
-from services.local_library import LocalLibrary, media_sizes_in, size_of_path
+from services.local_library import LocalLibrary, Titles, media_sizes_in, size_of_path
 from services.renames.naming import is_placeholder
 from services.sync_engine import stages as S
 from services.sync_engine.coverage import last_copies
@@ -68,11 +69,11 @@ IMPORTS_TTL_SECONDS = 60
 #: the same thing; short enough that a finished sync is picked up unasked.
 EXACT_TTL_SECONDS = 600
 
-#: Where each library's folders sit on the media server, by media type — read
-#: to tell an anime series from a TV one when this disk does not hold it yet.
 #: How many entries one title's history returns, newest first.
 TITLE_HISTORY_LIMIT = 150
 
+#: Where each library's folders sit on the remote server, by media type — read
+#: to tell an anime series from a TV one when this disk does not hold it yet.
 _REMOTE_ROOTS = (('anime', 'ANIME_PATH'), ('tvshows', 'TVSHOW_PATH'), ('movies', 'MOVIE_PATH'))
 
 
@@ -125,7 +126,7 @@ class MediaIndex:
             try:
                 from services.connectors import get_service
                 service = get_service()
-            except Exception:
+            except Exception:  # noqa: BLE001 - no service reads as not connected
                 return None
         if service is None:
             return None
@@ -137,7 +138,7 @@ class MediaIndex:
             if adapter is None or not adapter.is_configured():
                 return None
             return adapter
-        except Exception:
+        except Exception:  # noqa: BLE001 - no adapter reads as not connected
             return None
 
     def available(self, source: str) -> bool:
@@ -439,16 +440,15 @@ class MediaIndex:
         synced = self._last_syncs() if on_disk is not None else {}
 
         items = []
-        for item in self.store.list_items(source=source):
+        rows_here = self.store.list_items(source=source)
+        titles = self._titles_of(source, rows_here)
+        for item in rows_here:
             service = service_rows.get(str(item['external_id']))
             local = facts.get(item['id'], {})
 
-            folder = None
+            folder, in_doubt = None, ''
             if self.local is not None:
-                folder = self.local.find(
-                    (service or {}).get('title') or item.get('title') or '',
-                    (service or {}).get('year') or item.get('year'),
-                    item.get('local_folder') or '')
+                folder, in_doubt = self.folder_here(source, item, service, titles)
                 # Learned once and written down, so the next read is a lookup
                 # rather than another name comparison. A local-only row the
                 # folder scan made for it is merged in.
@@ -457,12 +457,15 @@ class MediaIndex:
                                              folder['folder']):
                         item['local_folder'] = folder['folder']
                         item['media_type'] = folder.get('media_type')
+                        titles.learned(item)
 
             entry = _merge(item, service, local, source, folder,
                            disk_known=on_disk is not None)
             _judge(entry, source, service, folder, recent,
                    _sync_lookup(synced, folder),
                    self._exact_for(source, item['external_id']))
+            if in_doubt and entry['sync_state'] == cmp.NEVER:
+                entry.update(sync_state=cmp.UNKNOWN, state_reason=in_doubt)
             items.append(entry)
 
         counts: Dict[str, int] = {}
@@ -479,6 +482,33 @@ class MediaIndex:
             'history_checked': recent is not None,
             'items': items,
         }
+
+    def _titles_of(self, source: str,
+                   rows: Optional[List[Dict[str, Any]]] = None) -> Titles:
+        return Titles(self.store.list_items(source=source) if rows is None else rows,
+                      self.store.list_items(source=SOURCE_LOCAL))
+
+    def folder_here(self, source: str, item: Optional[Dict[str, Any]],
+                    row: Optional[Dict[str, Any]], titles: Optional[Titles] = None
+                    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        """(the folder here holding a title, why that cannot be told).
+
+        `item` is the title's own row, `row` the service's. The sentence is
+        only there when a folder of its name could be another title's.
+        """
+        if self.local is None:
+            return None, ''
+        item, row = item or {}, row or {}
+        folder, in_doubt = self.local.locate(
+            row.get('title') or item.get('title') or '', row.get('year') or item.get('year'),
+            item.get('local_folder') or '', own=item, titles=titles or self._titles_of(source),
+            libraries=MEDIA_TYPES_FOR.get(source, ()))
+        if not in_doubt:
+            return folder, ''
+        named = ' and '.join(f"“{name}”" for name in in_doubt)
+        return None, (f"Cannot tell whether {named} here is this title or another of the same "
+                      f"name. Put the right year in the folder's name, or pick its TMDB entry "
+                      f"in the Media index.")
 
     # -- what the list is judged from ----------------------------------------
 
@@ -629,12 +659,7 @@ class MediaIndex:
             return out
 
         item = self.store.get(source, external_id) or item
-        folder = None
-        if self.local is not None:
-            source_row = row or {}
-            folder = self.local.find(source_row.get('title') or (item or {}).get('title') or '',
-                                     source_row.get('year') or (item or {}).get('year'),
-                                     (item or {}).get('local_folder') or '')
+        folder, in_doubt = self.folder_here(source, item, row)
         media_type = self._media_type_for(source, item, folder, row)
 
         if row is None:
@@ -653,6 +678,9 @@ class MediaIndex:
                 out, source, item, folder, media_type, cmp.UNKNOWN,
                 "This disk's library folders are not configured, so nothing can be compared.",
                 row=row)
+        if in_doubt:
+            return self._without_comparison(out, source, item, None, media_type, cmp.UNKNOWN,
+                                            in_doubt, row=row)
 
         local = self.local.files_of(folder) if folder else None
 
@@ -784,12 +812,7 @@ class MediaIndex:
             else:
                 out['message'] = f'{name} did not send its history'
 
-        folder = None
-        if self.local is not None:
-            source_row = row or {}
-            folder = self.local.find(source_row.get('title') or (item or {}).get('title') or '',
-                                     source_row.get('year') or (item or {}).get('year'),
-                                     (item or {}).get('local_folder') or '')
+        folder, _in_doubt = self.folder_here(source, item, row)
         if folder and folder.get('path'):
             entries.extend(self._sync_entries(folder['path'], movie=source == SOURCE_RADARR))
 
@@ -916,7 +939,7 @@ class MediaIndex:
             return ''
         try:
             return str(self.config.get(key) or '').strip()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unreadable reads as not set
             return ''
 
     def _media_type_for(self, source: str, item: Optional[Dict[str, Any]],
@@ -924,7 +947,7 @@ class MediaIndex:
         """Which library a title belongs to here: tvshows, anime or movies.
 
         The folder here says, when there is one. Otherwise the series' path on
-        the media server is matched against the configured library roots, so a
+        the remote server is matched against the configured library roots, so a
         series not yet here still opens in the right Explore library.
         """
         if folder and folder.get('media_type'):
@@ -1659,8 +1682,8 @@ def _judge(entry: Dict[str, Any], source: str, service: Optional[Dict[str, Any]]
     (c) Radarr's catalogue carries each film's file and its size, so a film is
         compared file against file with no extra call at all.
 
-    A season where this disk holds *more* than the service is the media server
-    having cleaned up after a sync: `kept_here`, which reads as in sync.
+    A season where this disk holds *more* than the service is the remote server
+    having been cleaned after a sync: `kept_here`, which reads as in sync.
 
     When someone opened the title's detail view in the last ten minutes, that
     exact answer is used instead — unless the service has imported something
@@ -1706,7 +1729,7 @@ def _judge(entry: Dict[str, Any], source: str, service: Optional[Dict[str, Any]]
                     'theirs': theirs, 'ours': ours,
                 })
                 continue
-            # As many or more here: the media server cleaning up after a sync,
+            # As many or more here: the remote server cleaned after a sync,
             # or the service holding something this disk lacks. Counts cannot
             # tell those apart — "1 there, 7 here" is both — but sizes can.
             folder_name = season.get('folder_here')

@@ -205,7 +205,7 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(self.guard.watching(folder=f"/library/tv_shows/{SHOW}").watched)
 
     def test_playing_from_another_folder_does_not_count(self):
-        self.jellyfin.now_playing = [playing(f"/data/tvshows/Another Show (2021)/Season 01/x.mkv")]
+        self.jellyfin.now_playing = [playing("/data/tvshows/Another Show (2021)/Season 01/x.mkv")]
         self.assertEqual(self.guard.watching(folder=self.season).state, 'clear')
 
     # -- nobody is asked, or nobody answers ----------------------------------

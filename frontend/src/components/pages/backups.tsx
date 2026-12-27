@@ -135,12 +135,12 @@ export function BackupsPage() {
   const totals = overview.data?.totals;
   const tiles = useMemo(
     () => [
-      { label: "Items", value: totals?.slot_count ?? 0, unit: "with versions" },
-      { label: "Versions", value: totals?.capture_count ?? 0, unit: "stored" },
+      { label: "Items", value: totals?.slot_count ?? "—", unit: "with versions" },
+      { label: "Versions", value: totals?.capture_count ?? "—", unit: "stored" },
       { label: "Total size", value: formatBytes(totals?.total_size), unit: "held" },
       {
         label: "Pinned",
-        value: totals?.pinned_count ?? 0,
+        value: totals?.pinned_count ?? "—",
         unit: "kept always",
         tone: (totals?.pinned_count ?? 0) > 0 ? ("ok" as const) : ("default" as const),
       },

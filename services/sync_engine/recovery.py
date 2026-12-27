@@ -15,7 +15,7 @@ whose rsync survived the restart (DragonCP reattaches to it).
 import logging
 from collections import OrderedDict
 from datetime import timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from models.sync_run import SERIES_TABLE, utc_now, utc_now_iso
 from services.sync_engine import stages as S
@@ -138,7 +138,8 @@ def _transfer(engine, transfer_id):
         return None
     try:
         return engine.coordinator.transfer_model.get(transfer_id)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - its sync is closed with an alert, for a person to look at
+        log.exception('Could not read transfer %s after a restart', transfer_id)
         return None
 
 

@@ -83,6 +83,19 @@ def slow_to_stop(linger=0.4, name=EPISODE):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, bufsize=1)
 
 
+def rsync_left_running(folder, transfer_id):
+    """A process that is called rsync and names a transfer's tray, not ours to wait for."""
+    program = os.path.join(folder, 'rsync')
+    with open(program, 'w', encoding='utf-8') as handle:
+        handle.write('#!/bin/sh\necho copying\nsleep 30\nexit 0\n')
+    os.chmod(program, 0o755)
+    process = subprocess.Popen([program, '--backup-dir', f'/tmp/staging/{transfer_id}'],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               universal_newlines=True, bufsize=1)
+    process.stdout.readline()        # the program has been read; its file may go
+    return process
+
+
 def sh(script):
     return subprocess.Popen(['sh', '-c', script], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, universal_newlines=True, bufsize=1)
@@ -292,7 +305,8 @@ class PauseWaitsForTheCopyToStopTests(ServiceCase):
         # After a restart rsync is not this process's child: its monitor only
         # learns that it is gone. That used to overwrite a pause with "Result
         # unknown".
-        process = slow_to_stop(linger=0.2)
+        with tempfile.TemporaryDirectory() as folder:
+            process = rsync_left_running(folder, 't1')
         self.processes.append(process)
         self.model.update('t1', {'status': 'running', 'rsync_process_id': process.pid})
         attempt = self.service._begin_attempt('t1')
@@ -305,6 +319,33 @@ class PauseWaitsForTheCopyToStopTests(ServiceCase):
         self.assertEqual(attempt.outcome, 'paused')
         self.assertEqual(self.model.row['status'], 'paused')
         self.assertNotIn('failed', self.model.statuses())
+
+
+class AProcessIdFromBeforeARebootTests(ServiceCase):
+    """The number in the row can belong to another program by now."""
+
+    def left_running(self, transfer_id):
+        with tempfile.TemporaryDirectory() as folder:
+            process = rsync_left_running(folder, transfer_id)
+        self.processes.append(process)
+        return process
+
+    def test_only_this_transfers_own_rsync_counts(self):
+        ours, other = self.left_running('t1'), self.left_running('t2')
+        stranger = sh('sleep 30 # t1')
+        self.processes.append(stranger)
+        self.assertTrue(self.service._is_process_running(ours.pid, 't1'))
+        self.assertFalse(self.service._is_process_running(other.pid, 't1'))
+        self.assertFalse(self.service._is_process_running(stranger.pid, 't1'))
+        self.assertFalse(self.service._is_process_running(4_194_305, 't1'))
+
+    def test_a_cancel_does_not_stop_a_stranger(self):
+        stranger = sh('sleep 30')
+        self.processes.append(stranger)
+        self.model.update('t1', {'status': 'running', 'rsync_process_id': stranger.pid})
+        self.assertTrue(self.service.cancel_transfer('t1'))
+        self.assertIsNone(stranger.poll())
+        self.assertEqual(self.model.row['status'], 'cancelled')
 
 
 class FailureReasonTests(ServiceCase):
@@ -1508,10 +1549,13 @@ class SlotFollowsTheCopyTests(WatcherCase):
         self.assertEqual(len(self.launched), launched)
         self.assertIs(self.service.current_attempt('t1'), attempt)
 
-        # Once it has gone, the same resume starts a new run.
+        # Once it has gone, the same resume starts a new run. This one goes on
+        # copying: the fixture's own watcher ends a run at once, and the slot
+        # would be free again before it is looked at.
         self.end(attempt, 'paused')
         self.assertTrue(attempt.settled.wait(5))
-        ok, message = self.coordinator.resume_transfer('t1')
+        with patch.object(TransferService, '_monitor_transfer', lambda *_a, **_k: None):
+            ok, message = self.coordinator.resume_transfer('t1')
         self.assertTrue(ok, message)
         self.assertEqual(len(self.launched), launched + 1)
         self.assertTrue(self.held())
@@ -1538,6 +1582,21 @@ class SlotFollowsTheCopyTests(WatcherCase):
             'operation_type': 'folder', 'status': 'queued', 'queue_reason': 'slot'})
         self.queue.active_destinations[self.queue._normalize_path(self.dest)] = 'q1'
         self.assertTrue(self.coordinator.cancel_transfer('q1'))
+        self.assertFalse(self.queue.check_duplicate_destination(self.dest, 'someone-else')[0])
+
+    def test_a_paused_copys_files_go_back_before_the_folder_is_given_on(self):
+        # The next copy for the folder starts the moment it is free, and would
+        # find the old files being put back under it.
+        attempt = self.running()
+        self.coordinator.transfer_model.update('t1', {'status': 'paused'})
+        self.end(attempt, 'paused')
+        self.assertTrue(attempt.settled.wait(5))
+        self.queue.active_destinations[self.queue._normalize_path(self.dest)] = 't1'
+        taken = []
+        with patch.object(self.coordinator, '_settle_backups', side_effect=lambda *_: taken.append(
+                self.queue.check_duplicate_destination(self.dest, 'someone-else')[0])):
+            self.assertTrue(self.coordinator.cancel_transfer('t1'))
+        self.assertEqual(taken, [True])
         self.assertFalse(self.queue.check_duplicate_destination(self.dest, 'someone-else')[0])
 
     def test_a_run_that_ended_after_a_newer_one_began_releases_nothing(self):
@@ -1584,6 +1643,55 @@ class SlotFollowsTheCopyTests(WatcherCase):
         # A real transfer still stages in Backups.
         self.assertTrue(self.coordinator._staging_dir('t-real').startswith(
             self.config.get('BACKUP_PATH')))
+
+
+class PiecesGoWithTheirRowsTests(RealCoordinatorTestCase):
+    """Deleting a transfer's record takes its half-copied pieces along."""
+
+    def setUp(self):
+        super().setUp()
+        self.model = self.coordinator.transfer_model
+        patcher = patch.object(transfer_coordinator, 'test_mode_enabled', lambda: False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tray(self, transfer_id, row=True, displaced=False):
+        if row:
+            self.model.create({
+                'transfer_id': transfer_id, 'media_type': 'tvshows', 'folder_name': SHOW,
+                'source_path': f'{REMOTE_TV}/{SHOW}', 'dest_path': self.tv_dest(SHOW, 'Season 01'),
+                'operation_type': 'folder', 'status': 'failed'})
+        staging = self.coordinator.backups.layout.staging_dir(transfer_id)
+        os.makedirs(os.path.join(staging, transfer_resume.PARTIAL_DIR))
+        with open(os.path.join(staging, transfer_resume.PARTIAL_DIR, EPISODE), 'wb') as handle:
+            handle.write(b'half')
+        if displaced:
+            with open(os.path.join(staging, EPISODE), 'wb') as handle:
+                handle.write(b'the old version')
+        return staging
+
+    def test_only_the_deleted_rows_pieces_go(self):
+        gone, kept, foreign = self.tray('gone'), self.tray('kept'), self.tray('foreign', row=False)
+        with self.coordinator.pieces_go_with_their_rows():
+            self.model.delete('gone')
+        self.assertFalse(os.path.exists(gone))
+        self.assertTrue(transfer_resume.has_fragments(kept))
+        # No row here: it may be the other instance's copy.
+        self.assertTrue(transfer_resume.has_fragments(foreign))
+
+    def test_a_library_file_in_the_tray_stays(self):
+        staging = self.tray('gone', displaced=True)
+        with self.coordinator.pieces_go_with_their_rows():
+            self.model.delete('gone')
+        self.assertFalse(transfer_resume.has_fragments(staging))
+        self.assertTrue(os.path.exists(os.path.join(staging, EPISODE)))
+
+    def test_nothing_goes_in_test_mode(self):
+        staging = self.tray('gone')
+        with patch.object(transfer_coordinator, 'test_mode_enabled', lambda: True), \
+                self.coordinator.pieces_go_with_their_rows():
+            self.model.delete('gone')
+        self.assertTrue(transfer_resume.has_fragments(staging))
 
 
 class RetryStraightAfterCancelTests(RealCoordinatorTestCase):

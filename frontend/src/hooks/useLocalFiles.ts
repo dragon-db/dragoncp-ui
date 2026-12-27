@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import api from "@/lib/api";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import type {
   FileFacts,
   FileJob,
@@ -107,8 +107,8 @@ export function useFilesStop() {
  */
 export function useFilesJob(jobId: string | null, initial?: FileJob) {
   const queryClient = useQueryClient();
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket || !jobId) return;
     const update = (job: FileJob) => {
       if (job?.job_id === jobId) queryClient.setQueryData(["local-files-job", jobId], job);
@@ -117,7 +117,7 @@ export function useFilesJob(jobId: string | null, initial?: FileJob) {
     return () => {
       socket.off("local_files_job", update);
     };
-  }, [jobId, queryClient]);
+  }, [jobId, queryClient, socket]);
 
   return useQuery({
     queryKey: ["local-files-job", jobId],

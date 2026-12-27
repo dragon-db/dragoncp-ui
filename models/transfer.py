@@ -75,7 +75,7 @@ class Transfer:
 
         try:
             with self.db.get_connection() as conn:
-                cursor = conn.execute('''
+                conn.execute('''
                     INSERT INTO transfers (
                         transfer_id, media_type, folder_name, season_name,
                         source_path, dest_path, operation_type, status, progress,

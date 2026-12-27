@@ -489,6 +489,17 @@ class RenamesServiceTests(unittest.TestCase):
             self.service.undo(result['notification_id'])
         self.assertEqual(caught.exception.status, 409)
 
+    def test_undo_waits_for_a_sync_when_sonarr_spells_the_folder_differently(self):
+        result = self.service.apply('tvshows', SERIES)
+        with self.db.get_connection() as conn:
+            conn.execute("UPDATE rename_webhook SET series_path = '/remote/tv/Another Spelling'")
+            conn.commit()
+        self.active = [{'media_type': 'tvshows', 'folder_name': SERIES, 'status': 'running'}]
+        with self.assertRaises(RenamesError) as caught:
+            self.service.undo(result['notification_id'])
+        self.assertEqual(caught.exception.status, 409)
+        self.assertTrue(self.here(name(2, 'Second Thing')))
+
     def test_a_partial_undo_can_be_retried(self):
         result = self.service.apply('tvshows', SERIES)
         blocker = self.touch(name(2, 'TBA'))

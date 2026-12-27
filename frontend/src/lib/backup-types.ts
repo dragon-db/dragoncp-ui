@@ -1126,6 +1126,6 @@ export interface VersionComparison {
   kept: MediaRead & { size: number | null };
   current: (MediaRead & { size: number | null }) | null;
   current_file: string | null;
-  /** Why no single library file can be compared with, e.g. several videos and no name match. */
+  /** Why no library file can be compared with, or which one was when there are several. */
   note?: string | null;
 }

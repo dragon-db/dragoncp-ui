@@ -198,7 +198,7 @@ class AlertService:
                   fields: Sequence[Tuple[str, str]], author: str) -> None:
         try:
             from services.connectors import notify
-            from services.connectors.events import Event, Field
+            from services.connectors.events import ALERTS_PAGE, Event, Field
             # A folder reads as a path, the way the sync messages show it.
             event_fields = [Field(name, value, monospace=(name == 'Folder'))
                             for name, value in fields if value]
@@ -208,7 +208,7 @@ class AlertService:
                 key=event_key, severity=severity if severity in
                 ('info', 'success', 'warning', 'failure') else 'warning',
                 title=title, summary=message[:900] if message else '',
-                fields=tuple(event_fields), author=author,
+                fields=tuple(event_fields), author=author, link_path=ALERTS_PAGE,
             ))
         except Exception:  # noqa: BLE001
             log.exception('Could not announce alert %s', title)
@@ -218,7 +218,7 @@ class AlertService:
             return
         try:
             self.socketio.emit('alerts_changed', self.summary())
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     def summary(self) -> Dict[str, Any]:
@@ -352,7 +352,7 @@ class AlertService:
                 self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
                 self._emit()
         except Exception:  # noqa: BLE001
-            pass
+            log.exception('Could not close an alert whose cause has ended')
 
     def stuck_download(self, run: Dict[str, Any], answer) -> None:
         label = _run_label(run)
@@ -626,6 +626,7 @@ class AlertService:
             if self.store.find_open(dedupe):
                 return
         except Exception:  # noqa: BLE001
+            log.exception('Could not look for an open storage alert; none was raised')
             return
         self.raise_alert('storage', title, message, severity, dedupe_key=dedupe,
                          link='/?storage=open', actions=('dismiss',),
@@ -640,7 +641,7 @@ class AlertService:
                 self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
                 self._emit()
         except Exception:  # noqa: BLE001
-            pass
+            log.exception('Could not close an alert whose cause has ended')
 
     def job_failing(self, job: str, label: str, error: str, failures: int) -> None:
         self.raise_alert(
@@ -658,4 +659,4 @@ class AlertService:
                 self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
                 self._emit()
         except Exception:  # noqa: BLE001
-            pass
+            log.exception('Could not close an alert whose cause has ended')

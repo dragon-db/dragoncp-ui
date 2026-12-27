@@ -105,6 +105,8 @@ export interface DownloadsOverview {
   measuring: boolean;
   measure_error: string;
   skipped_folders: { path: string; client: string; why: string }[];
+  /** Measured folders that could not be read whole: nothing is offered while there is one. */
+  unread_folders: string[];
   rehearsal: boolean;
   max_items: number;
   running_job: string | null;

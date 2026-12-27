@@ -3,8 +3,7 @@
 Remote space: what DragonCP suggests for one season or film, and why.
 
 Every function here is pure: rows in, a verdict out. The verdicts are advice.
-Only two things stop a delete outright (see `service.py`): something in motion
-for the item right now, and a recycle bin that would keep the bytes on disk.
+What stops a delete outright is in `service.py`.
 
 The states, in the order they outrank each other:
 
@@ -13,6 +12,7 @@ The states, in the order they outrank each other:
   airing     the season has not properly ended
   titles     Sonarr has real titles for episodes here still named TBA
              (only the review and the run ask this; the list cannot)
+  seeding    a public torrent seeds from these very files (likewise)
   clear      on the media server, ended, nothing running
 """
 
@@ -26,10 +26,11 @@ CLEAR = 'clear'
 AIRING = 'airing'
 NOT_LOCAL = 'notlocal'
 BUSY = 'busy'
-#: What the list counts. `TITLES` is not one of them: it takes a question to
-#: Sonarr per series, which only the review and the run ask.
+#: What the list counts. `TITLES` and `SEEDING` are not among them: they take a
+#: question to Sonarr and to qBittorrent that only the review and the run ask.
 STATES = (CLEAR, AIRING, NOT_LOCAL, BUSY)
 TITLES = 'titles'
+SEEDING = 'seeding'
 
 #: A season whose last episode aired this long ago, with none announced, is
 #: taken to be over.
@@ -119,6 +120,10 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}{'s' if count != 1 else ''}"
 
 
+def _not_compared(entry: Dict[str, Any]) -> str:
+    return entry.get('state_reason') or 'Could not be compared with the media server.'
+
+
 def season_here(entry: Dict[str, Any], season: Dict[str, Any]) -> Tuple[bool, str]:
     """Is this season on the media server, going by the library list's reads.
 
@@ -129,7 +134,7 @@ def season_here(entry: Dict[str, Any], season: Dict[str, Any]) -> Tuple[bool, st
     state = entry.get('sync_state')
     theirs = season.get('episode_file_count') or 0
     if state == cmp.UNKNOWN:
-        return False, 'Could not be compared with the media server.'
+        return False, _not_compared(entry)
     if state in (cmp.NEVER, cmp.NO_FILES) or not entry.get('present_locally'):
         return False, 'Never synced to the media server.'
     for reason in entry.get('attention') or []:
@@ -171,7 +176,7 @@ def film_here(entry: Dict[str, Any]) -> Tuple[bool, str]:
         return False, ('Its file on the media server sits a folder too deep. '
                        'Repair it in Browse media first.')
     if state == cmp.UNKNOWN:
-        return False, 'Could not be compared with the media server.'
+        return False, _not_compared(entry)
     return False, 'Never synced to the media server.'
 
 

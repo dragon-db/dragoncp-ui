@@ -55,6 +55,7 @@ import { FileDetailsDialog } from "@/components/explore/file-details-dialog";
 import { NestedBanner, TitlesBanner, TitlesLibraryStrip } from "@/components/explore/tool-banners";
 import { useTitleRenames } from "@/components/explore/use-title-renames";
 import { hasTitles, useSeasonTitles } from "@/hooks/useRenames";
+import { folderHere, rehearsedOperation } from "@/lib/explore-rows";
 import { namedFor, titleCounts, type NamedTba, type TitleStatus } from "@/lib/rename-types";
 import { KeptSummary, KeptVersionsPop } from "@/components/backups/kept-versions";
 import { useBackupRunEvents, useBackupsForMedia } from "@/hooks/useBackups";
@@ -105,6 +106,7 @@ const STATUS_FILTERS: ExploreFilter<StatusFilter>[] = [
 function matchesFilter(
   entry: {
     name: string;
+    local_name?: string;
     status: ExploreStatus;
     counts: { upgraded: number };
     misplaced_count: number;
@@ -123,10 +125,10 @@ function matchesFilter(
   if (filter === "TITLES") {
     const tba = titleCounts(
       entry.placeholders,
-      titles?.status?.[entry.name],
+      titles?.status?.[folderHere(entry)],
       titles?.walkedAt,
       undefined,
-      namedFor(titles?.named, entry.name)
+      namedFor(titles?.named, folderHere(entry))
     );
     return tba.count > 0 || tba.ready > 0;
   }
@@ -284,10 +286,26 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
         toast.error(messageFrom(error, "Could not connect to the remote server"));
         fail(error, "Could not connect to the remote server");
       });
+  /*
+   * Only what the remote server has (operator, 2026-12-17). A title that is
+   * only on the media server has nothing to compare or sync, so it is listed
+   * in the Local view, where its files can be managed.
+   */
+  const everySeries = useMemo(() => tree.data?.series ?? [], [tree.data]);
+  const series = useMemo(
+    () => everySeries.filter((entry) => entry.status !== "NO_INFO"),
+    [everySeries]
+  );
+  const activeSeries = useMemo(
+    () => series.find((entry) => entry.name === selectedSeries),
+    [series, selectedSeries]
+  );
+  // Past runs, kept versions and episode titles are filed under the folder here.
+  const localFolder = activeSeries ? folderHere(activeSeries) : selectedSeries;
   const seasonQuery = useExploreSeason(mediaType, selectedSeries, selectedSeason);
   const historyQuery = useExploreHistory(
     mediaType,
-    showHistory ? selectedSeries : null,
+    showHistory ? localFolder : null,
     selectedSeason
   );
   /*
@@ -296,7 +314,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
    * A restore that finishes in the background says so over the socket, which
    * refreshes this and the listing.
    */
-  const keptQuery = useBackupsForMedia(mediaType, selectedSeries);
+  const keptQuery = useBackupsForMedia(mediaType, localFolder);
   useBackupRunEvents();
 
   const planMutation = useExplorePlan();
@@ -309,16 +327,6 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
   const named = titleTools.named;
   const walkedAt = tree.data?.checked_at ?? null;
 
-  /*
-   * Only what the remote server has (operator, 2026-12-17). A title that is
-   * only on the media server has nothing to compare or sync, so it is listed
-   * in the Local view, where its files can be managed.
-   */
-  const everySeries = useMemo(() => tree.data?.series ?? [], [tree.data]);
-  const series = useMemo(
-    () => everySeries.filter((entry) => entry.status !== "NO_INFO"),
-    [everySeries]
-  );
   const library = libraries.data?.find((entry) => entry.id === mediaType);
 
   const visible = useMemo(() => {
@@ -344,18 +352,14 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     return base;
   }, [series, titles, named, walkedAt]);
 
-  const activeSeries = useMemo(
-    () => series.find((entry) => entry.name === selectedSeries),
-    [series, selectedSeries]
-  );
   const activeSeason = seasonQuery.data;
   const episodes = useMemo(() => activeSeason?.episodes ?? [], [activeSeason]);
   const seasons = useMemo(() => activeSeries?.seasons ?? [], [activeSeries]);
 
   // TBA episodes in what is open: counted from the file records, with how
   // many are ready from the last title check (see `titleCounts`).
-  const activeTitles = activeSeries ? titles?.[activeSeries.name] : undefined;
-  const activeNamed = activeSeries ? namedFor(named, activeSeries.name) : undefined;
+  const activeTitles = localFolder ? titles?.[localFolder] : undefined;
+  const activeNamed = localFolder ? namedFor(named, localFolder) : undefined;
   const activeSeasonRow = seasons.find((s) => s.name === selectedSeason);
   const activeSeasonKey = activeSeasonRow?.local_folder ?? selectedSeason ?? undefined;
   const activeTba = activeSeries
@@ -369,7 +373,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     : { count: 0, ready: 0 };
   const seasonTitles = useSeasonTitles(
     mediaType,
-    selectedSeries,
+    localFolder,
     activeSeasonKey ?? null,
     Boolean(selectedSeason) && activeTba.count + activeTba.ready > 0
   );
@@ -420,12 +424,12 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
 
   const openLocalAt = useCallback(
     (folder: string, season: string | null) => {
-      const row = season
-        ? everySeries
-            .find((entry) => entry.name === folder)
-            ?.seasons?.find((s) => s.name === season)
-        : undefined;
-      openLocal(folder, season ? (row?.local_folder ?? season) : null);
+      const title = everySeries.find((entry) => entry.name === folder);
+      const row = season ? title?.seasons?.find((s) => s.name === season) : undefined;
+      openLocal(
+        title ? folderHere(title) : folder,
+        row ? row.local_folder : season
+      );
     },
     [everySeries, openLocal]
   );
@@ -603,21 +607,21 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
   /** Open the kept versions of one file, or of the whole open title. */
   const openKept = useCallback(
     (episode: ExploreEpisode | null) => {
-      if (!selectedSeries) return;
+      if (!selectedSeries || !localFolder) return;
       if (!episode) {
-        setKeptScope({ mediaType, folder: selectedSeries, key: null, label: selectedSeries });
+        setKeptScope({ mediaType, folder: localFolder, key: null, label: selectedSeries });
         return;
       }
       const key = isMovies ? "movie" : episodeKey(episode.season, episode.episode);
       if (!key) return;
       setKeptScope({
         mediaType,
-        folder: selectedSeries,
+        folder: localFolder,
         key,
         label: isMovies ? selectedSeries : `${selectedSeries} · ${key}`,
       });
     },
-    [isMovies, mediaType, selectedSeries]
+    [isMovies, localFolder, mediaType, selectedSeries]
   );
 
   /** How many versions are kept for one row of the open title. */
@@ -726,10 +730,10 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     const movieFolder = isMovies ? (entry.seasons?.[0]?.name ?? null) : null;
     const tba = titleCounts(
       entry.placeholders,
-      titles?.[entry.name],
+      titles?.[folderHere(entry)],
       walkedAt,
       undefined,
-      namedFor(named, entry.name)
+      namedFor(named, folderHere(entry))
     );
     return {
       groups: [
@@ -746,7 +750,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
           isMovies ? "Sync this movie" : "Sync the whole series"
         ),
         [
-          ...titlesEntry(entry.name, null, tba),
+          ...titlesEntry(folderHere(entry), null, tba),
           ...localEntry(entry.name, null, entry.exists_locally),
         ],
       ],
@@ -757,10 +761,10 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
     const seasonKey = season.local_folder ?? season.name;
     const tba = titleCounts(
       season.placeholders,
-      titles?.[entry.name],
+      titles?.[folderHere(entry)],
       walkedAt,
       seasonKey,
-      namedFor(named, entry.name)
+      namedFor(named, folderHere(entry))
     );
     return {
       groups: [
@@ -782,7 +786,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
           "Sync this season"
         ),
         [
-          ...titlesEntry(entry.name, seasonKey, tba),
+          ...titlesEntry(folderHere(entry), seasonKey, tba),
           ...localEntry(entry.name, season.name, season.local_folder !== null),
         ],
       ],
@@ -862,7 +866,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
             key: "dry-run",
             label: "Dry run",
             Icon: IconTestPipe,
-            onClick: () => openPlan(request("replace"), true),
+            onClick: () => openPlan(request(rehearsedOperation(files)), true),
             off,
           },
         ],
@@ -1223,7 +1227,7 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
                     }
                     action="Repair in Local"
                     onRepair={() =>
-                      openLocal(activeSeries.name, selectedSeason ? activeSeasonKey : null)
+                      openLocal(folderHere(activeSeries), selectedSeason ? activeSeasonKey : null)
                     }
                   />
                 )}
@@ -1235,10 +1239,10 @@ function RemoteView({ mediaType, initialSeries, initialSeason, initialFilter }: 
                     scope={selectedSeason ? "season" : "series"}
                     refreshing={titleTools.refreshing}
                     checking={titleTools.checking}
-                    onRename={() => titleTools.review(activeSeries.name, activeSeasonKey ?? null)}
-                    onRefresh={() => titleTools.refreshTitlesOf(activeSeries.name)}
-                    onCheck={() => titleTools.checkTitlesOf(activeSeries.name)}
-                    onFindOnTmdb={() => titleTools.findOnTmdb(activeSeries.name)}
+                    onRename={() => titleTools.review(folderHere(activeSeries), activeSeasonKey ?? null)}
+                    onRefresh={() => titleTools.refreshTitlesOf(folderHere(activeSeries))}
+                    onCheck={() => titleTools.checkTitlesOf(folderHere(activeSeries))}
+                    onFindOnTmdb={() => titleTools.findOnTmdb(folderHere(activeSeries))}
                   />
                 )}
               </>
@@ -1591,7 +1595,7 @@ function Inspector({
         : series.name;
 
   // The same request, built once, so a dry run rehearses exactly the operation
-  // the button beside it would run.
+  // a button beside it would run.
   const selectionRequest = (operation: "download" | "replace"): PlanRequest => ({
     media_type: mediaType,
     operation,
@@ -1742,7 +1746,7 @@ function Inspector({
                   Icon={IconTestPipe}
                   title="Dry run"
                   detail="Ask rsync what this would do, without doing it."
-                  onClick={() => onPlan(selectionRequest("replace"), true)}
+                  onClick={() => onPlan(selectionRequest(rehearsedOperation(picked)), true)}
                 />
                 <Action
                   Icon={IconX}

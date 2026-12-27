@@ -3186,6 +3186,21 @@ class CompareTests(RestoreCase):
         self.assertEqual(self.readers.library, [])
         self.assertEqual(len(self.readers.kept), 1)
 
+    def test_a_kept_double_episode_says_which_library_file_it_was_read_against(self):
+        both = f"{SHOW} - S01E01E02 - old.mkv"
+        version = self.engine.displace([self.lib(both)], S.FILE_DELETE,
+                                       label=SHOW)['versions'][0]
+        first = episode(1, 'new')
+        self.lib(first)
+        self.assertIsNone(self.engine.compare(version)['note'])
+        second = episode(2, 'new')
+        self.lib(second)
+        result = self.engine.compare(version)
+        self.assertEqual(result['current_file'], first)
+        self.assertIn('compared with only one of them', result['note'])
+        self.assertIn(first, result['note'])
+        self.assertIn(second, result['note'])
+
     def test_a_file_the_version_does_not_hold_is_refused(self):
         row, _old, _new = self.kept()
         with self.assertRaises(LookupError):
@@ -3989,6 +4004,23 @@ class DeleteByHandGuardTests(EngineCase):
                             'library cannot be read')
 
 
+    def test_a_caller_that_showed_no_list_gets_the_same_check(self):
+        version = self.kept()
+        os.rename(self.tv_root, self.tv_root + '.offline')
+        self.assertHeldBack(version, self.engine.delete([version]), 'library cannot be read')
+        os.rename(self.tv_root + '.offline', self.tv_root)
+        self.assertEqual(self.engine.delete([version])['deleted'], [version])
+
+    def test_the_rule_removes_nothing_while_the_library_cannot_be_read(self):
+        version = self.kept()
+        self.age(version, self.days_ago(40))
+        os.rename(self.tv_root, self.tv_root + '.offline')
+        self.assertHeldBack(version, self.engine.auto_delete(max_age_days=30),
+                            'library cannot be read')
+        os.rename(self.tv_root + '.offline', self.tv_root)
+        self.assertEqual(self.engine.auto_delete(max_age_days=30)['deleted'], [version])
+
+
 class ExploreRangeTests(EngineCase):
     """One file that holds three episodes, replaced by three single files."""
 
@@ -4109,6 +4141,22 @@ class OfflineLibraryRestoreTests(EngineCase):
         self.assertTrue(self.engine.plan_restore([version])['blocked'])
         self.assertNothingRestored(version, self.engine.restore([version]))
         self.assertFalse(os.path.exists(self.tv_root))
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read every folder')
+    def test_a_season_or_title_folder_that_cannot_be_read_is_not_empty(self):
+        """The restored file would land beside the one that is there."""
+        version = self.kept()
+        season = os.path.dirname(self.lib(episode(1, 'newer')))
+        for folder in (season, os.path.dirname(season)):
+            with self.subTest(folder=os.path.basename(folder)):
+                before = sorted(os.listdir(season))
+                os.chmod(folder, 0)
+                try:
+                    outcome = self.engine.restore([version])
+                finally:
+                    os.chmod(folder, 0o755)
+                self.assertNothingRestored(version, outcome)
+                self.assertEqual(sorted(os.listdir(season)), before)
 
     def test_an_empty_library_folder_is_left_empty(self):
         """What a disk that is not mounted leaves behind."""

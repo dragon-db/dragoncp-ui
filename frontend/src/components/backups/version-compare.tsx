@@ -290,7 +290,7 @@ function CompareSummary({
   queryError: string | null;
   onRetry: () => void;
   hasCurrent: boolean;
-  /** Why there is no single library file to compare with, when the server says so. */
+  /** Why there is no library file to compare with, or that there is more than one. */
   note?: string | null;
   current: SideState;
   kept: SideState;
@@ -352,6 +352,7 @@ function CompareSummary({
         <meta.Icon className={cn("size-[18px] flex-none", meta.icon)} />
         {meta.title}
       </p>
+      {note && <p className="mt-1 pl-[26px] text-[13.5px] text-foreground-2">{note}</p>}
       {verdict === "same" ? (
         <p className="mt-1 pl-[26px] text-[13.5px] text-foreground-2">
           Same picture, length, audio and subtitle languages, and a similar bitrate.

@@ -30,7 +30,7 @@ import { useRemoteSpace, useRemoteSpaceRefresh, useSeedingRead } from "@/hooks/u
 import { errorText } from "@/lib/api-error";
 import type { SpaceItem, SpaceJob, SpaceLibrary, SpaceState } from "@/lib/remote-space-types";
 import { cn } from "@/lib/utils";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 
 /**
  * Remote space: every season and film on the remote server, what DragonCP
@@ -129,9 +129,9 @@ export function RemoteSpacePage() {
   const data = space.data;
   const max = data?.max_items ?? 60;
 
+  const socket = useSocket();
   // A run that ends while its pop-up is closed still changes the list.
   useEffect(() => {
-    const socket = getSocket();
     if (!socket) return;
     const update = (job: SpaceJob) => {
       if (job?.status && job.status !== "running") {
@@ -143,7 +143,7 @@ export function RemoteSpacePage() {
     return () => {
       socket.off("remote_space_job", update);
     };
-  }, [queryClient]);
+  }, [queryClient, socket]);
 
   const stopped = useMemo(() => new Set((data?.stops ?? []).map((stop) => stop.service)), [data]);
   const canPick = (item: SpaceItem) => item.state !== "busy" && !stopped.has(item.service);
@@ -427,6 +427,8 @@ export function RemoteSpacePage() {
                     public ones in the same run. Read {formatAgo(data?.seeding_age_seconds)}.
                   </p>
                 </>
+              ) : !data ? (
+                <span className="big">—</span>
               ) : (
                 <>
                   <span className="big">Not read yet</span>
@@ -445,7 +447,7 @@ export function RemoteSpacePage() {
                 <IconRefresh className={cn("ico", seeding.isPending && "spin")} aria-hidden />
                 {seeding.isPending
                   ? "Reading the remote server…"
-                  : seedingRead
+                  : seedingRead || !data
                     ? "Read again"
                     : "Read the remote server"}
               </button>

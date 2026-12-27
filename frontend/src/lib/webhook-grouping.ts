@@ -1,5 +1,5 @@
 import type { WebhookEpisode, WebhookEpisodeFile, WebhookNotification } from "@/lib/api-types";
-import { toMs } from "@/lib/time";
+import { toMs } from "./time.ts";
 
 /**
  * Grouping + presentation helpers for webhook notifications.
@@ -112,9 +112,11 @@ const STATUS_PRIORITY = [
   "QUEUED_PATH",
   "QUEUED_SLOT",
   "READY_FOR_TRANSFER",
-  "pending",
+  // Before pending: what waits for a person does not move by itself.
   "MANUAL_SYNC_REQUIRED",
   "manual_sync_required",
+  "pending",
+  "cancelled",
 ] as const;
 
 /**
@@ -151,9 +153,14 @@ export function statusInfo(status: string): { label: string; tone: StatusTone } 
     case "MANUAL_SYNC_REQUIRED":
     case "manual_sync_required":
       return { label: "Manual", tone: "warn" };
+    case "cancelled":
+      return { label: "Cancelled", tone: "warn" };
     // Rename runs report "partial" when some files landed and some did not.
     case "partial":
       return { label: "Partial", tone: "warn" };
+    // …and "not_here" when this disk has no folder for the series.
+    case "not_here":
+      return { label: "Not here", tone: "warn" };
     default:
       return { label: "Pending", tone: "warn" };
   }
@@ -164,6 +171,7 @@ export function isSyncable(notification: WebhookNotification): boolean {
   return (
     notification.status === "pending" ||
     notification.status === "failed" ||
+    notification.status === "cancelled" ||
     notification.status === "MANUAL_SYNC_REQUIRED" ||
     notification.status === "manual_sync_required"
   );

@@ -101,6 +101,7 @@ export function useLocalTools(library: string, onChanged: () => void) {
     }
     void queryClient.invalidateQueries({ queryKey: ["explore"] });
     void queryClient.invalidateQueries({ queryKey: ["media-tools", "edit-history"] });
+    void queryClient.invalidateQueries({ queryKey: ["media-tools", "edit-preview"] });
     onChanged();
   }, [editJob.data, editOpen, queryClient, onChanged]);
 

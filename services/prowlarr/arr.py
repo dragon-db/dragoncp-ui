@@ -20,7 +20,7 @@ So before a send this answers three questions, every one of them a read:
 After a send it follows the release into their queue and history, so the page
 can say "Sonarr has it" or "Sonarr imported it", or that it needs a hand.
 
-Nothing here writes to Sonarr or Radarr: their adapters refuse anything but GET.
+Nothing here writes to Sonarr or Radarr: it only uses their adapters' reads.
 """
 
 import re

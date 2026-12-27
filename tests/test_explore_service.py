@@ -320,6 +320,44 @@ class ExploreServiceTests(unittest.TestCase):
         self.assertEqual(call['extra_fields']['explore_mode'], 'sync')
         self.assertIsNotNone(result['transfer_id'])
 
+    def test_a_title_spelled_differently_here_is_synced_into_its_own_folder(self):
+        theirs, ours = 'Test Show (2024)', 'Test Show'
+        self.write_local(ep(ours, 'Season 1', 'S01E01'))
+        service = self.service([(ep(theirs, 'Season 01', code), 10 * MB, 100)
+                                for code in ('S01E01', 'S01E02')])
+        [series] = service.tree('tvshows')['series']
+        self.assertEqual((series['name'], series['local_name']), (theirs, ours))
+        self.assertEqual(series['counts']['missing'], 1)
+
+        plan = service.plan('tvshows', 'sync_season', theirs, season_label='Season 01')
+        self.assertTrue(any(ours in warning for warning in plan['warnings']))
+        service.execute(plan['plan_id'])
+
+        call = self.coordinator.calls[0]
+        self.assertEqual(call['dest_path'].rstrip('/'),
+                         os.path.join(self.local_root, ours, 'Season 1'))
+        self.assertIn(theirs, call['source_path'])
+        self.assertEqual(call['folder_name'], ours)
+        self.assertEqual(os.listdir(self.local_root), [ours])
+
+    def test_a_folder_that_could_be_two_titles_is_given_to_neither(self):
+        self.write_local(ep('Test Show', 'Season 01', 'S01E01'))
+        rows = [(ep(title, 'Season 01', 'S01E01'), 10 * MB, 100)
+                for title in ('Test Show (2019)', 'Test Show (2024)')]
+        names = {s['name']: s['local_name'] for s in self.service(rows).tree('tvshows')['series']}
+        self.assertEqual(names['Test Show (2019)'], 'Test Show (2019)')
+        self.assertEqual(names['Test Show (2024)'], 'Test Show (2024)')
+
+    def test_a_plan_warns_about_a_second_copy_here(self):
+        old = [ep(self.SERIES, 'Season 01', 'S01E01', quality) for quality in ('HDTV-720p', 'SDTV')]
+        for rel in old:
+            self.write_local(rel, size=2 * MB)
+        service = self.service([(ep(self.SERIES, 'Season 01', 'S01E01'), 10 * MB, 100)])
+        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
+        self.assertEqual(plan['counts']['supersede'], 1)
+        [warning] = plan['warnings']
+        self.assertIn('S01E01 will have 2 files here', warning)
+
     def test_an_upgrade_keeps_the_old_file_once_the_new_one_has_arrived(self):
         # The anti-duplicate rule, end to end: same episode, different filename.
         # New file first, old file after: nothing leaves the library until the

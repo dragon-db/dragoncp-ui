@@ -43,7 +43,7 @@ import type {
   WatchingStream,
   VersionComparison,
 } from "@/lib/backup-types";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import { nowIso } from "@/lib/time";
 
 /**
@@ -279,8 +279,8 @@ export function useUndoRestore() {
  */
 export function useBackupRunEvents() {
   const queryClient = useQueryClient();
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket) return;
     const refresh = (keys: string[][]) => {
       for (const queryKey of keys) queryClient.invalidateQueries({ queryKey });
@@ -308,7 +308,7 @@ export function useBackupRunEvents() {
       socket.off("backup_run_event", onRecord);
       socket.off("backup_retention", everything);
     };
-  }, [queryClient]);
+  }, [queryClient, socket]);
 }
 
 export interface RunFilters {

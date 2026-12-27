@@ -241,11 +241,6 @@ class QbittorrentPage:
             return 'busy', entry['_held']
         return '', ''
 
-    def _in_library(self, paths: List[str]) -> bool:
-        roots = list(self.downloads._library_roots().values())
-        return any(m.inside(path, root) or m.inside(root, path)
-                   for path in paths if path for root in roots)
-
     def _shape(self, row: Dict[str, Any], entry: Optional[Dict[str, Any]],
                names: Dict[str, Dict[str, str]], same_path: Dict[str, List[str]]
                ) -> Dict[str, Any]:
@@ -269,7 +264,7 @@ class QbittorrentPage:
         elif state.lower() == 'missingfiles':
             stay = ('missing', 'Files are missing on disk, so only the torrent entry will be '
                                'removed.')
-        elif self._in_library([content]):
+        elif self.downloads._in_library([content]):
             stay = ('library', 'Files are inside the library folder, so they stay on disk.')
         else:
             stay = ('', '')
@@ -462,8 +457,14 @@ class QbittorrentPage:
 
     def delete(self, torrent_hash: str, with_files: bool) -> Dict[str, Any]:
         """Remove one public torrent from qBittorrent, with its files when asked."""
-        adapter = self._need()
+        self._need()
         wanted = self._hash(torrent_hash)
+        # The lock every remote cleanup starts under, held until this is done,
+        # so neither begins while the other is at work.
+        with self.downloads._lock:
+            return self._delete(wanted, with_files)
+
+    def _delete(self, wanted: str, with_files: bool) -> Dict[str, Any]:
         if self.downloads.jobs.running_job() is not None:
             raise self._refuse('A remote cleanup is running. Wait for it to finish. '
                                'Nothing was removed.')
@@ -481,7 +482,8 @@ class QbittorrentPage:
                            f"Refused removing {name} from qBittorrent",
                            detail={'why': refused}, **target)
             raise self._refuse(f"{refused} Nothing was removed.")
-        if with_files and self._in_library(list(entry['_paths']) or [entry['path']]):
+        if with_files and self.downloads._in_library(
+                list(entry['_paths']) or [entry['path']]):
             raise self._refuse('Its files are inside the library folder, so DragonCP will '
                                'not delete them. Remove it without its files. Nothing was '
                                'removed.')
@@ -507,7 +509,10 @@ class QbittorrentPage:
             record_failure('storage.qbittorrent_delete',
                            f"Removing {name} from qBittorrent was not confirmed",
                            detail={'error': why}, **target)
-            raise self._refuse(f"qBittorrent accepted it, but {why}.", 502)
+            raise self._refuse(
+                f"qBittorrent accepted it, but it is not confirmed: {why}. Refresh the list "
+                f"to see whether it went." if left is None else
+                f"qBittorrent accepted it, but {why}.", 502)
         files_gone = with_files and not kept
         record('storage.qbittorrent_delete',
                f"Removed {name} from qBittorrent" + (' with its files' if files_gone else ''),
@@ -519,6 +524,9 @@ class QbittorrentPage:
         elif with_files and entry.get('_kept_why') == 'unknown':
             message = ('Removed from qBittorrent. Files kept on disk: DragonCP could not '
                        'tell which files are its own.')
+        elif with_files and entry.get('_kept_why') == 'library':
+            message = ('Removed from qBittorrent. Files kept on disk: they are inside a '
+                       'library folder.')
         elif with_files:
             message = ('Removed from qBittorrent. Files kept on disk: another torrent still '
                        'cross-seeds them.')

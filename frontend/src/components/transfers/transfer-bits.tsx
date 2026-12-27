@@ -126,7 +126,7 @@ export function ProgressMeter({
 }
 
 /**
- * Which route a transfer took to the media host, on every row that lists one.
+ * Which route a transfer took from the remote server, on every row that lists one.
  *
  * All three routes are badged. A fast-route-only badge left the commonest case
  * unlabelled, and "no badge" could mean SSH, not started yet, or a run from

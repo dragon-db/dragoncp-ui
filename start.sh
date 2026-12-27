@@ -164,9 +164,6 @@ main() {
     echo ""
     
     # Hand off to start.py for Python-level setup
-    # Pass the Python command as an environment variable
-    export DRAGONCP_PYTHON_CMD="$PYTHON_CMD"
-    
     # Run start.py with the system Python to handle venv setup
     exec $PYTHON_CMD start.py "$@"
 }

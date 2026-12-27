@@ -58,7 +58,6 @@ from .identity import (
     LIBRARIES,
     SlotIdentity,
     parse_capture_id,
-    season_folder_name,
 )
 
 # Top-level names inside BACKUP_PATH that are not libraries.
@@ -69,6 +68,9 @@ EXTRAS_DIR = '_extras'
 # Explore's file lists for rsync. Dot-prefixed like the staging area, so the
 # tree scan never sees it as content.
 PLANS_DIR = '.explore-plans'
+
+# Where Edit tracks writes a new file before it takes the original's place.
+TRACK_EDITS_DIR = '.track-edits'
 
 # Directories the tree scan must never descend into or treat as content.
 RESERVED_TOP_LEVEL = frozenset({STAGING_DIR, UNSORTED_DIR})
@@ -244,10 +246,10 @@ class BackupLayout:
 
         Inside BACKUP_PATH like everything else here, and failing closed with
         it. These used to be built as `BACKUP_PATH or '/tmp'`, which is the
-        same defect the backup tree itself was fixed for: an unconfigured
-        install wrote them somewhere the OS may clear, and a plan that vanishes
-        between approval and execution turns a reviewed transfer into a
-        whole-directory mirror.
+        same defect the backup tree itself was fixed for: without BACKUP_PATH
+        they went somewhere the OS may clear, and a list that vanishes between
+        approval and execution turns a reviewed transfer into a copy of the
+        whole folder.
 
         In test mode they go to a folder of this DragonCP's own, outside the
         Backups folder, which is shared with the live server. A rehearsal

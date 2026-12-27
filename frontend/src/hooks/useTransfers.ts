@@ -18,11 +18,9 @@ function assertSuccess<T extends { status?: string; message?: string }>(data: T)
 }
 
 export interface TransferRequest {
-  type: "folder" | "file";
   media_type: "movies" | "tvshows" | "anime";
   folder_name: string;
   season_name?: string;
-  episode_name?: string;
 }
 
 export function useActiveTransfers() {

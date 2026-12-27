@@ -28,6 +28,7 @@ from services.connectors.adapters._arr import InFlight
 from services.connectors.base import CheckResult
 from services.path_service import PathService
 from services.sync_engine import stages as S
+from services.sync_engine.units import IdentifyError
 from services.sync_engine.engine import (
     READY_CAP_SECONDS,
     RECHECK_MAX_SECONDS,
@@ -499,6 +500,22 @@ class KindTests(EngineTestCase):
         self.assertIn('nothing to wait for', ready['summary'])
         self.assertEqual(self.index.asked, 0)
         self.assertEqual(len(self.coordinator.transfer_service.calls), 1, 'dry run still runs')
+
+    def test_a_destination_no_library_folder_holds_is_refused(self):
+        inside = os.path.join(self.config.get('TVSHOW_DEST_PATH'), 'Example Show (2020)')
+
+        def ask(dest):
+            return self.engine.identify(SyncRequest(
+                kind=S.MANUAL, source='manual', media_type='tvshows',
+                source_path=f'{REMOTE_TV}/Example Show (2020)', dest_path=dest))
+
+        self.assertEqual(ask(inside).dest_path, inside)
+        with self.assertRaises(IdentifyError):
+            ask('/etc/Example Show (2020)')
+        # Folders that cannot be read, or are not set, allow nothing.
+        with patch.object(self.config, 'get_destination_paths', return_value=[]):
+            with self.assertRaises(IdentifyError):
+                ask(inside)
 
     def test_every_skipped_stage_says_why(self):
         result = self.engine.submit(SyncRequest(

@@ -86,7 +86,7 @@ class ExploreCase(EngineTestCase):
         return {
             'plan_id': 'plan-1', 'media_type': 'tvshows', 'series': SHOW, 'safe': True,
             'exec': {'units': [{
-                'season_label': 'Season 01', 'season_name': 'Season 01',
+                'season_label': 'Season 01', 'season_name': 'Season 01', 'folder_name': SHOW,
                 'source_root': f"{REMOTE_TV}/{SHOW}/Season 01", 'dest_root': self.dest,
                 'mode': mode, 'transfers': rels,
                 'backups': [{'action': 'supersede', 'rel': new, 'local_rel': old,
@@ -193,6 +193,23 @@ class WatchedTests(ExploreCase):
         self.assertEqual(self.coordinator.started, [])
         self.assertEqual(self.files.recorded, {})
         self.assertEqual(len(self.runs()), 1)
+
+    def test_sync_again_still_replaces_the_old_files(self):
+        # Without the approved list the new files would arrive and the old ones
+        # stay beside them.
+        self.watch()
+        self.executor.execute(self.plan())
+        first = self.only_run()
+        self.assertTrue(self.engine.cancel_run(first['run_id']).ok)
+        self.stop_watching()
+        again = self.engine.sync_again(first['run_id'])
+        self.assertTrue(again.ok, again.message)
+        self.tick()
+        run = self.engine.store.get(again.run_id)
+        self.assertEqual(run['options']['playback_files'], [self.here(OLD_E01)])
+        self.assertEqual(self.expected(run['transfer_id'])['state'], 'waiting')
+        self.copy_ends(run['transfer_id'], arrived=(NEW_E01,))
+        self.assertEqual(self.backup.kept_files(), [f"{SHOW}/Season 01/{OLD_E01}"])
 
     def test_go_now_starts_the_copy_and_tells_backups_what_it_replaces(self):
         self.watch()

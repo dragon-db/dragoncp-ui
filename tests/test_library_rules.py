@@ -610,6 +610,117 @@ class RadarrListTests(LibraryTestCase):
         self.assertEqual(self.item('radarr')['sync_state'], 'kept_here')
 
 
+class SameNameTests(LibraryTestCase):
+    """Two titles of one name are never taken for each other."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = self.add(900010, 1980, 10)
+        self.new = self.add(900011, 2010, 11)
+
+    def add(self, tmdb_id, year, service_id):
+        self.arr.movies.append({
+            'id': service_id, 'tmdbId': tmdb_id, 'title': 'Example Film', 'year': year,
+            'path': f'/media/movies/Example Film ({year})', 'hasFile': True, 'sizeOnDisk': 4000,
+            'monitored': True, 'movieFile': {'id': service_id, 'size': 4000,
+                                             'relativePath': 'film.mkv'}})
+        return self.index.store.upsert(SOURCE_RADARR, tmdb_id, title='Example Film', year=year,
+                                       service_item_id=service_id, media_type='movies')
+
+    def keep_film(self, folder):
+        os.makedirs(os.path.join(self.movies, folder), exist_ok=True)
+        with open(os.path.join(self.movies, folder, 'film.mkv'), 'wb') as handle:
+            handle.write(b'\0' * 4000)
+        self.rescan()
+
+    def shown(self):
+        return {item['year']: item for item in self.library('radarr')['items']}
+
+    def states(self):
+        return {year: item['sync_state'] for year, item in self.shown().items()}
+
+    def folder_of(self, row_id):
+        return self.index.store.get_by_id(row_id)['local_folder']
+
+    def test_the_year_in_the_folder_name_keeps_them_apart(self):
+        self.keep_film('Example Film (1980)')
+        self.assertEqual(self.states(), {1980: 'in_sync', 2010: 'never'})
+        self.keep_film('Example Film (2010)')
+        items = self.shown()
+        self.assertEqual({year: (item['sync_state'], item['local_folder'])
+                          for year, item in items.items()},
+                         {1980: ('in_sync', 'Example Film (1980)'),
+                          2010: ('in_sync', 'Example Film (2010)')})
+
+    def test_a_folder_with_no_year_is_not_guessed_at(self):
+        self.keep_film('Example Film')
+        for item in self.shown().values():
+            self.assertEqual(item['sync_state'], 'unknown')
+            self.assertFalse(item['present_locally'])
+            self.assertIn('Cannot tell whether “Example Film” here', item['state_reason'])
+        self.assertEqual((self.folder_of(self.old), self.folder_of(self.new)), (None, None))
+        detail = self.detail('900011', 'radarr').get_json()
+        self.assertEqual(detail['state'], 'unknown')
+        self.assertIn('Cannot tell whether', detail['summary'])
+        self.assertIsNone(self.folder_of(self.new))
+
+    def test_a_folder_with_no_year_is_the_one_that_has_no_other(self):
+        self.keep_film('Example Film')
+        self.keep_film('Example Film (2010)')
+        items = self.shown()
+        self.assertEqual({year: item['local_folder'] for year, item in items.items()},
+                         {1980: 'Example Film', 2010: 'Example Film (2010)'})
+
+    def test_a_folder_known_to_be_one_titles_is_not_the_others(self):
+        self.keep_film('Example Film')
+        self.assertTrue(self.index.store.set_folder(self.old, 'movies', 'Example Film'))
+        self.assertEqual(self.states(), {1980: 'in_sync', 2010: 'never'})
+
+    def test_a_tmdb_entry_picked_for_the_folder_settles_it(self):
+        self.keep_film('Example Film')
+        store = self.index.store
+        row = store.add_local('movies', 'Example Film', title='Example Film')
+        self.assertEqual(self.states(), {1980: 'unknown', 2010: 'unknown'})
+        self.assertTrue(store.set_tmdb(row, 'movie', 900011, 'admin')[0])
+        self.assertEqual(self.states(), {1980: 'never', 2010: 'in_sync'})
+
+    def test_a_folder_picked_as_another_film_is_neither(self):
+        self.keep_film('Example Film')
+        store = self.index.store
+        row = store.add_local('movies', 'Example Film', title='Example Film')
+        self.assertTrue(store.set_tmdb(row, 'movie', 900099, 'admin')[0])
+        self.assertEqual(self.states(), {1980: 'never', 2010: 'never'})
+
+    def test_a_title_listed_again_under_a_new_id_keeps_its_folder(self):
+        self.keep_film('Example Film (2010)')
+        self.assertEqual(self.states()[2010], 'in_sync')
+        self.index.store.upsert(SOURCE_RADARR, 900011, present_in_service=0)
+        with self.db.get_connection() as conn:
+            conn.execute('UPDATE media_title SET present_in_service = 0 WHERE id = ?',
+                         (self.new,))
+            conn.commit()
+        self.arr.movies = self.arr.movies[:1]
+        self.add(900012, 2010, 12)
+        again = next(item for item in self.library('radarr')['items']
+                     if str(item['external_id']) == '900012')
+        self.assertEqual(again['sync_state'], 'in_sync')
+
+    def test_an_empty_folder_left_in_another_library_is_not_the_title(self):
+        anime = os.path.join(self.tmp, 'anime')
+        os.makedirs(os.path.join(anime, SHOW_FOLDER))
+        self.index.local.config.values['ANIME_DEST_PATH'] = anime
+        self.index.store.upsert(SOURCE_SONARR, 900001, media_type='anime',
+                                local_folder=SHOW_FOLDER)
+        self.real_case()
+        item = self.item()
+        self.assertEqual((item['media_type'], item['episodes_here']), ('tvshows', 7))
+
+    def test_a_show_is_not_a_film_of_the_same_name(self):
+        self.arr.series = [series_row({1: 1})]
+        self.keep_film('Example Show (2021)')
+        self.assertEqual(self.item()['sync_state'], 'never')
+
+
 # =============================================================================
 # The detail view
 # =============================================================================

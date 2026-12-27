@@ -250,9 +250,9 @@ class MeasureTests(unittest.TestCase):
             Path(f"{library}/Example Show/Season 01/only.mkv").write_bytes(b'y' * 100)
             done = subprocess.run(['bash', '-c', m.command([library, downloads])],
                                   capture_output=True, text=True)
-            files, complete = m.parse(done.stdout)
-            cut, _ = m.parse(done.stdout.rsplit('END', 1)[0])
+            files, complete, states = m.parse(done.stdout)
         self.assertTrue(complete)
+        self.assertEqual(states, {library: m.WHOLE, downloads: m.WHOLE})
         self.assertFalse(m.parse(done.stdout.rsplit('END', 1)[0])[1])
         self.assertEqual(sorted(files), [downloads, library])
         (rel, size, disk, names, file_id, changed), = files[downloads]
@@ -269,6 +269,35 @@ class MeasureTests(unittest.TestCase):
                          {f"{library}/Example Show": {'1': [2, 5100, 5000]}})
         again = m.Measure.from_dict(taken.as_dict())
         self.assertEqual(again.files, files)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read every folder')
+    def test_the_command_says_which_folders_it_could_not_read_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('whole/x', 'partly/x', 'partly/shut', 'shut/x'):
+                os.makedirs(f"{tmp}/{name}")
+                Path(f"{tmp}/{name}/a.mkv").write_bytes(b'x')
+            roots = [f"{tmp}/{name}" for name in ('whole', 'partly', 'shut/x', 'gone/deeper')]
+            closed = (f"{tmp}/partly/shut", f"{tmp}/shut")
+            try:
+                for path in closed:
+                    os.chmod(path, 0)
+                done = subprocess.run(['bash', '-c', m.command(roots)],
+                                      capture_output=True, text=True)
+            finally:
+                for path in closed:
+                    os.chmod(path, 0o755)
+        files, complete, states = m.parse(done.stdout)
+        self.assertTrue(complete)
+        self.assertEqual([states[root] for root in roots],
+                         [m.WHOLE, m.PARTLY, m.PARTLY, m.ABSENT])
+        self.assertEqual([len(files[root]) for root in roots], [1, 1, 0, 0])
+        kinds = [{'path': root, 'kind': m.DOWNLOADS} for root in roots]
+        self.assertEqual(m.unread_roots(kinds, states), roots[1:3])
+        # A library folder that is not there is a wrong path or a missing disk.
+        self.assertEqual(m.unread_roots([{'path': roots[3], 'kind': m.LIBRARY}], states),
+                         roots[3:])
+        # A folder that said nothing about itself was not read whole.
+        self.assertEqual(m.unread_roots(kinds[:1], {}), roots[:1])
 
 
 # -------------------------------------------------------------- the verdicts
@@ -514,6 +543,11 @@ class RemoveGuardTests(unittest.TestCase):
         done = subprocess.run(['bash', '-c', remove.delete_command(path)],
                               capture_output=True, text=True)
         return done.stdout.strip()
+
+    def test_a_test_instance_gets_no_command(self):
+        with mock.patch.object(remove, 'test_mode_enabled', return_value=True):
+            with self.assertRaises(remove.Unsafe):
+                remove.delete_command('/remote/someone/downloads/Example')
 
     def test_the_command_deletes_one_old_folder_and_says_so(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -799,6 +833,56 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.jobs.links()['folders'],
                          {f"{self.library}/Example Show": {'1': [2, 5400, 5000]}})
 
+    def shut(self, path):
+        """A folder this account cannot look into, until the test is over."""
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read every folder')
+    def test_a_folder_that_could_not_be_read_offers_nothing_for_removal(self):
+        for shut, root in ((f"{self.library}/Example Show", self.library),
+                           (f"{self.torrents}/Orphan.Folder", self.torrents)):
+            service = self.measured()
+            seen = {item['key']: item['seen']
+                    for item in service.review(['qbittorrent:aa'])['items']}
+            links_before = self.jobs.links()['folders']
+            os.chmod(shut, 0)
+            try:
+                answer = service.measure()
+                overview = service.overview(refresh=True)
+                states = self.states(service)
+                with self.assertRaises(Refused):
+                    service.start(['qbittorrent:aa'], seen)
+            finally:
+                os.chmod(shut, 0o755)
+            self.assertTrue(answer['ok'])
+            self.assertIn('could not be read', answer['message'])
+            self.assertEqual(overview['unread_folders'], [root])
+            self.assertEqual(overview['removable'], {'count': 0, 'bytes': 0})
+            self.assertTrue(all(not item['can_pick'] for item in overview['items']))
+            self.assertEqual(states['qbittorrent:aa'], e.UNREAD)
+            self.assertEqual(states['qbittorrent:bb'], e.PRIVATE)
+            self.assertEqual(states['qbittorrent:cc'], e.UNREAD)
+            self.assertEqual(self.qbit.removed, [])
+            # What the library still shares is not guessed from half a library.
+            if root == self.library:
+                self.assertEqual(self.jobs.links()['folders'], links_before)
+        service = self.measured()
+        self.assertEqual(service.overview()['unread_folders'], [])
+        self.assertEqual(self.states(service)['qbittorrent:aa'], e.LEFTOVER)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read every folder')
+    def test_a_download_is_not_offered_with_a_season_after_a_partial_listing(self):
+        self.shut(f"{self.torrents}/Orphan.Folder")
+        service = self.measured()
+        plan, ids = self.plan()
+        service.holders([plan], ids)
+        self.assertEqual([row['action'] for row in plan['downloads']], ['keep'])
+
+    def test_a_download_folder_not_made_yet_is_not_an_unread_one(self):
+        shutil.rmtree(self.complete)
+        self.assertEqual(self.measured().overview()['unread_folders'], [])
+
     def test_a_client_that_did_not_answer_keeps_the_last_measurement(self):
         service = self.measured()
         at = self.store.measure_at()
@@ -818,6 +902,16 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(Refused) as refused:
             service.measure_now()
         self.assertEqual(refused.exception.status, 429)
+
+    def test_it_says_measuring_from_the_press_until_it_is_done(self):
+        """The clients are asked first. A page told "no" meanwhile stops looking."""
+        service = self.service()
+        service.scheduler = mock.Mock()
+        self.assertFalse(service.overview()['measuring'])
+        service.measure_now()
+        self.assertTrue(service.overview()['measuring'])
+        service.check()
+        self.assertFalse(service.overview()['measuring'])
 
     def test_the_scheduler_measures_only_when_one_is_due(self):
         service = self.service()
@@ -1165,6 +1259,91 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('still on the remote server', job['items'][0]['message'])
         self.assertEqual(job['freed_bytes'], 0)
 
+    def silent_after_the_removal(self):
+        """qBittorrent accepts the removal, then answers nothing more."""
+        accept = self.qbit.remove
+
+        def remove_and_go(hashes, delete_files=True):
+            done = accept(hashes, delete_files)
+            self.qbit.down = True
+            return done
+        self.qbit.remove = remove_and_go
+
+    def test_a_removal_that_kept_the_files_is_not_done_until_qbittorrent_says_so(self):
+        self.qbit.add('dd', 'Old.Public')           # seeds the same files
+        service = self.measured()
+        self.silent_after_the_removal()
+        with mock.patch('services.downloads.service.record_failure') as failed, \
+                mock.patch('services.downloads.service.record') as done:
+            job = self.run_and_wait(service, ['qbittorrent:aa'])
+        item = job['items'][0]
+        self.assertEqual(item['status'], 'failed')
+        self.assertIn('could not be confirmed', item['message'])
+        self.assertIn('qBittorrent did not answer', item['message'])
+        self.assertEqual(job['freed_bytes'], 0)
+        self.assertIn('Could not confirm', failed.call_args.args[1])
+        self.assertNotIn('storage.download_remove', [call.args[0] for call in done.call_args_list])
+
+    def test_a_holder_taken_off_without_an_answer_afterwards_is_not_called_removed(self):
+        self.qbit.add('dd', 'Linked.Pack', private=True)    # so its files stay
+        service = self.measured()
+        os.remove(f"{self.season}/a.mkv")
+        entry = service._current(refresh=True)['by_key']['qbittorrent:cc']
+        entry.update(state=e.LEFTOVER, private=False)
+        self.silent_after_the_removal()
+        with mock.patch('services.downloads.service.record_failure') as failed:
+            answer = service.remove_holder('qbittorrent:cc', False)
+        self.assertEqual(self.qbit.removed_with_files, {'cc': False})
+        self.assertEqual(answer['status'], 'failed')
+        self.assertIn('could not be confirmed', answer['words'])
+        self.assertTrue(failed.call_args.kwargs['detail']['unconfirmed'])
+
+    # ---- torrents that seed from the library folder itself
+
+    def in_place(self, hash_, **extra):
+        self.qbit.add(hash_, 'Example Show', save_path=self.library,
+                      content_path=f"{self.library}/Example Show", **extra)
+
+    def test_a_torrent_seeding_the_library_files_themselves_is_named(self):
+        paths = [f"{self.season}/a.mkv", f"{self.season}/b.mkv"]
+        service = self.service()
+        self.assertEqual(service.seeding_in_place(paths), ([], ''))
+        self.in_place('dd')
+        self.qbit.file_lists['dd'] = ['Example Show/Season 01/a.mkv']
+        (found,), why = service.seeding_in_place(paths)
+        self.assertEqual((found['name'], found['paths'], found['private'], why),
+                         ('Example Show', {paths[0]}, False, ''))
+        # Its files are elsewhere in that folder: not these.
+        self.assertEqual(service.seeding_in_place(paths[1:]), ([], ''))
+        # A file list that cannot be read counts as holding them.
+        self.qbit.file_lists.clear()
+        self.assertEqual(service.seeding_in_place(paths)[0][0]['paths'], set(paths))
+
+    def test_only_a_torrent_public_beyond_doubt_is_called_public(self):
+        self.in_place('dd', private=None)
+        service = self.service()
+        for now, expected in ((None, True), (True, True), (False, False)):
+            self.qbit.private_now['dd'] = now
+            found, _why = service.seeding_in_place([f"{self.season}/a.mkv"])
+            self.assertEqual(found[0]['private'], expected, now)
+
+    def test_a_silent_qbittorrent_is_not_an_answer_about_library_files(self):
+        self.qbit.down = True
+        found, why = self.service().seeding_in_place([f"{self.season}/a.mkv"])
+        self.assertEqual(found, [])
+        self.assertIn('qBittorrent did not answer', why)
+        nothing = self.service(adapters={'sabnzbd': self.sab})
+        self.assertEqual(nothing.seeding_in_place([f"{self.season}/a.mkv"]), ([], ''))
+
+    def test_a_stuck_torrent_inside_the_library_never_takes_its_files_with_it(self):
+        self.in_place('dd', state='error')
+        self.qbit.file_lists['dd'] = ['Example Show/Season 01/a.mkv']
+        service = self.measured()
+        job = self.run_and_wait(service, ['qbittorrent:dd'])
+        self.assertEqual(self.qbit.removed_with_files, {'dd': False})
+        self.assertIn('inside a library folder', job['items'][0]['message'])
+        self.assertTrue(os.path.exists(f"{self.season}/a.mkv"))
+
     def test_a_folder_a_client_started_using_is_not_deleted(self):
         service = self.measured()
         seen = {item['key']: item['seen'] for item in service.review([self.orphan])['items']}
@@ -1363,6 +1542,8 @@ class ServiceTests(unittest.TestCase):
         service.check()
         self.assertEqual([event.key for event in self.sent],
                          ['downloads.client_down', 'downloads.client_recovered'])
+        # Only the one an alert was opened for leads to the alerts.
+        self.assertEqual([event.link_path for event in self.sent], ['/notifications', ''])
         self.assertEqual(self.alerts.open, {})
         self.assertEqual(service.health(), [])
 

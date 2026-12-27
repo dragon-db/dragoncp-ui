@@ -31,6 +31,8 @@ export interface ExploreSeriesSummary {
   counts: ExploreCounts;
   season_count: number;
   exists_locally: boolean;
+  /** Its folder here, when spelled differently. Absent from a result saved before this was sent. */
+  local_name?: string;
   remote_bytes: number;
   local_bytes: number;
   remote_mtime: number;

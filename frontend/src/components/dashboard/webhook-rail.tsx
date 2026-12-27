@@ -4,7 +4,13 @@ import { useWebhookNotifications } from "@/hooks/useWebhooks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { IconWebhook, IconRefresh, IconInfoCircle, IconUser } from "@tabler/icons-react";
+import {
+  IconAlertTriangle,
+  IconWebhook,
+  IconRefresh,
+  IconInfoCircle,
+  IconUser,
+} from "@tabler/icons-react";
 import {
   groupNotifications,
   groupStatus,
@@ -56,7 +62,7 @@ function WebhookRow({ item }: { item: WebhookItem }) {
 }
 
 export function WebhookRail() {
-  const { data, isLoading, refetch } = useWebhookNotifications({ limit: 30 });
+  const { data, isLoading, isError, refetch } = useWebhookNotifications({ limit: 30 });
   // Group series/anime by show + season so one show doesn't flood the rail.
   const items = useMemo(
     () => groupNotifications(data?.notifications ?? []).slice(0, 5),
@@ -111,6 +117,11 @@ export function WebhookRail() {
             </Link>
           </div>
         </>
+      ) : isError ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-muted-foreground">
+          <IconAlertTriangle className="size-5 text-amber-400" />
+          <span className="text-sm">Could not read the webhooks. Trying again by itself.</span>
+        </div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-muted-foreground">
           <IconInfoCircle className="size-5" />

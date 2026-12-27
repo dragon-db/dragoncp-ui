@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -597,6 +598,34 @@ class RemoteTests(unittest.TestCase):
                     service.probe('remote', 'tvshows', bad)
         self.assertEqual(len(session.manager.commands), sent)
 
+    def test_a_linked_folder_does_not_lead_out_of_the_library(self):
+        """Only the remote server can tell, so the command itself is run here."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root, outside = os.path.join(tmp, "It's a library"), os.path.join(tmp, 'outside')
+            os.makedirs(os.path.join(root, 'Example Show'))
+            os.makedirs(outside)
+            for folder in (os.path.join(root, 'Example Show'), outside):
+                with open(os.path.join(folder, 'S01E01.mkv'), 'w', encoding='utf-8') as handle:
+                    handle.write('x')
+            os.symlink(outside, os.path.join(root, 'Linked'))
+
+            session = FakeSession()
+            service = self.service(session)
+            service.check('remote')
+            entry = {'name': 'mkvmerge', 'version': '1'}
+
+            def run(rel):
+                session.manager.commands.clear()
+                service._probe_remote(root, ('tvshows', ''), rel, entry,
+                                      {'tools': [], 'helpers': []}, False)
+                command = session.manager.commands[0]
+                return subprocess.run(['sh', '-c', command], capture_output=True, text=True).stdout
+
+            self.assertIn('@@SIZE 1', run('Example Show/S01E01.mkv'))
+            answer = run('Linked/S01E01.mkv')
+            self.assertIn('@@NOFILE', answer)
+            self.assertNotIn('@@SIZE', answer)
+
     def test_marker_parsing_survives_odd_output(self):
         parsed = _parse_remote('noise\n@@FILE /a/b c.mkv\n@@SIZE x\n@@BEGIN mkvmerge\n{}\n'
                                '@@END mkvmerge 2 1 N')
@@ -738,6 +767,61 @@ class RunCommandTests(unittest.TestCase):
         code, out, err = self.manager(channel).run_command('true')
         self.assertEqual((code, out, err), (0, '{"a": 1}', 'warn'))
         self.assertTrue(channel.closed)
+
+    def test_output_that_comes_after_the_exit_status_is_read(self):
+        # The status can overtake the last of the output. Taking it as the end
+        # made a listing that was cut short look complete.
+        class Late(FakeChannel):
+            asked = 0
+
+            @property
+            def eof_received(self):
+                self.asked += 1
+                if self.asked == 2:
+                    self.chunks.append(('out', b' and the rest'))
+                return self.asked > 2
+
+        code, out, _ = self.manager(Late([('out', b'the first part')])).run_command('ls')
+        self.assertEqual((code, out), (0, 'the first part and the rest'))
+
+    def test_the_last_output_can_arrive_together_with_the_end(self):
+        # Both just after a read that found nothing: the usual way a short
+        # answer ends, because one network packet carries all of it.
+        class Together(FakeChannel):
+            eof_received = False
+
+            def exit_status_ready(self):
+                if not self.eof_received:
+                    self.chunks.append(('out', b' and the rest'))
+                    self.eof_received = True
+                return True
+
+        code, out, _ = self.manager(Together([('out', b'the first part')])).run_command('ls')
+        self.assertEqual((code, out), (0, 'the first part and the rest'))
+
+    def test_a_dropped_connection_is_reported_at_once(self):
+        channel = FakeChannel([('out', b'the first part')])
+        channel.eof_received, channel.closed = False, True
+        channel.recv_exit_status = lambda: -1
+        started = time.monotonic()
+        code, out, _ = self.manager(channel).run_command('ls')
+        self.assertEqual((code, out), (-1, 'the first part'))
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_program_left_in_the_background_is_not_waited_for(self):
+        channel = FakeChannel([('out', b'started')])
+        channel.eof_received = False
+        with patch('ssh.LAST_OUTPUT_SECONDS', 0.05):
+            code, out, _ = self.manager(channel).run_command('serve &')
+        self.assertEqual((code, out), (0, 'started'))
+
+    def test_a_listing_is_read_with_the_same_care(self):
+        # `execute_command` used to wait for the exit status first, which never
+        # comes once a long listing has filled the channel.
+        line = b'x' * 1024
+        channel = FakeChannel([('out', line)] * 4096)
+        code, out, _ = self.manager(channel).execute_command('find')
+        self.assertEqual((code, len(out)), (0, 4096 * 1024))
 
     def test_gives_up_at_the_deadline(self):
         channel = FakeChannel([], exit_after=False)

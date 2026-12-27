@@ -26,7 +26,6 @@ Always taken against a backup:
 import argparse
 import json
 import os
-import shutil
 import sqlite3
 import sys
 from datetime import datetime
@@ -140,7 +139,11 @@ def main():
     if args.apply and args.backup:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         destination = f"{args.db}.pre_log_compaction_{stamp}"
-        shutil.copy2(args.db, destination)
+        # SQLite's own copy: a plain file copy of a database the app is writing
+        # to can be a mix of two moments.
+        with sqlite3.connect(args.db) as live, sqlite3.connect(destination) as copy:
+            live.backup(copy)
+        os.chmod(destination, os.stat(args.db).st_mode & 0o777)
         print(f"Backup written: {destination}")
 
     conn = sqlite3.connect(args.db)

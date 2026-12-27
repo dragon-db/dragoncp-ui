@@ -8,8 +8,8 @@ asks Sonarr to rename its own copy when it still holds one.
 
     naming.py   the file name rules: where the title sits, how Sonarr cleans one
     tmdb.py     episode titles from TMDB, for what Sonarr has no title for
-    store.py    title checks, TMDB links, titles taken from TMDB
     service.py  the plan, the rename, Undo, the title check
 
-See docs/features/renames/README.md for how it behaves.
+Title checks, TMDB links and titles taken from TMDB are kept by
+`models/title_store.py`. Rules, reasons and where to start: `docs/areas/renames.md`.
 """

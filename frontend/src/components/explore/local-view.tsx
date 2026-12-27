@@ -70,7 +70,7 @@ import { keptKeyForFile, type KeptScope } from "@/lib/kept-versions";
 import { namedFor, titleCounts } from "@/lib/rename-types";
 import { ago, dateTime, toMs } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import { useFileClipboard, type Clip } from "@/stores/file-clipboard";
 import { Row, TableShell, Td, Th, TickCell, ViewModes, type ViewMode } from "./contents-table";
 import { revealRow } from "./reveal-row";
@@ -775,9 +775,9 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
     });
   };
 
+  const socket = useSocket();
   // A run that ends, here or in another tab, changes what is on the disk.
   useEffect(() => {
-    const socket = getSocket();
     if (!socket) return;
     const update = (job: FileJob) => {
       if (job?.status && job.status !== "running") {
@@ -793,7 +793,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
     return () => {
       socket.off("local_files_job", update);
     };
-  }, [queryClient]);
+  }, [queryClient, socket]);
 
   /* ---- what is known about each title beyond the folder itself ---- */
 
@@ -809,7 +809,6 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
 
   // A rename of TBA episodes, here or by Sonarr's notice, changes file names.
   useEffect(() => {
-    const socket = getSocket();
     if (!socket) return;
     socket.on("rename_completed", changedOnDisk);
     socket.on("rename_library_finished", changedOnDisk);
@@ -817,7 +816,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
       socket.off("rename_completed", changedOnDisk);
       socket.off("rename_library_finished", changedOnDisk);
     };
-  }, [changedOnDisk]);
+  }, [changedOnDisk, socket]);
 
   const titleStatus = titleTools.status;
   const titleNamed = titleTools.named;

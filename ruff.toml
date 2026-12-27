@@ -1,0 +1,7 @@
+# Python checks run by scripts/check.py. Only real faults: names that do not
+# exist, imports and values nothing uses. No style rules.
+target-version = "py312"
+extend-exclude = ["venv", "planning", "demo", "test", "frontend"]
+
+[lint]
+select = ["F", "E9", "PLE", "B006", "B012"]

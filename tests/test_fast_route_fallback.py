@@ -225,6 +225,7 @@ class StopWaitsForTheSwitchTests(unittest.TestCase):
             time.sleep(0.2)
             self.assertTrue(worker.is_alive(), 'the stop did not wait for the switch')
             # The switch publishes the SSH rsync before letting go.
+            self.service.transfers['t1'] = replacement
             self.model.update('t1', {'rsync_process_id': replacement.pid})
         worker.join(timeout=10)
         self.assertIsNotNone(replacement.wait(timeout=10), 'the SSH rsync kept running')

@@ -2,12 +2,13 @@
 """
 The one browse session to the remote server, and every rule about opening it.
 
-Explore reads the remote library over a single SSH session. It used to be
+Explore, the remote disk reading, Remote space, Leftover downloads and reading a
+remote file's tracks all share one SSH session. It used to be
 opened only when someone pressed Auto Connect in Settings, was gone after every
 restart, and was believed open after the server had reset it — so Re-check
 failed at once and the fix was a trip to Settings (operator, 2026-10-20).
 
-Now Explore asks this for a session and gets a live one: reconnected with the
+Now each of them asks this for a session and gets a live one: reconnected with the
 saved login when it is missing or dead, if the **Auto-connect** setting is on.
 
 The rule that matters more than the convenience: **never hammer the remote
@@ -89,7 +90,7 @@ class RemoteSession:
             return True
         try:
             return self.settings.get_bool('SSH_AUTO_CONNECT', True)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the default is on
             return True
 
     def alive(self) -> bool:
@@ -190,7 +191,7 @@ class RemoteSession:
                     # The old one, dead or not, is closed rather than left open.
                     try:
                         previous.disconnect()
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001 - already closed
                         pass
                 log.info('Connected to the remote server %s (%s)', host, how)
                 self._changed()
@@ -215,7 +216,7 @@ class RemoteSession:
             if manager is not None:
                 try:
                     manager.disconnect()
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 - already closed
                     pass
         self._changed()
 

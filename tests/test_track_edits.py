@@ -845,6 +845,124 @@ class TrackEditFileTests(unittest.TestCase):
         self.assertEqual(self.tracks(rel)[1][1], ('fre', 'French'))
         self.assertEqual(self.edited_from(rel), {})
 
+    def test_both_edits_can_be_undone_when_the_file_was_renamed_between_them(self):
+        history = self.with_file_history()
+        removal, _rel, renamed, size = self.edit_then_rename(
+            history, self.recipe(remove=['French|full']))
+        self.next_second()
+        keep = self.recipe(names={'video': 'keep', 'audio': 'keep', 'subtitles': 'keep'},
+                           title='keep')
+        english = self.service.preview('tvshows', [renamed], keep, {})['files'][0]['tracks'][0]
+        rename, plan = self.edit(renamed, keep,
+                                 {renamed: {english['key']: {'name': 'English (UK)'}}})
+        self.assertEqual(plan['action'], 'propedit')
+
+        self.next_second()
+        undo = self.wait(self.service.undo(rename['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+        self.assertEqual(self.edited_from(renamed), {renamed: size},
+                         'still read as edited, at its size before the first edit')
+
+        undo = self.wait(self.service.undo(removal['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+        self.assertEqual(os.path.getsize(os.path.join(self.library, renamed)), size)
+        self.assertEqual(self.tracks(renamed)[1][1], ('fre', 'French'))
+
+    # ---------------------------------------------------------------- the edit of these files
+
+    def test_the_edit_offered_again_is_the_one_these_files_had(self):
+        history = self.with_file_history()
+        other = self.files[1]
+        never = other.replace('S01E02', 'S01E03')
+        shutil.copy2(os.path.join(self.library, other), os.path.join(self.library, never))
+        recipe = self.recipe(remove=['French|full'])
+        mine, _rel, renamed, _size = self.edit_then_rename(history, recipe)
+
+        keep = self.recipe(names={'video': 'keep', 'audio': 'keep', 'subtitles': 'keep'},
+                           title='keep')
+        key = self.service.preview('tvshows', [other], keep, {})['files'][0]['tracks'][0]['key']
+        for n in range(6):
+            newest, _ = self.edit(other, keep, {other: {key: {'name': f'English {n}'}}})
+        self.assertNotIn(mine['id'], [j['id'] for j in self.service.history('tvshows', SHOW)],
+                         'too old for the short list of the title')
+
+        def offered(*paths):
+            return self.service.preview('tvshows', list(paths), recipe, {})['last_edit']
+
+        self.assertEqual((offered(renamed)['id'], offered(renamed)['recipe']),
+                         (mine['id'], recipe))
+        self.assertEqual(offered(other)['id'], newest['id'])
+        self.assertEqual(offered(renamed, other)['id'], newest['id'])
+        self.assertIsNone(offered(never), "another file's edit is not offered")
+
+    def test_an_edit_still_in_place_is_offered_before_an_undone_one(self):
+        rel = self.files[0]
+        self.age(rel)
+        keep = self.recipe(names={'video': 'keep', 'audio': 'keep', 'subtitles': 'keep'},
+                           title='keep')
+        tidy, plan = self.edit(rel, self.recipe())
+        key = plan['tracks'][0]['key']
+        rename, _ = self.edit(rel, keep, {rel: {key: {'name': 'English (UK)'}}})
+        for job, then in ((rename, tidy), (tidy, rename)):
+            undo = self.wait(self.service.undo(job['id']))
+            self.assertEqual((undo['status'], undo['done']), ('done', 1), undo)
+            self.assertEqual(self.service.preview('tvshows', [rel], keep, {})['last_edit']['id'],
+                             then['id'])
+
+    # ---------------------------------------------------------------- the folder Undo holds
+
+    def moved(self, history, rel, title):
+        """The file, recorded as moved to the title folder `title`."""
+        from actor import admin_actor
+        now = rel.replace(SHOW + '/', title + '/', 1)
+        full, target = (os.path.join(self.library, path) for path in (rel, now))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.rename(full, target)
+        self.assertTrue(history.renamed(full, target, actor=admin_actor('admin', 1)))
+        return now
+
+    def test_undo_holds_every_folder_its_files_are_in_now(self):
+        history = self.with_file_history()
+        for rel in self.files:
+            self.age(rel)
+        preview = self.service.preview('tvshows', self.files, self.recipe(), {})
+        job = self.wait(self.service.apply('tvshows', self.files, self.recipe(), {},
+                                           self.stamps(preview)))
+        self.assertEqual(job['done'], 2, job)
+        titles = ('Example Show (2023)', 'Example Show Specials')
+        now = [self.moved(history, rel, title) for rel, title in zip(self.files, titles)]
+        queue = self.coordinator.queue_manager
+        old, *new = (os.path.join(os.path.realpath(self.library), title)
+                     for title in (SHOW, *titles))
+
+        for folder in new:
+            queue.busy = {os.path.join(folder, 'Season 01')}
+            with self.assertRaises(TrackEditError) as caught:
+                self.service.undo(job['id'])
+            self.assertEqual(caught.exception.status, 409)
+            # The same when the sync starts between the look and the hold.
+            with patch.object(self.service, '_busy', return_value=None):
+                with self.assertRaises(TrackEditError):
+                    self.service.undo(job['id'])
+            self.assertEqual(queue.held, {}, 'nothing stays closed after a refusal')
+
+        # A sync into the folder they left is not in the way.
+        queue.busy = {old}
+        held = []
+        propedit = self.service._propedit
+
+        def watching(*args, **kwargs):
+            held.append(sorted(queue.held.values()))
+            return propedit(*args, **kwargs)
+
+        with patch.object(self.service, '_propedit', watching):
+            undo = self.wait(self.service.undo(job['id']))
+        self.assertEqual((undo['status'], undo['done']), ('done', 2), undo)
+        self.assertEqual(held, [sorted(new)] * 2)
+        self.assertEqual(queue.held, {})
+        for path in now:
+            self.assertEqual(self.tracks(path)[1][0], ('eng', '[GROUP] English'))
+
     def test_undo_stays_open_until_every_file_is_back(self):
         for rel in self.files:
             self.age(rel)

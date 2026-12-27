@@ -19,8 +19,8 @@ Two ways in:
   * **Approved fixes.** What a check lists (files moved, new, gone or
     changed outside DragonCP) is recorded only when an admin asks, one kind
     in one library at a time, as a `fixed` history line naming that admin.
-    The job checks again first and records nothing if the count differs
-    from the one the admin saw.
+    The job checks again first and records nothing if the list is no longer
+    the one the admin saw.
 
 Two rules keep the history honest:
 
@@ -46,7 +46,7 @@ import threading
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from actor import SYSTEM_ACTOR, Actor
+from actor import Actor
 from env_flags import test_mode_enabled
 from services import edited_ledger
 from models.media_file import (
@@ -452,8 +452,8 @@ class MediaFilesService:
             if transfer.get('logs'):
                 copied, deleted = written_by_rsync(transfer['logs'])
                 if via == 'explore':
-                    # Explore moves the files it replaces aside before rsync
-                    # starts, so rsync never names them; Backups does.
+                    # The Backup Engine moves the files Explore replaces, so
+                    # rsync never names them; Backups does.
                     deleted = None
             if transfer.get('operation_type') == 'explore_prune':
                 copied = []  # moved files aside, downloaded nothing
@@ -1093,7 +1093,7 @@ class MediaFilesService:
             return {'filled': data.get('filled', {}),
                     'last_run': {'finished_at': row['last_finished_at'], 'ok': bool(row['last_ok']),
                                  'result': data.get('result')}}
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - as if it never ran
             return {}
 
     def _save_run(self, filled: Dict[str, str], result: Dict[str, Any], ok: bool) -> None:

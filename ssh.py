@@ -26,6 +26,9 @@ from typing import List, Dict, Tuple, Optional
 
 logger = logging.getLogger(__name__)
 
+#: How long the rest of a command's output is waited for once it has ended.
+LAST_OUTPUT_SECONDS = 5.0
+
 # ===== SSH HOST-KEY VERIFICATION (SEC-07) =====
 #
 # Host-key checking is configurable via SSH_HOST_KEY_CHECKING:
@@ -138,7 +141,7 @@ class SSHManager:
         if self.client is not None:
             try:
                 self.client.close()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - already closed
                 pass
         return False
 
@@ -279,30 +282,20 @@ class SSHManager:
         return shlex.quote(path)
 
     def execute_command(self, command: str) -> Tuple[int, str, str]:
-        """Execute command on remote server"""
-        if not self.connected:
-            return 1, "", "Not connected"
-        
-        try:
-            stdin, stdout, stderr = self.client.exec_command(command)
-            exit_code = stdout.channel.recv_exit_status()
-            output = stdout.read().decode('utf-8').strip()
-            error = stderr.read().decode('utf-8').strip()
-            return exit_code, output, error
-        except Exception as e:
-            return 1, "", str(e)
+        """Run a command that may take long or say much, such as listing a library."""
+        return self.run_command(command, timeout=600.0, max_bytes=64 * 1024 * 1024)
 
     def run_command(self, command: str, timeout: float = 60.0,
                     max_bytes: int = 8 * 1024 * 1024) -> Tuple[int, str, str]:
         """
         Run a command with a deadline, reading its output as it arrives.
 
-        `execute_command` waits for the exit status before reading anything, so
-        a command that writes more than the channel's window blocks forever, and
-        a link that goes quiet hangs the caller with it. This reads stdout and
-        stderr while the command runs and gives up at the deadline (exit 124,
-        the code `timeout(1)` uses). Output past `max_bytes` is dropped and the
-        command is stopped. Same session, one new channel: never a new login.
+        Waiting for the exit status before reading anything blocks for ever on a
+        command that writes more than the channel's window (about 2 MB), and on
+        a link that goes quiet. This reads stdout and stderr while the command
+        runs and gives up at the deadline (exit 124, the code `timeout(1)`
+        uses). Output past `max_bytes` is dropped and the command is stopped.
+        Same session, one new channel: never a new login.
         """
         if not self.connected or self.client is None:
             return 1, "", "Not connected"
@@ -315,10 +308,15 @@ class SSHManager:
         except Exception as e:  # noqa: BLE001
             return 1, "", str(e)
         out, err = bytearray(), bytearray()
+        ended = None
         try:
             channel.exec_command(command)
             while True:
                 busy = False
+                # Asked before reading: the last bytes and the end can arrive
+                # together, just after a read that found nothing. A connection
+                # that dropped sends no end, but nothing more either.
+                all_sent = getattr(channel, 'eof_received', True) or channel.closed
                 if channel.recv_ready():
                     out += channel.recv(65536)
                     busy = True
@@ -330,7 +328,12 @@ class SSHManager:
                 if busy:
                     continue
                 if channel.exit_status_ready():
-                    break
+                    # The status can overtake the last of the output. The end of
+                    # the output is what says all of it is here; a program left
+                    # behind in the background would never send it.
+                    ended = ended or time.monotonic()
+                    if all_sent or time.monotonic() - ended >= LAST_OUTPUT_SECONDS:
+                        break
                 if time.monotonic() >= deadline:
                     return 124, out.decode('utf-8', 'replace').strip(), \
                         f"No answer within {timeout:g} s"
@@ -343,7 +346,7 @@ class SSHManager:
         finally:
             try:
                 channel.close()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - already closed
                 pass
 
     def write_file(self, remote_path: str, content: str,
@@ -379,7 +382,7 @@ class SSHManager:
         finally:
             try:
                 sftp.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 - already closed
                 pass
 
     def read_file(self, remote_path: str, max_bytes: int = 65536) -> Optional[str]:
@@ -393,17 +396,17 @@ class SSHManager:
             return None
         try:
             sftp = self.client.open_sftp()
-        except Exception:
+        except Exception:  # noqa: BLE001 - None: "could not read"
             return None
         try:
             with sftp.open(remote_path, 'r') as handle:
                 return handle.read(max_bytes).decode('utf-8', 'replace')
-        except Exception:
+        except Exception:  # noqa: BLE001 - None: "could not read"
             return None
         finally:
             try:
                 sftp.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 - already closed
                 pass
 
     def list_folders(self, path: str) -> List[str]:

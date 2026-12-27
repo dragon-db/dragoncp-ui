@@ -124,8 +124,8 @@ SCENARIOS: Dict[str, Scenario] = {
     'season_batch': Scenario(
         key='season_batch',
         name='Episode batch',
-        description='Several episode arrivals for one season, batched onto a '
-                    'single copy the way Sonarr imports do.',
+        description='Several episode arrivals for one season. Each is a '
+                    'transfer of its own, so the rest wait for the folder.',
         transfers=3, size_mb=16, bwlimit_kbps=1500, media_type='tvshows',
     ),
 }

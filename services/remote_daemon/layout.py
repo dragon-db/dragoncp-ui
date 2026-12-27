@@ -205,7 +205,8 @@ def split_daemon_source(source: str) -> Tuple[str, str]:
     (CVE-2026-29518), a server running without chroot fails every file of a
     `--files-from` pull whose source is a folder INSIDE the library — each one
     is reported as vanished and nothing is copied. A pull from the library root
-    works, so Explore asks from there. See `docs/features/fast-transfers`.
+    works, so Explore and a resumed folder copy ask from there. See
+    `docs/areas/fast-route.md`.
     """
     head, sep, rest = source.partition('::')
     if not sep:

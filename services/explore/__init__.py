@@ -12,9 +12,9 @@ without a server:
     inventory.py  both sides of the library as a flat list of files
     compare.py    line the two up and label every episode
     planner.py    turn a comparison into an operation plan + safety verdict
-    executor.py   carry a plan out: back up what is superseded, fetch the rest
+    executor.py   carry a plan out: hand the file list to the sync engine
     store.py      persistence for snapshots, plans and per-file outcomes
     service.py    the facade the routes talk to
 
-See docs/plans/explore-rebuild.md for the reasoning behind the design.
+Rules, reasons and where to start: `docs/areas/explore.md`.
 """

@@ -24,6 +24,7 @@ from actor import current_actor
 from env_flags import test_mode_enabled
 from services.media_files import recorder as media_files_recorder
 from services.path_service import PathService
+from services.title_folders import TitleFolders
 from security import assert_path_within_bounds, validate_relative_path, PathTraversalError
 from services.explore.identity import is_media_file, parse_episode_keys
 from services.renames.naming import sidecars as sidecar_names
@@ -71,7 +72,8 @@ class RenameService:
             - total_files: Total number of files to rename
             - success_count: Number of files successfully renamed
             - failed_count: Number of files that failed to rename
-            - status: 'completed', 'partial', or 'failed'
+            - status: 'completed', 'partial', 'failed', or 'not_here' when this
+              disk has no folder for the series
             - renamed_files: List of file rename results
             - message: Human-readable summary
         """
@@ -97,12 +99,12 @@ class RenameService:
                 })
             
             # Execute the rename operations
+            folder, folder_here = self._folder_here(rename_data)
             renamed_files, operation_logs = self._execute_renames(rename_data)
             
             # What Sonarr changed here retires any title taken from TMDB
             # for those episodes; noted before the run is stored, so Undo
             # can put it back.
-            folder = os.path.basename(str(rename_data.get('series_path') or '').rstrip('/'))
             changed_titles = False
             if self.renames is not None and folder:
                 try:
@@ -118,7 +120,13 @@ class RenameService:
             
             # Determine overall status. A file this disk never had is not a
             # failure: Sonarr renames everything it holds, synced or not.
-            if failed_count == 0:
+            if not folder_here and renamed_files and not_here_count == len(renamed_files):
+                # Nothing was looked at, so "completed" would be untrue. Not
+                # "failed" either: Sonarr would report an error for every
+                # series that was never synced here.
+                status = 'not_here'
+                operation_logs.append(f"ℹ️  No folder here for {rename_data['series_title']}")
+            elif failed_count == 0:
                 status = 'completed'
             elif success_count == 0:
                 status = 'failed'
@@ -162,9 +170,8 @@ class RenameService:
                 )
                 result['persistence_error'] = True
                 print(f"⚠️  {result['message']}")
-                return False, result
-            
-            # Emit completion WebSocket event
+
+            # The files did change, so everybody hears of it either way.
             if self.socketio:
                 self.socketio.emit('rename_completed', result)
 
@@ -172,15 +179,15 @@ class RenameService:
                 self.renames.check_later(media_type, folder)
             
             # Log result
-            status_icon = '✅' if status == 'completed' else ('⚠️' if status == 'partial' else '❌')
+            status_icon = {'completed': '✅', 'partial': '⚠️', 'not_here': 'ℹ️'}.get(status, '❌')
             print(f"{status_icon} Rename {status}: {success_count}/{rename_data['total_files']} files renamed for {rename_data['series_title']}")
             
             # Send Discord notification
             if self.notification_service:
                 self.notification_service.send_rename_discord_notification(result)
             
-            return (status != 'failed', result)
-            
+            return (update_succeeded and status != 'failed', result)
+
         except Exception as e:
             print(f"❌ Error processing rename webhook: {e}")
             import traceback
@@ -297,6 +304,7 @@ class RenameService:
             'media_type': media_type,
             'series_title': series_title,
             'series_id': series_id,
+            'tvdb_id': series.get('tvdbId'),
             'series_path': series_path,
             'renamed_files': renamed_files,
             'total_files': len(renamed_files),
@@ -320,6 +328,8 @@ class RenameService:
         operation_logs = []
         series_path = rename_data['series_path']
         media_type = rename_data['media_type']
+        folders = self._title_folders(media_type)
+        tvdb_id = rename_data.get('tvdb_id')
         
         for file_info in rename_data['renamed_files']:
             result = file_info.copy()
@@ -329,12 +339,12 @@ class RenameService:
                 local_previous_path = self._map_to_local_path(
                     file_info['previous_relative_path'],
                     series_path,
-                    media_type
+                    media_type, folders, tvdb_id
                 )
                 local_new_path = self._map_to_local_path(
                     file_info['new_relative_path'],
                     series_path,
-                    media_type
+                    media_type, folders, tvdb_id
                 )
                 
                 result['local_previous_path'] = local_previous_path
@@ -494,9 +504,31 @@ class RenameService:
             moved.append(entry)
         return moved
 
-    def _map_to_local_path(self, relative_path: str, server_series_path: str, media_type: str) -> str:
+    def _title_folders(self, media_type: str) -> Optional[TitleFolders]:
+        """How this library's folders are looked up, or None: then only by Sonarr's name."""
+        try:
+            return TitleFolders(self.rename_model.db, media_type,
+                                self.path_service.get_base_destination(media_type) or '')
+        except Exception as e:  # noqa: BLE001 - a lookup must never stop a rename
+            print(f"⚠️  Could not read which folders the titles have here: {e}")
+            return None
+
+    def _folder_here(self, rename_data: Dict) -> Tuple[str, bool]:
+        """The series' folder on this disk, and whether it is there."""
+        folder = os.path.basename(str(rename_data.get('series_path') or '').rstrip('/'))
+        base = self.path_service.get_base_destination(rename_data['media_type']) or ''
+        folders = self._title_folders(rename_data['media_type'])
+        if folder and folders is not None:
+            folder = folders.settle(folder, external_id=rename_data.get('tvdb_id')).folder_name
+        return folder, bool(folder and base and os.path.isdir(os.path.join(base, folder)))
+
+    def _map_to_local_path(self, relative_path: str, server_series_path: str, media_type: str,
+                           folders: Optional[TitleFolders] = None, tvdb_id=None) -> str:
         """
         Convert a server relative path to a local filesystem path.
+
+        The series and season folders are the ones this disk already has for
+        them, which may be spelled differently (`TitleFolders`).
 
         Example:
             relative_path: "Season 01/Show - S01E01 - Title.mkv"
@@ -509,6 +541,8 @@ class RenameService:
             relative_path: Relative path from Sonarr (e.g., "Season 01/filename.mkv")
             server_series_path: Full server path to series folder
             media_type: 'tvshows' or 'anime'
+            folders: The lookup of this run, so a long one reads it once
+            tvdb_id: Sonarr's id for the series, when the message has it
 
         Returns:
             Full local filesystem path
@@ -536,6 +570,11 @@ class RenameService:
 
         # Construct the full local path
         local_path = os.path.join(dest_base, series_folder_name, relative_path_normalized)
+        folders = folders or self._title_folders(media_type)
+        if folders is not None:
+            season, inside, rest = relative_path_normalized.partition(os.sep)
+            here = folders.settle(series_folder_name, season if inside else None, tvdb_id)
+            local_path = os.path.join(here.dest_path, rest if inside else season)
 
         # SECURITY: Validate the constructed path stays within the destination base.
         # This is the critical check that prevents directory traversal via crafted

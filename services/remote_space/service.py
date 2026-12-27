@@ -21,16 +21,18 @@ Rules that do not bend:
   * The media server's copy is never touched. Only the remote one goes.
   * Deletes go through Sonarr and Radarr, never `rm`, so their records stay
     right. Only the season deleted is unmonitored; the series stays monitored.
-  * Two things stop an item outright: a sync, download or import in motion
-    for it, and a recycle bin that would keep the bytes on the disk. The other
-    checks are advice, and an admin overrides them by typing the title.
+  * What stops an item outright: a sync, download or import in motion for it,
+    a recycle bin that would keep the bytes on the disk, and a torrent not
+    known to be public that seeds from these very files. The other checks are
+    advice, and an admin overrides them by typing the title.
   * In test mode a run is a rehearsal: every check is made, nothing is sent.
   * Episodes still named TBA are checked before a delete: when Sonarr has
     their real titles, the review says so and offers the rename (the same one
     Browse media runs). It is advice like the rest; it never renames by itself.
   * A run cut short by a restart is closed and left for a person.
   * A download that still holds a season's files (2.4.1) is removed in the
-    same run only when the admin left that switched on in the review, it is
+    same run only when the admin ticked it in the review (no box is ticked to
+    begin with), it is
     not from a private tracker, and nothing outside the run still uses it. It
     is removed after the library delete is confirmed, never before.
 """
@@ -117,6 +119,13 @@ def _no_id(service: str, count: int) -> str:
     return (f"{service} lists {count} file{'s' if count != 1 else ''} of it without an id, "
             f"so {'they' if count != 1 else 'it'} cannot be deleted through {service}. "
             f"Nothing is deleted or unmonitored.")
+
+
+def _names(torrents: List[Dict[str, Any]]) -> str:
+    """“Example.Pack” and 2 more torrents."""
+    more = len(torrents) - 1
+    return (f"The torrent “{torrents[0]['name']}”"
+            + (f" and {more} more" if more else ''))
 
 
 def _kinds(plan: Dict[str, Any]) -> frozenset:
@@ -206,7 +215,7 @@ class RemoteSpace:
         for media_type, key in _ROOT_KEYS:
             try:
                 value = str(self.config.get_all_config().get(key) or '').strip()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - unreadable reads as not set
                 value = ''
             if value:
                 roots[media_type] = value.rstrip('/')
@@ -262,7 +271,7 @@ class RemoteSpace:
             return
         try:
             self.socketio.emit(event, payload)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     # -------------------------------------------------------------- the list
@@ -591,10 +600,7 @@ class RemoteSpace:
             return out
         out.update(row=row, service_id=service_id, title=row.get('title') or out['title'])
 
-        folder = None
-        if self.index.local is not None:
-            folder = self.index.local.find(row.get('title') or '', row.get('year'),
-                                           item.get('local_folder') or '')
+        folder, out['in_doubt'] = self.index.folder_here(source, item, row)
         out['folder'] = folder
         local = self.index.local.files_of(folder) if (folder and self.index.local) else None
         out['local'] = local
@@ -717,6 +723,8 @@ class RemoteSpace:
                                     f"{folder['folder']}/{ours['relative_path']}"))
             does = 'Film unmonitored in Radarr, then its file is deleted.'
 
+        if got['in_doubt']:
+            here = (False, got['in_doubt'])
         motion = ''
         if holding is None:
             motion = f"{name} could not say what it is downloading right now."
@@ -923,6 +931,44 @@ class RemoteSpace:
                     season is None
                     or (row.get('episode') or {}).get('seasonNumber') == season)})
 
+    def _note_seeding(self, plans: List[Dict[str, Any]]) -> None:
+        """Name the torrents that seed from a plan's very files, not from a link to them.
+
+        Deleting the library file takes it from such a torrent. So a private
+        one stops the item, and so does not being able to ask: a public one is
+        a warning like the others.
+        """
+        asked = [plan for plan in plans if plan['_paths'] and not plan['gone']]
+        if self.downloads is None or not asked:
+            return
+        try:
+            found, unread = self.downloads.seeding_in_place(
+                [path for plan in asked for path in plan['_paths']])
+        except Exception as error:  # noqa: BLE001 - a check that breaks must stop, not pass
+            log.exception('Could not ask which torrents seed from library files')
+            found, unread = [], f"qBittorrent could not be asked ({error})"
+        for plan in asked:
+            here = [one for one in found if one['paths'].intersection(plan['_paths'])]
+            kept = [one for one in here if one['private']]
+            stop = ''
+            if unread:
+                stop = (f"{unread}, so DragonCP cannot tell whether a torrent seeds from these "
+                        f"very files.")
+            elif kept:
+                stop = (f"{_names(kept)} seed{'s' if len(kept) == 1 else ''} from these very "
+                        f"files, and {'is' if len(kept) == 1 else 'are'} private or could not "
+                        f"be confirmed as public. Deleting them would end that.")
+            elif here:
+                text = (f"{_names(here)} seed{'s' if len(here) == 1 else ''} from these very "
+                        f"files. Deleting them ends that, and leaves "
+                        f"{'it' if len(here) == 1 else 'them'} in qBittorrent with files "
+                        f"missing.")
+                plan['warnings'] = plan['warnings'] + [{'kind': checks.SEEDING, 'text': text}]
+                if plan['state'] == checks.CLEAR:
+                    plan.update(state=checks.SEEDING, why=text)
+                self._with_seen(plan)
+            plan['stop'] = plan['stop'] or stop
+
     def _add_links(self, plans: List[Dict[str, Any]],
                    note: Optional[Dict[str, Any]] = None) -> str:
         """Fill in what a download still holds of each plan's files. Returns why not.
@@ -983,6 +1029,7 @@ class RemoteSpace:
             with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
                 list(pool.map(lambda pair: self._safe_reads(pair, reads), titles))
         plans = [self._inspect(key, now, live, reads) for key in wanted]
+        self._note_seeding(plans)
         return plans, self._add_links(plans, note)
 
     def review(self, keys: List[str]) -> Dict[str, Any]:
@@ -1027,7 +1074,7 @@ class RemoteSpace:
         admin typed confirms what they read and nothing else.
 
         `downloads` is, per item, the downloads the review offered to remove
-        and the admin left switched on. Only those are removed, and only the
+        and the admin ticked. Only those are removed, and only the
         ones that are still offered now.
         """
         typed = typed if isinstance(typed, dict) else {}
@@ -1139,6 +1186,7 @@ class RemoteSpace:
         self._save(job)
 
         plan = self._inspect(item['key'], self.clock(), self.store.live_syncs(), {})
+        self._note_seeding([plan])
         unread = self._add_links([plan])
         for field in ('files', 'bytes', 'seeding_bytes', 'frees_bytes', 'state', 'why',
                       'warnings'):

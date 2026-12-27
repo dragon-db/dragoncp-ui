@@ -7,9 +7,9 @@ Both are the same application with a different noun, down to the API shape:
 handling twice would be the exact duplication this whole layer exists to
 remove, so it is written once here and each adapter says only what differs.
 
-Phase 1 stops at "these credentials work". Phase 2 (TASK-020) adds the queries
-that let a season sync wait for the season to actually be complete instead of
-for a timer.
+It also answers the sync engine's question "is anything for this season still
+downloading?" (`InFlight`, `classify_row`). Which downloads count is decided
+here; how long to wait is decided by the engine.
 """
 
 import re
@@ -40,8 +40,8 @@ BLOCKING_STATES = frozenset({
 #:
 #: The two failure modes are not symmetrical. Blocking on an unrecognised state
 #: stalls syncs indefinitely with no symptom; not blocking starts a sync early,
-#: which is exactly what the fixed timer does today and which the catch-up
-#: sweep repairs. Degrading to current behaviour beats degrading to silence.
+#: and the auto-scanner finds what that sync missed. An early sync beats a silent
+#: stop.
 UNKNOWN_STATE_BLOCKS = False
 
 
@@ -211,7 +211,7 @@ class ArrConnector(Connector):
         return max(1, min(30, value))
 
     def season_folder(self, series_id: Any, season_number: int) -> Optional[str]:
-        """What this season's folder is actually called on the media server.
+        """What this season's folder is actually called on the remote server.
 
         Read from a file the service holds for the season ("Season 01/…"), so a
         library whose folders are named "Season 1" or "Specials" is copied from
@@ -314,9 +314,9 @@ class ArrConnector(Connector):
 
         Two separate refusals, and they mean different things:
 
-          * a verb outside `READ_ONLY_METHODS` is refused **always**. Nothing in
-            this application has a reason to change anything in Sonarr or
-            Radarr, so a write is a mistake rather than a mode.
+          * a verb outside `READ_ONLY_METHODS` is refused **always**. What may
+            change something goes through `command` or `write`, which carry
+            their own short lists.
           * in test mode the refusal is stated in the log, because test mode is
             precisely when someone is exercising paths they are not sure about,
             with a real API key that would really work.
@@ -476,14 +476,13 @@ class ArrConnector(Connector):
 
         Seen live: a film sitting at 0% with "The download is stalled with no
         connections". Holding a sync for that burns the whole window for
-        nothing, and the catch-up sweep collects the file if it ever lands.
+        nothing, and the auto-scanner finds the file if it ever lands.
+
+        0% alone is no sign: every download starts there. When it really does
+        not move, the longest wait ends the hold.
         """
         message = (row.get('errorMessage') or '').lower()
-        if 'stalled' in message or 'no connections' in message:
-            return True
-        size, left = row.get('size') or 0, row.get('sizeleft') or 0
-        state = (row.get('trackedDownloadState') or '').lower()
-        return bool(state == 'downloading' and size and left >= size)
+        return 'stalled' in message or 'no connections' in message
 
     @staticmethod
     def _already_filed(row: Dict[str, Any]) -> bool:
@@ -492,8 +491,12 @@ class ArrConnector(Connector):
         Seen live: a row six days old, still `importPending`, whose episode
         reported `episodeHasFile` true. Trusting the queue alone would have
         held that season for ever.
+
+        Not while it is still downloading: then the file in the library is the
+        old one, and this row is its upgrade on the way.
         """
-        return bool(row.get('episodeHasFile'))
+        state = (row.get('trackedDownloadState') or '').lower()
+        return bool(row.get('episodeHasFile')) and state != 'downloading'
 
     def classify_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
         """What one queue row means, and whether it holds a sync.
