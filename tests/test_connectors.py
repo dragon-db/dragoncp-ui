@@ -40,17 +40,14 @@ from services.connectors.adapters.discord import (
     is_valid_app_url,
 )
 from services.connectors.base import (
-    CheckResult,
-    ConfigField,
     Connector,
-    DeliveryResult,
     Mention,
-    NotifyingConnector,
     Target,
 )
 from services.connectors.dispatch import Dispatcher
 from services.connectors.events import (
     ACCENT_RENAME,
+    ALERTS_PAGE,
     CATALOGUE,
     EVENT_KEYS,
     FAILURE,
@@ -60,7 +57,7 @@ from services.connectors.events import (
     Field,
 )
 from services.connectors.service import ConnectorService
-from services.connectors.transport import TransportResult, redact_url
+from services.connectors.transport import redact_url
 
 SECRET_URL = 'https://discord.com/api/webhooks/123456789/super-secret-token-value'
 
@@ -99,6 +96,60 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(redact_url('not a url'), '<invalid url>')
         self.assertEqual(redact_url(''), '')
         self.assertEqual(redact_url(None), '')
+
+
+class Redirect(FakeResponse):
+    def __init__(self, status_code, location):
+        super().__init__(status_code, headers={'Location': location})
+
+    def close(self):
+        pass
+
+
+class RedirectTests(unittest.TestCase):
+    """A key travels in a header, so where a redirect leads decides who reads it."""
+
+    KEY = {'X-Api-Key': 'secret'}
+
+    def ask(self, method, *answers):
+        with patch('services.connectors.transport.requests.request',
+                   side_effect=list(answers)) as request:
+            result = transport.send(method, 'http://sonarr.lan:8989/api', headers=self.KEY,
+                                    max_retries=0)
+        for call in request.call_args_list:
+            self.assertFalse(call.kwargs['allow_redirects'])
+        return result, [call.args[1] for call in request.call_args_list]
+
+    def test_the_key_never_follows_a_redirect_to_another_host(self):
+        result, asked = self.ask('GET', Redirect(302, 'http://elsewhere.example/api'))
+        self.assertFalse(result.ok)
+        self.assertIn('another address', result.error)
+        self.assertEqual(asked, ['http://sonarr.lan:8989/api'])
+
+    def test_a_read_follows_one_on_the_same_host(self):
+        result, asked = self.ask('GET', Redirect(301, 'https://sonarr.lan/api'),
+                                 FakeResponse(200, '{}'))
+        self.assertTrue(result.ok)
+        self.assertEqual(asked[-1], 'https://sonarr.lan/api')
+
+    def test_a_change_is_never_turned_into_a_read(self):
+        for status in (301, 302, 303):
+            with self.subTest(status=status):
+                result, asked = self.ask('DELETE', Redirect(status, 'http://sonarr.lan:8989/login'))
+                self.assertFalse(result.ok)
+                self.assertEqual(len(asked), 1)
+
+    def test_a_redirect_that_leads_nowhere_is_asked_once(self):
+        for location in ('', '  '):
+            with self.subTest(location=location):
+                result, asked = self.ask('GET', Redirect(302, location))
+                self.assertFalse(result.ok)
+                self.assertEqual(len(asked), 1)
+
+    def test_redirects_in_a_circle_end(self):
+        result, asked = self.ask('GET', *[Redirect(302, '/api')] * 9)
+        self.assertFalse(result.ok)
+        self.assertEqual(len(asked), transport.MAX_REDIRECTS + 1)
 
 
 class TransportTests(unittest.TestCase):
@@ -337,6 +388,18 @@ class DiscordRenderingTests(unittest.TestCase):
         self.assertEqual(embed['author']['name'], 'MANUAL SYNC - EXPLORE')
         self.assertEqual(embed['author']['icon_url'], 'https://example.invalid/icon.png')
 
+    def test_a_message_about_an_alert_opens_the_notifications_page(self):
+        def link(app_url, **more):
+            adapter = DiscordConnector(config={'app_url': app_url}, secrets=lambda n: '')
+            return adapter.render(Event(key='sync.held', severity=FAILURE, title='Example Show',
+                                        **more))['embeds'][0].get('url')
+        self.assertEqual(link('http://localhost:5000'), 'http://localhost:5000')
+        for address in ('http://localhost:5000', 'http://localhost:5000/'):
+            self.assertEqual(link(address, link_path=ALERTS_PAGE),
+                             'http://localhost:5000/notifications')
+        # With no address set there is nothing to link to.
+        self.assertIsNone(link('', link_path=ALERTS_PAGE))
+
     def test_a_bad_app_url_costs_the_link_and_nothing_else(self):
         """Discord rejects the whole message for a malformed embed URL."""
         adapter = DiscordConnector(config={'app_url': 'not a url'}, secrets=lambda n: '')
@@ -426,6 +489,29 @@ class DiscordDeliveryTests(unittest.TestCase):
                    return_value=FakeResponse(204)):
             result = self.adapter.deliver(self.event, self.target, SECRET_URL)
         self.assertTrue(result.ok)
+
+    def test_a_message_is_not_sent_again_when_it_may_have_arrived(self):
+        import requests as real_requests
+        for error, tries in ((real_requests.ReadTimeout(), 1), (real_requests.ConnectTimeout(), 2),
+                             (real_requests.ConnectionError(), 2)):
+            with self.subTest(error=type(error).__name__), \
+                    patch('services.connectors.transport.requests.request',
+                          side_effect=error) as request:
+                self.assertFalse(self.adapter.deliver(self.event, self.target, SECRET_URL).ok)
+                self.assertEqual(request.call_count, tries)
+
+    def test_after_a_retry_the_message_has_the_last_trys_numbers(self):
+        from services.notification_service import NotificationService
+
+        def summary(files, size, speed):
+            return [f'Number of regular files transferred: {files}',
+                    f'Total transferred file size: {size} bytes',
+                    f'sent 103 bytes  received {size} bytes  {speed} bytes/sec']
+        stats = NotificationService(None, None, None, None, None).parse_transfer_logs(
+            [*summary(1, '700.00M', '1.00M'), 'Trying again', *summary(3, '3.70G', '4.68M')])
+        self.assertEqual((stats['regular_files_transferred'], stats['total_transferred_size'],
+                          stats['bytes_received'], stats['avg_speed']),
+                         (3, '3.70G', '3.70G', '4.68M bytes/sec'))
 
     def test_a_failure_never_carries_the_credential(self):
         with patch('services.connectors.transport.requests.request',
@@ -1064,9 +1150,9 @@ class CallSiteTests(unittest.TestCase):
         self.assertEqual(fields['Speed'], '31.20 MB/s')
 
     def test_a_finished_sync_says_which_route_it_took(self):
-        for transport, label in (('daemon', '⚡ FAST'), ('ssh', 'SSH'),
-                                 ('ssh_fallback', 'SSH FALLBACK (fast route failed)')):
-            _, fields = self.finished(self.UPGRADE_LOG, transport=transport)
+        for route, label in (('daemon', '⚡ FAST'), ('ssh', 'SSH'),
+                             ('ssh_fallback', 'SSH FALLBACK (fast route failed)')):
+            _, fields = self.finished(self.UPGRADE_LOG, transport=route)
             self.assertEqual(fields['Transfer'], label)
         _, fields = self.finished(self.UPGRADE_LOG, transport=None)
         self.assertNotIn('Transfer', fields)

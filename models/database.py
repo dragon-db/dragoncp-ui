@@ -602,6 +602,11 @@ class DatabaseManager:
         )
         # One file's edit: its tracks before and after, and its size and time
         # after, so Explore can tell the file is still what the edit left.
+        # path is where the file was at that moment and does not follow a rename: find the
+        #   file by media_file_id.
+        # origin_size is the size before the first edit in a row of edits.
+        # An edit counts only while the file still has size_after and mtime_after (whole
+        #   seconds).
         conn.execute('''
             CREATE TABLE IF NOT EXISTS media_edit (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -646,6 +651,9 @@ class DatabaseManager:
         path. Every change writes the row and one `media_file_event` in the
         same transaction (models/media_file.py), so the two never disagree.
         """
+        # quality and service_file_id are always NULL: no caller passes them.
+        # remote_size and remote_mtime are the file's own size and time here on arrival. The
+        #   remote server was never asked, and nothing reads them.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS media_file (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -825,6 +833,7 @@ class DatabaseManager:
         # The last title check of one series folder: how many of its TBA
         # episodes have a title waiting, and the proposed name for each, so
         # Explore can show them without asking Sonarr on every view.
+        # notified_ready: how many ready titles were already announced.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS title_check (
                 media_type TEXT NOT NULL,
@@ -844,6 +853,8 @@ class DatabaseManager:
         ''')
         # Episodes renamed to a TMDB title, so the title check can offer
         # Sonarr's own title once Sonarr has one.
+        # file_name is the name the file got. If the file has another name now, the row no
+        #   longer counts.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS episode_title (
                 media_type TEXT NOT NULL,
@@ -865,6 +876,8 @@ class DatabaseManager:
         (method, conversion, reasons) only exist for those. Times are UTC ISO.
         `transcode_reasons` is every reason seen during the play, as a JSON
         list; `transcode` and `source_media` the latest details, as JSON.
+        `activity_log_id` in `jellyfin_play` is always NULL: it was made for an
+        import of older plays that was never built (DCP-3).
         """
         conn.execute('''
             CREATE TABLE IF NOT EXISTS jellyfin_play (
@@ -941,6 +954,12 @@ class DatabaseManager:
         kept 90 days. `source` is local, disk_api or ssh. `storage_state`: one
         JSON row per disk (the band it is in) and one for the monitor (the
         last reminder sent), so a restart sends nothing twice.
+
+        `storage_state` is also a small store for others: what Remote space last
+        linked (`remote_links`), the last measurement of the download folders
+        (`remote_measure`, compressed) and the download clients' last answers
+        (`downloads_summary`, `download_clients`, `download_trackers`). Do not
+        empty it to reset the alerts.
         """
         conn.execute('''
             CREATE TABLE IF NOT EXISTS storage_reading (
@@ -1172,6 +1191,18 @@ class DatabaseManager:
         `sync_run_event` is the log, every line tagged with the stage it belongs
         to, which is what lets the interface show each stage's own output.
         """
+        # next_check_at, timer_due_at and ready_deadline_at are seconds since 1970; every
+        #   other time here is ISO text.
+        # next_check_at is used again after the ready check, while someone watches a file.
+        # ready_mode: NULL not decided yet, ask (Sonarr), timer (the fallback wait),
+        #   playback (waits for a viewer).
+        # go_now = 1: a person released it, so an automatic sync counts as manual from here.
+        # force_safety = 1: a person went on after a stopped safety check.
+        # unit_key is the destination folder, spelled as the queue spells it.
+        # mergeable = 0: a copy of named files (one file, an Explore list) or a simulation.
+        #   It never joins or takes in another request.
+        # transfer_id is no proof that this run copied: a retry carries the old one from
+        #   the start. Look at its transfer stage.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS sync_run (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1300,6 +1331,8 @@ class DatabaseManager:
         # One row per background job: when it last ran, whether it worked, and
         # what it said. Kept so the interface can show a job's state after a
         # restart, and so a job failing again and again is noticed.
+        # The row media_file_index is not a scheduler job: Index files keeps its last run
+        # there, and which libraries had their first fill. Without it the fill starts over.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS scheduled_job (
                 name TEXT PRIMARY KEY,
@@ -1318,6 +1351,11 @@ class DatabaseManager:
             # ==========================================
             # Table: transfers
             # ==========================================
+            # operation_type: folder, file, or explore_<mode>. Old rows with restore or
+            #   explore_prune brought nothing from the remote server: leave them out when you
+            #   ask what was synced (_NOT_A_SYNC in services/seerr/arrivals.py).
+            # transport: 'ssh_fallback' began on the fast route and was finished over SSH.
+            #   "Over SSH" is both values (SSH_TRANSPORTS in services/queue_manager.py).
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS transfers (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1345,6 +1383,14 @@ class DatabaseManager:
             # ==========================================
             # Table: radarr_webhook (movie webhooks from Radarr)
             # ==========================================
+            # The paths in an arrival (folder_path, file_path, series_path, season_path) are on
+            #   the remote server.
+            # auto_sync_scheduled_at: when DragonCP looks at it next, not when it copies. It
+            #   moves at each look. On an old row without a sync, a value here means automatic.
+            # sync_attached_at: when it joined its sync. One that joined after rsync started was
+            #   not in the file list, so it goes to a follow-up sync.
+            # completed_at is also written when a queued copy starts, not only at the end.
+            #   Use updated_at for "last change".
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS radarr_webhook (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1377,6 +1423,7 @@ class DatabaseManager:
             # ==========================================
             # Table: sonarr_webhook (series/anime webhooks from Sonarr)
             # ==========================================
+            # The same as radarr_webhook where the columns have the same name.
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS sonarr_webhook (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1423,6 +1470,8 @@ class DatabaseManager:
             # ==========================================
             # Table: rename_webhook (file rename webhooks from Sonarr)
             # ==========================================
+            # series_path is the folder on the remote server for a rename from Sonarr, and the
+            #   folder here for one from Explore. Use only its last part.
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS rename_webhook (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1480,11 +1529,11 @@ class DatabaseManager:
                     file_count INTEGER DEFAULT 0,
                     total_size INTEGER DEFAULT 0,
                     pinned INTEGER NOT NULL DEFAULT 0,
-                    -- Whether the FILES are still there, and nothing else. A
-                    -- capture that has been restored still has its files and
-                    -- stays 'present', so it can be restored again and stays
-                    -- subject to retention; when it was restored is recorded
-                    -- separately in restored_at.
+                    -- Always 'present'. A version whose files are gone loses its
+                    -- row. A restore is a swap: the version moves into the library
+                    -- and its row goes too. Who restored what is in backup_run.
+                    -- restored_at and restored_by_* hold only values from before
+                    -- 2.4.6; nothing writes them any more.
                     status TEXT NOT NULL DEFAULT 'present',
                     restored_at TEXT,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -1599,12 +1648,7 @@ class DatabaseManager:
             # look identical: both simply slow.
             self._ensure_column(conn, 'transfers', 'transport', "TEXT")
 
-            # When a backup was last restored. Split out from `status`, which
-            # briefly carried 'restored' as well as presence and so made a
-            # successful restore its own last: the planner refused to restore
-            # anything not marked 'present', and retention skipped it forever,
-            # filling the disk with copies it would never prune. `status` now
-            # answers only "are the files there".
+            # Not written since 2.4.6.
             self._ensure_column(conn, 'backup_capture', 'restored_at', "TEXT")
             conn.execute(
                 "UPDATE backup_capture SET status = 'present' WHERE status = 'restored'"
@@ -1701,6 +1745,18 @@ class DatabaseManager:
             ''')
 
             # ==========================================
+            # Table: ended_session — sign-ins somebody signed out of
+            # ==========================================
+            # A token cannot be taken back, so its session id is refused until
+            # the last token carrying it has expired.
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS ended_session (
+                    session_id TEXT PRIMARY KEY,
+                    expires_at DATETIME NOT NULL
+                )
+            ''')
+
+            # ==========================================
             # Table: activity — who did what, and when
             # ==========================================
             # The record of every consequential action, whoever took it. Reads
@@ -1745,9 +1801,7 @@ class DatabaseManager:
             self._ensure_column(conn, 'transfers', 'started_by_name', "TEXT")
             self._ensure_column(conn, 'transfers', 'started_by_account_id', "INTEGER")
 
-            # Who put a version back. Restore is the most consequential thing
-            # the backups screen can do — it replaces what is in the library —
-            # so the answer belongs next to the capture, not only in the trail.
+            # Not written since 2.4.6: backup_run says who put a version back.
             self._ensure_column(conn, 'backup_capture', 'restored_by_kind', "TEXT")
             self._ensure_column(conn, 'backup_capture', 'restored_by_name', "TEXT")
             self._ensure_column(conn, 'backup_capture', 'restored_by_account_id', "INTEGER")
@@ -1769,6 +1823,11 @@ class DatabaseManager:
             # adding one. `resolved_at` is what makes a reappearance tellable
             # from a persistence — a season that came back after being fetched
             # is news; one that has been missing all week is not.
+            # last_transfer_id holds the id of a sync run, not of a transfer.
+            # notified_at is never written.
+            # season_number is NULL for a film, so UNIQUE does not stop a second row: look a
+            #   row up with `season_number IS ?`.
+            # sync_attempts starts again when a gap that was closed comes back.
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS sweep_finding (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -14,6 +14,7 @@ from typing import Any, cast
 from flask import Flask, request, jsonify, session, g
 from flask_socketio import SocketIO
 
+import env_file
 from logging_setup import configure_logging, get_log_file_path
 from frontend_serving import serve_frontend
 import timeutil
@@ -23,6 +24,7 @@ from config import DragonCPConfig
 from services.remote_session import RemoteSession
 from websocket import (
     register_websocket_handlers,
+    require_token_to_open,
     set_settings_service as set_websocket_settings_service,
     start_cleanup_thread,
     websocket_connections,
@@ -30,6 +32,7 @@ from websocket import (
 from auth import require_auth, set_account_store, get_auth_config
 import login_guard
 import activity_log
+import security_headers
 from activity_log import record
 
 # Import models
@@ -102,37 +105,9 @@ from routes import (
 
 # ===== EARLY CONFIG LOADING =====
 
-def _load_env_file_early() -> dict:
-    """
-    Load configuration from dragoncp_env.env or .env file early
-    (before DragonCPConfig is instantiated) for Flask/SocketIO setup.
-    """
-    config = {}
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    
-    env_files = [
-        os.path.join(script_dir, 'dragoncp_env.env'),
-        os.path.join(script_dir, '.env'),
-    ]
-    
-    for env_file in env_files:
-        if os.path.exists(env_file):
-            try:
-                with open(env_file, 'r') as f:
-                    for line in f:
-                        line = line.strip()
-                        if line and not line.startswith('#') and '=' in line:
-                            key, value = line.split('=', 1)
-                            config[key.strip()] = value.strip().strip('"').strip("'")
-                break
-            except Exception as e:
-                print(f"⚠️  Error loading early config from {env_file}: {e}")
-    
-    return config
-
-
-# Load early config for Flask/SocketIO setup
-_early_config = _load_env_file_early()
+# Read here, before DragonCPConfig exists, because Flask, Socket.IO and the
+# logging need some of it to be set up.
+_early_config = env_file.read()
 
 # Expose early env-file values to process env before logging setup
 for _config_key, _config_value in _early_config.items():
@@ -145,7 +120,7 @@ logger = logging.getLogger("dragoncp.app")
 _early_secret_key = _early_config.get('SECRET_KEY') or os.environ.get('SECRET_KEY')
 if not _early_secret_key:
     raise RuntimeError(
-        "Missing SECRET_KEY. Set SECRET_KEY in dragoncp_env.env, .env, or environment."
+        "Missing SECRET_KEY. Set SECRET_KEY in dragoncp_env.env or the environment."
     )
 
 
@@ -348,6 +323,7 @@ set_websocket_settings_service(settings_service)
 
 # Register WebSocket handlers (with auth support)
 register_websocket_handlers(socketio)
+require_token_to_open(socketio)
 start_cleanup_thread(socketio)
 
 # Initialize route dependencies
@@ -594,7 +570,8 @@ def start_request_timer():
 
 @app.after_request
 def after_request(response):
-    """Add CORS headers to all responses"""
+    """Add the browser safety and CORS headers to every answer."""
+    security_headers.apply(response)
     origin = request.headers.get('Origin')
     
     if cors_origins == '*':

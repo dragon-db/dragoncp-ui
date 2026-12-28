@@ -90,7 +90,7 @@ def overlaps(path_a: str, path_b: str) -> bool:
 
 
 def series_source_path(notification: Dict[str, Any]) -> str:
-    """Where a series webhook's files live on the media server.
+    """Where a series webhook's files live on the remote server.
 
     The season path taken from the episode file's own location is the truth;
     rebuilding "Season NN" under the series path is the fallback, and the whole
@@ -262,11 +262,12 @@ def from_paths(media_type: str, source_path: str, dest_path: str, folder_name: s
     """A unit named directly — a manual sync, Explore, a restart, a simulation.
 
     `allowed_roots`, when given, is the destination boundary: a path outside it
-    is refused here rather than discovered by rsync.
+    is refused here rather than discovered by rsync. An empty list refuses every
+    path; only None (a simulation) skips the check.
     """
     if not source_path or not dest_path:
         raise IdentifyError('Both a source and a destination folder are needed')
-    if allowed_roots:
+    if allowed_roots is not None:
         from security import PathTraversalError, assert_path_within_bounds
         try:
             assert_path_within_bounds(dest_path, list(allowed_roots))

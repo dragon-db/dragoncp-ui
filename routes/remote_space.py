@@ -3,10 +3,11 @@
 Remote space: the list of what is on the remote server, the review of what an
 admin ticked, and the delete run.
 
-Reading the list asks Sonarr and Radarr and nothing over SSH. The delete is
-the one place this application removes anything from the remote server, and
-it asks for the signed-in admin's password again before it starts: production
-is reachable from outside, and a remote delete cannot be undone.
+Reading the list asks Sonarr and Radarr and nothing over SSH. The delete asks
+for the signed-in admin's password again before it starts: the app is
+built as if a stranger can reach it, and a remote delete cannot be undone.
+Downloads are removed from three more places: `routes/downloads.py`, `routes/qbittorrent.py`
+and `routes/sabnzbd.py`.
 """
 
 import logging
@@ -16,6 +17,7 @@ from flask import Blueprint, g, jsonify, request
 import login_guard
 from activity_log import record_refusal
 from auth import authenticate, require_auth
+from client_address import client_address
 from services.remote_space import Refused
 
 remote_space_bp = Blueprint('remote_space', __name__)
@@ -40,11 +42,6 @@ def _guard():
     if _service is None:
         return _refuse('Remote space is not available', 503)
     return None
-
-
-def _address() -> str:
-    forwarded = request.headers.get('X-Forwarded-For', '')
-    return forwarded.split(',')[0].strip() if forwarded else (request.remote_addr or '')
 
 
 def _body():
@@ -79,7 +76,7 @@ def confirm_password(payload, action: str, summary: str, nothing: str,
     if not isinstance(password, str) or not password:
         return _refuse('Enter your password to confirm.', 400, 'PASSWORD_NEEDED')
 
-    address = _address()
+    address = client_address()
     wait = login_guard.retry_after(username, address)
     if wait is not None:
         return _refuse(f"Too many wrong passwords. Try again in {wait} seconds.", 429,

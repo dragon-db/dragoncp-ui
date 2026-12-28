@@ -5,10 +5,10 @@ Configuring the outside services this app talks to.
 
 One rule governs every handler here: **no response body ever contains a
 secret.** Not redacted, not partially shown. Credentials live in
-`connector_secret`, the store exposes them only through `secret()`, and nothing
-below calls it. What a client gets instead is `secrets_set`, saying whether a
-value exists — which is all a form needs to render "configured" beside a field
-it must never be shown.
+`connector_secret` and leave it only through `secret()`, which the service
+behind these handlers uses to compare and to test. What a client gets instead is
+`secrets_set`, saying whether a value exists: all a form needs to render
+"configured" beside a field it must never be shown.
 """
 
 import logging
@@ -33,6 +33,9 @@ connector_service = None
 connector_store = None
 
 MAX_LABEL_LENGTH = 60
+
+_TYPE_THE_KEY_AGAIN = ('The address is now on another host. Type the {} again, so a saved one is '
+                       'never sent somewhere new.')
 
 
 def init_connector_routes(service, store):
@@ -202,6 +205,10 @@ def api_connector_save(connector_id):
         if unknown:
             return _fail(f"Not a setting of this connector: {', '.join(sorted(unknown))}")
 
+        forgotten = connector_service.key_for_another_host(connector_id, config_payload)
+        if forgotten:
+            return _fail(_TYPE_THE_KEY_AGAIN.format(forgotten))
+
         # Read before writing: the last check describes the saved connection,
         # and stops describing anything once its address or key changes.
         connection_changed = connector_service.differs_from_saved(connector_id, config_payload)
@@ -269,6 +276,10 @@ def api_connector_check(connector_id):
     unknown = sorted(name for name in (draft or {}) if name not in known)
     if unknown:
         return _fail(f"Not a setting of this connector: {', '.join(unknown)}")
+
+    forgotten = connector_service.key_for_another_host(connector_id, draft)
+    if forgotten:
+        return _fail(_TYPE_THE_KEY_AGAIN.format(forgotten))
 
     try:
         unsaved = connector_service.differs_from_saved(connector_id, draft)

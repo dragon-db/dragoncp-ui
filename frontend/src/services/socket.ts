@@ -4,6 +4,20 @@ import { useSocketDiagnostics } from "@/stores/socket-diagnostics";
 
 let socket: Socket | null = null;
 
+/** Who wants to know that the socket object was made or thrown away. */
+const replacedListeners = new Set<() => void>();
+
+/** For `useSocket`. Not about connecting or dropping: the object itself. */
+export function onSocketReplaced(listener: () => void): () => void {
+  replacedListeners.add(listener);
+  return () => replacedListeners.delete(listener);
+}
+
+function replaceSocket(next: Socket | null): void {
+  socket = next;
+  replacedListeners.forEach((listener) => listener());
+}
+
 const SOCKET_OPTIONS = {
   autoConnect: false,
   reconnection: true,
@@ -142,15 +156,27 @@ function dropReason(reason: string): string {
   }
 }
 
+/**
+ * Give a connection the token to open with, before each attempt.
+ *
+ * It goes twice: as a header on the first request, without which the server
+ * refuses to open anything, and in the connect message, which says whose
+ * connection this is. A WebSocket cannot carry the header, so `transports` must
+ * keep long-polling first.
+ */
+function giveToken(target: Socket, token: string | null): void {
+  target.auth = { token };
+  target.io.opts.extraHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 function ensureSocket(): Socket {
   if (socket) {
     return socket;
   }
 
-  socket = io(getSocketUrl(), {
-    ...SOCKET_OPTIONS,
-    auth: { token: useAuthStore.getState().token },
-  });
+  const created = io(getSocketUrl(), { ...SOCKET_OPTIONS });
+  giveToken(created, useAuthStore.getState().token);
+  socket = created;
 
   socket.on("connect", () => {
     bindTransportListeners(socket as Socket);
@@ -187,6 +213,8 @@ function ensureSocket(): Socket {
   });
 
   socket.io.on("reconnect_attempt", (attempt) => {
+    // The token may have been renewed since this connection was first opened.
+    giveToken(created, useAuthStore.getState().token);
     console.log(`🔌 Socket reconnect attempt ${attempt}`);
     diagnostics().record("retrying", `Trying again, attempt ${attempt}`);
   });
@@ -200,7 +228,8 @@ function ensureSocket(): Socket {
     console.error("🔌 Socket reconnection failed");
   });
 
-  return socket;
+  replaceSocket(created);
+  return created;
 }
 
 export function connectSocket(): Socket | null {
@@ -216,7 +245,7 @@ export function connectSocket(): Socket | null {
   }
 
   const activeSocket = ensureSocket();
-  activeSocket.auth = { token };
+  giveToken(activeSocket, token);
 
   if (!activeSocket.connected && !activeSocket.active) {
     activeSocket.connect();
@@ -234,7 +263,7 @@ export function disconnectSocket(): void {
 export function destroySocket(): void {
   if (socket) {
     socket.disconnect();
-    socket = null;
+    replaceSocket(null);
   }
 }
 
@@ -281,7 +310,7 @@ export function reAuthenticateSocket(): void {
   const token = useAuthStore.getState().token;
 
   if (socket && token) {
-    socket.auth = { token };
+    giveToken(socket, token);
     socket.emit("authenticate", { token }, (response?: { success: boolean; message?: string }) => {
       if (response?.success) {
         console.log("🔄 Socket re-authenticated");

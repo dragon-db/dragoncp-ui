@@ -210,14 +210,28 @@ class ConnectorRouteTests(unittest.TestCase):
     def test_test_connection_reaches_the_address_typed_in_the_form(self):
         """Issue #63: it used to test only what was saved, and answered "Not
         configured yet" for a form someone had just filled in."""
-        result, request = self._check({'base_url': 'http://elsewhere:8989',
+        result, request = self._check({'base_url': 'http://localhost:9999',
                                        'api_key': REDACTED})
         self.assertTrue(result['ok'])
         self.assertTrue(result['unsaved'])
         url = request.call_args.args[1]
-        self.assertTrue(url.startswith('http://elsewhere:8989/'), url)
+        self.assertTrue(url.startswith('http://localhost:9999/'), url)
         # The placeholder stands for the saved key, which the browser never had.
         self.assertEqual(request.call_args.kwargs['headers']['X-Api-Key'], SECRET_KEY)
+
+    def test_a_saved_key_is_never_sent_to_a_new_host(self):
+        """Else anyone at an open browser could read it with an address of their own."""
+        for config in ({'base_url': 'http://elsewhere:8989', 'api_key': REDACTED},
+                       {'base_url': 'http://elsewhere:8989'}):
+            for path in ('/api/connectors/sonarr/check', '/api/connectors/sonarr'):
+                with self.subTest(config=config, path=path), \
+                        patch('services.connectors.transport.requests.request') as request:
+                    answer = self.client.post(path, json={'config': config})
+                    self.assertEqual(answer.status_code, 400)
+                    self.assertIn('Type the API key again', answer.get_json()['message'])
+                    request.assert_not_called()
+        self.assertEqual(self.store.get_connector('sonarr')['config']['base_url'],
+                         'http://localhost:8989')
 
     def test_testing_unsaved_values_saves_nothing(self):
         self._check({'base_url': 'http://elsewhere:8989', 'api_key': 'typed-but-not-saved'})
@@ -297,7 +311,7 @@ class ConnectorRouteTests(unittest.TestCase):
 
         self.client.post('/api/connectors/sonarr',
                          json={'config': {'base_url': 'http://elsewhere:8989',
-                                          'api_key': REDACTED}})
+                                          'api_key': 'typed-again'}})
         self.assertIsNone(self.store.get_connector('sonarr')['last_check_at'])
 
     # -- who a message pings (issue #35) --------------------------------------

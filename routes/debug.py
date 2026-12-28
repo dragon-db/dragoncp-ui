@@ -8,7 +8,7 @@ import os
 import subprocess
 from datetime import datetime
 from typing import Any
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 from auth import require_auth
 from config import APP_VERSION
 
@@ -253,18 +253,3 @@ def api_websocket_status():
             "status": "error",
             "message": f"Failed to get WebSocket status: {str(e)}"
         })
-
-
-@debug_bp.route('/local-files')
-@require_auth
-def api_local_files():
-    """Get local files in a directory"""
-    path = request.args.get('path', '/')
-    try:
-        if os.path.exists(path) and os.path.isdir(path):
-            files = [f for f in os.listdir(path) if os.path.isfile(os.path.join(path, f))]
-            return jsonify({"status": "success", "files": sorted(files)})
-        else:
-            return jsonify({"status": "error", "message": "Path not found"})
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)})

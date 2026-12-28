@@ -5,7 +5,7 @@ Handles login, logout, token verification, refresh, and password changes.
 
 Accounts themselves are not managed here. Creating, renaming, disabling and
 resetting an administrator is done on the server with
-`scripts/manage_admins.py` — see docs/operations/admin-accounts.md. The only
+`scripts/manage_admins.py` — see docs/operations/accounts.md. The only
 account change available through the browser is a person changing their own
 password, which needs no privilege beyond being signed in.
 """
@@ -16,6 +16,8 @@ from actor import SYSTEM_ACTOR, admin_actor
 from flask import Blueprint, jsonify, request, g
 from auth import (
     authenticate,
+    new_session_id,
+    REFRESH_TOKEN_DAYS,
     generate_token,
     generate_refresh_token,
     validate_token,
@@ -27,34 +29,25 @@ from auth import (
     require_auth_pending_ok,
     get_token_remaining_time,
     is_auth_configured,
-    env_fallback_active,
     SOURCE_ENV,
-    REASON_OK,
 )
+from client_address import client_address
 from models.admin_account import AdminAccountError, validate_password
 from werkzeug.security import check_password_hash
 
 auth_bp = Blueprint('auth', __name__)
 
 
-def _client_address() -> str:
-    """
-    The caller's address, honouring a single proxy hop.
-
-    Deployments put this behind a reverse proxy, where `remote_addr` is the
-    proxy for everyone and would make the per-address limit lock the whole
-    installation out at once.
-    """
-    forwarded = request.headers.get('X-Forwarded-For', '')
-    if forwarded:
-        return forwarded.split(',')[0].strip()
-    return request.remote_addr or 'unknown'
+#: Longer than any real one. A stranger's text goes into the log and the trail.
+LONGEST_USERNAME = 64
+LONGEST_PASSWORD = 1024
 
 
 def _session_response(identity, message='Login successful'):
     """Mint a fresh pair of tokens for an identity and describe the session."""
-    access_token, access_expiry = generate_token(identity)
-    refresh_token, refresh_expiry = generate_refresh_token(identity)
+    session_id = new_session_id()
+    access_token, access_expiry = generate_token(identity, session_id)
+    refresh_token, refresh_expiry = generate_refresh_token(identity, session_id)
 
     return {
         'status': 'success',
@@ -110,29 +103,32 @@ def api_login():
             'code': 'MISSING_BODY'
         }), 400
 
-    username = data.get('username', '').strip()
-    password = data.get('password', '')
+    username = data.get('username') if isinstance(data, dict) else None
+    password = data.get('password') if isinstance(data, dict) else None
+    username = username.strip() if isinstance(username, str) else ''
 
-    if not username or not password:
+    if (not username or not password or not isinstance(password, str)
+            or len(username) > LONGEST_USERNAME or len(password) > LONGEST_PASSWORD):
         return jsonify({
             'status': 'error',
             'message': 'Username and password are required',
             'code': 'MISSING_CREDENTIALS'
         }), 400
 
-    address = _client_address()
+    address = client_address()
 
     # Throttle before the credential check, so a locked-out caller cannot use
     # this endpoint to test passwords at all.
     wait = login_guard.retry_after(username, address)
     if wait is not None:
         print(f"🔒 Sign-in throttled for '{username}' from {address}; {wait}s remaining")
-        record_refusal(
-            'auth.login_blocked',
-            f"Blocked a sign-in attempt for '{username}' after repeated failures",
-            target_type='account', target_label=username,
-            detail={'retry_after': wait}, actor=SYSTEM_ACTOR,
-        )
+        if login_guard.worth_recording():
+            record_refusal(
+                'auth.login_blocked',
+                f"Blocked a sign-in attempt for '{username}' after repeated failures",
+                target_type='account', target_label=username,
+                detail={'retry_after': wait}, actor=SYSTEM_ACTOR,
+            )
         return jsonify({
             'status': 'error',
             'message': 'Too many failed sign-in attempts. Try again shortly.',
@@ -145,11 +141,12 @@ def api_login():
     if identity is None:
         locked_for = login_guard.record_failure(username, address)
         print(f"🔒 Failed login attempt for user: {username} from {address}")
-        record_failure(
-            'auth.login_failed',
-            f"Failed sign-in attempt for '{username}'",
-            target_type='account', target_label=username, actor=SYSTEM_ACTOR,
-        )
+        if login_guard.worth_recording():
+            record_failure(
+                'auth.login_failed',
+                f"Failed sign-in attempt for '{username}'",
+                target_type='account', target_label=username, actor=SYSTEM_ACTOR,
+            )
 
         if locked_for:
             return jsonify({
@@ -168,7 +165,7 @@ def api_login():
     login_guard.record_success(username, address)
 
     signed_in = admin_actor(identity['username'], identity['account_id'])
-    record('auth.login', f"Signed in", target_type='account',
+    record('auth.login', "Signed in", target_type='account',
            target_id=identity['account_id'], target_label=identity['username'],
            detail={'fallback_account': identity['source'] == SOURCE_ENV},
            actor=signed_in)
@@ -192,14 +189,14 @@ def api_login():
 @require_auth_pending_ok
 def api_logout():
     """
-    Logout user (client-side token invalidation).
-
-    Note: JWT tokens are stateless, so logout is handled client-side
-    by removing the token. Server-side revocation exists, but it is the
-    account's token version — bumped when an account is disabled, renamed, or
-    has its password changed — rather than a per-session record.
+    End this session: neither of its tokens works again. The same person's other
+    browsers stay signed in.
     """
     username = g.current_user
+    store = get_account_store()
+    session_id = g.token_payload.get('ses')
+    if store is not None and session_id:
+        store.end_session(session_id, days=REFRESH_TOKEN_DAYS)
     print(f"🔒 User '{username}' logged out")
     record('auth.logout', 'Signed out', target_type='account',
            target_id=g.current_account_id, target_label=username)
@@ -324,7 +321,7 @@ def api_refresh():
         }), 401
 
     # Generate new access token
-    access_token, access_expiry = generate_token(identity)
+    access_token, access_expiry = generate_token(identity, payload.get('ses'))
 
     print(f"🔄 Token refreshed for user: {identity['username']}")
 
@@ -373,7 +370,8 @@ def api_change_password():
     current_password = data.get('current_password', '')
     new_password = data.get('new_password', '')
 
-    if not current_password or not new_password:
+    if (not isinstance(current_password, str) or not isinstance(new_password, str)
+            or not current_password or not new_password):
         return jsonify({
             'status': 'error',
             'message': 'Both the current and the new password are required',
@@ -397,13 +395,29 @@ def api_change_password():
             'code': 'UNKNOWN_ACCOUNT'
         }), 401
 
+    # The same count as signing in, so a stolen session cannot be used to guess
+    # the password behind it.
+    address = client_address()
+    wait = login_guard.retry_after(account['username'], address)
+    if wait is not None:
+        return jsonify({
+            'status': 'error',
+            'message': f'Too many wrong passwords. Try again in {wait} seconds.',
+            'code': 'TOO_MANY_ATTEMPTS',
+            'retry_after': wait,
+        }), 429
+
     if not check_password_hash(account['password_hash'], current_password):
+        login_guard.record_failure(account['username'], address)
         print(f"🔒 Password change refused for '{account['username']}': current password wrong")
+        # Not 401: the app signs out on every 401, and this session is still good.
         return jsonify({
             'status': 'error',
             'message': 'Your current password is not correct',
             'code': 'INVALID_CREDENTIALS'
-        }), 401
+        }), 403
+
+    login_guard.record_success(account['username'], address)
 
     if new_password == current_password:
         return jsonify({
@@ -443,16 +457,13 @@ def api_change_password():
 @auth_bp.route('/auth/status', methods=['GET'])
 def api_auth_status():
     """
-    Get authentication system status.
-    Useful for checking if auth is configured before showing login form.
+    Whether anybody can sign in, for the sign-in page. Open to strangers, so it
+    says nothing about the accounts.
     """
     configured = is_auth_configured()
-    store = get_account_store()
 
     return jsonify({
         'status': 'success',
         'auth_configured': configured,
-        'account_count': store.count_all() if store is not None else 0,
-        'using_fallback_account': env_fallback_active(),
         'message': 'Authentication is configured' if configured else 'Authentication not configured'
     })

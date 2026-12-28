@@ -24,13 +24,18 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+from flask import Flask
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+import auth
+import routes.remote_daemon as remote_daemon_routes
 from services.remote_daemon import layout, probe, render
 from services.remote_daemon.service import RemoteDaemonError, RemoteDaemonService
+from tests.test_sync_engine_routes import SIGNED_IN_IDENTITY, SIGNED_IN_PAYLOAD
 
 
 class FakeSettings:
@@ -602,7 +607,7 @@ class ReviewFindingsTests(unittest.TestCase):
     # ---- lifecycle drift must be visible ----------------------------------
 
     def test_a_boot_setting_that_did_not_apply_is_not_reported_as_up_to_date(self):
-        service = self.build(settings={'FAST_TRANSPORT_LIFECYCLE': 'always'})
+        self.build(settings={'FAST_TRANSPORT_LIFECYCLE': 'always'})
         state = {
             'installed': True, 'service_enabled': 'disabled', 'start_at_boot': True,
             'up_to_date': True, 'configured': True, 'reachable_over_ssh': True,
@@ -761,7 +766,6 @@ class ThirdPassFindingsTests(unittest.TestCase):
         # application installed is still known to the service manager and needs
         # a person — a green toast is how that gets forgotten.
         service = self.build()
-        calls = {'n': 0}
 
         def run(_ssh, command):
             if 'disable' in command:
@@ -843,6 +847,40 @@ class StandingByTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Staying up for a short while after the last job
 # ---------------------------------------------------------------------------
+class SharedServerRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.service = MagicMock()
+        for action in ('install', 'uninstall', 'start', 'stop', 'restart'):
+            getattr(self.service, action).return_value = (True, 'done')
+        remote_daemon_routes.init_remote_daemon_routes(self.service)
+        self.addCleanup(remote_daemon_routes.init_remote_daemon_routes, None)
+        app = Flask(__name__)
+        app.register_blueprint(remote_daemon_routes.remote_daemon_bp, url_prefix='/api')
+        self.client = app.test_client()
+        for target, value in (
+            ('auth.get_token_from_request', 'token'),
+            ('auth.validate_token', SIGNED_IN_PAYLOAD),
+            ('auth.resolve_identity', (SIGNED_IN_IDENTITY, auth.REASON_OK)),
+            ('routes.remote_daemon.record', None),
+            ('routes.remote_daemon.record_refusal', None),
+        ):
+            patcher = patch(target, return_value=value)
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+    def press(self, action):
+        return self.client.post(f'/api/remote-transfer/{action}').status_code
+
+    def test_the_test_instance_leaves_the_shared_server_alone(self):
+        actions = ('install', 'uninstall', 'stop', 'restart', 'rotate-password')
+        with patch.dict('os.environ', {'TEST_MODE': '1'}):
+            self.assertEqual([self.press(action) for action in actions], [409] * 5)
+            self.assertEqual(self.service.method_calls, [])
+            self.assertEqual(self.press('start'), 200)
+        with patch.dict('os.environ', {'TEST_MODE': '0'}):
+            self.assertEqual([self.press(action) for action in actions], [200] * 5)
+
+
 class IdleGraceTests(unittest.TestCase):
     """
     On demand used to mean "stopped the moment a transfer ends". A season
@@ -863,6 +901,7 @@ class IdleGraceTests(unittest.TestCase):
         self.commands = []   # what was run on the remote server
         self.probes = []     # each time the server was asked whether it answers
         self.answers = []    # what it says, in order; the last one repeats
+        self.other_copying = False
         self.service = self.build()
         self.addCleanup(self.service._cancel_idle_stop)
 
@@ -878,7 +917,8 @@ class IdleGraceTests(unittest.TestCase):
 
         def run(_ssh, command):
             self.commands.append(command)
-            return 0, '', ''
+            # Only the idle stop looks for the other instance's copy.
+            return (75 if self.other_copying and 'exit 75' in command else 0), '', ''
 
         def probe_now(retries=1):
             self.probes.append(retries)
@@ -929,13 +969,16 @@ class IdleGraceTests(unittest.TestCase):
         self.assertEqual(self.starts(), [])
 
     def test_the_wait_runs_from_the_end_of_the_last_job(self):
+        # A longer wait than the other tests: `release` also writes a marker
+        # file, and on a slow disk that alone can outlast the short one.
+        self.service.idle_grace = grace = 1.5
         self.service.release(lambda: False)
-        time.sleep(self.GRACE * 0.6)
+        time.sleep(grace * 0.6)
         self.service.release(lambda: False)
-        time.sleep(self.GRACE * 0.6)
+        time.sleep(grace * 0.6)
         # Past the first release's deadline, inside the second's.
         self.assertEqual(self.stops(), [])
-        self.wait_past_the_grace()
+        time.sleep(grace)
         self.assertEqual(len(self.stops()), 1)
 
     def test_whether_it_is_needed_is_asked_when_the_wait_ends(self):
@@ -1009,10 +1052,11 @@ class IdleGraceTests(unittest.TestCase):
         self.assertIsNotNone(self.service.idle_stop_in())
 
     def test_a_pending_stop_is_written_down_and_crossed_off(self):
+        self.service.idle_grace = 1.5   # writing the marker can take half a second
         self.assertFalse(os.path.exists(self.marker()))
         self.service.release(lambda: False)
         self.assertTrue(os.path.exists(self.marker()))
-        self.wait_past_the_grace()
+        time.sleep(1.5 * 2)
         self.assertFalse(os.path.exists(self.marker()))
 
         self.service.release(lambda: False)
@@ -1047,6 +1091,29 @@ class IdleGraceTests(unittest.TestCase):
         self.wait_past_the_grace()
         self.assertEqual(self.commands, [])
         self.assertTrue(os.path.exists(self.marker()))
+
+    def test_switched_off_during_a_copy_it_is_still_stopped_afterwards(self):
+        self.assertTrue(self.service.ensure_running()[0])
+        self.service.settings.values['FAST_TRANSPORT_ENABLED'] = 'false'
+        self.service.release(lambda: False)
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1)
+        # Once stopped, it owes nothing any more.
+        self.service.release(lambda: False)
+        self.assertIsNone(self.service.idle_stop_in())
+
+    def test_the_other_instances_copy_is_not_cut_off(self):
+        self.other_copying = True
+        self.service.ensure_running()
+        self.service.release(lambda: False)
+        self.wait_past_the_grace()
+        # One look, and no stop owed: the other one stops it after its copy.
+        self.assertEqual(len(self.commands), 1)
+        self.assertIn(f":{self.service.port} ", self.commands[0])
+        self.assertIsNone(self.service.idle_stop_in())
+        self.assertFalse(os.path.exists(self.marker()))
+        # A stop by hand still stops it, whoever is connected.
+        self.assertTrue(self.service.stop()[0])
 
     def test_one_told_to_run_always_is_never_scheduled_to_stop(self):
         always = self.build(settings={'FAST_TRANSPORT_LIFECYCLE': 'always'})

@@ -12,7 +12,9 @@ import logging
 
 from flask import Blueprint, jsonify, request
 
+import login_guard
 from auth import require_auth
+from client_address import client_address, network_of
 
 seerr_bp = Blueprint('seerr', __name__)
 logger = logging.getLogger('dragoncp.routes.seerr')
@@ -178,8 +180,18 @@ def api_webhook():
     """Seerr saying a request or issue changed. Guarded by the webhook password."""
     if _service is None:
         return _unavailable()
+    # Reachable without signing in and outside WEBHOOK_ALLOWED_IPS, so guesses at
+    # the password are counted, apart from the sign-in count: a wrong password
+    # saved in Seerr must not lock a person out.
+    caller = f'seerr {network_of(client_address())}'
+    if login_guard.retry_after('', caller) is not None:
+        return _refuse('Too many wrong passwords. Try again later.', 429)
     status, body = _service.webhook(request.headers.get('Authorization', ''),
                                     request.get_json(silent=True))
     if status != 200:
-        logger.warning('Seerr webhook refused (%s) from %s', status, request.remote_addr)
+        logger.warning('Seerr webhook refused (%s) from %s', status, client_address())
+    if status == 401:
+        login_guard.record_failure('', caller)
+    elif status == 200:
+        login_guard.record_success('', caller)
     return jsonify({'success': status == 200, **body}), status

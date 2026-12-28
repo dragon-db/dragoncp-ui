@@ -2,30 +2,24 @@
 """
 DragonCP Webhook Authentication Module
 
-Provides HMAC signature verification and source IP whitelisting for
-webhook receiver endpoints (/api/webhook/movies, /api/webhook/series,
-/api/webhook/anime).
+Decides who may use the Sonarr and Radarr receivers (/api/webhook/movies,
+/api/webhook/series, /api/webhook/anime). The address list is the protection:
+Sonarr and Radarr cannot sign a message, so the signature check only serves a
+sender that can. Rules and traps: `docs/areas/webhooks.md`.
 
 Authentication Logic Matrix:
 ┌─────────────────┬───────────────────┬──────────────────────────────────────────────┐
 │ WEBHOOK_SECRET  │ WEBHOOK_ALLOWED_IPS│ Behavior                                     │
 ├─────────────────┼───────────────────┼──────────────────────────────────────────────┤
-│ Not set         │ Not set           │ Allow all + WARNING log (backward compat)    │
+│ Not set         │ Not set           │ Allow all + WARNING log                      │
 │ Not set         │ Set               │ IP check only - whitelisted pass, else 403   │
 │ Set             │ Not set           │ Signature check only - valid sig or 401      │
 │ Set             │ Set               │ Either passes - valid IP OR valid sig         │
 └─────────────────┴───────────────────┴──────────────────────────────────────────────┘
 
-Backward Compatibility:
-    If neither WEBHOOK_SECRET nor WEBHOOK_ALLOWED_IPS is configured, all
-    requests are allowed through with a warning log. This prevents breaking
-    existing setups on upgrade.
-
-IP Whitelisting Safety:
-    IP whitelisting is safe for DragonCP's private-network deployment model
-    (Tailscale/LAN). TCP handshake prevents IP spoofing. For internet-facing
-    deployments, HMAC signature verification should be the primary mechanism
-    with IP whitelisting as a supplementary layer.
+The address is `request.remote_addr`, the real other end of the connection.
+Whatever a proxy or tunnel on this machine hands over arrives as its own
+address, so that one must never be on the list.
 """
 
 import os
@@ -38,6 +32,8 @@ from typing import Dict, List, Optional
 
 from flask import request, jsonify
 
+import env_file
+
 logger = logging.getLogger(__name__)
 
 # ===== CONFIGURATION =====
@@ -46,44 +42,6 @@ logger = logging.getLogger(__name__)
 _webhook_config_cache: Optional[Dict[str, str]] = None
 # Track whether we've logged the auth status at startup
 _auth_status_logged = False
-
-
-def _load_env_file() -> Dict[str, str]:
-    """
-    Load configuration from dragoncp_env.env or .env file.
-    Mirrors the pattern from auth.py to avoid circular imports.
-    """
-    config = {}
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-
-    # Read both files and merge: dragoncp_env.env is the base, .env overrides.
-    # If a file exists but cannot be read, fail closed by raising so the caller
-    # never silently falls through to the unauthenticated allow-all path.
-    env_files = [
-        os.path.join(script_dir, 'dragoncp_env.env'),
-        os.path.join(script_dir, '.env'),
-    ]
-
-    for env_file in env_files:
-        if os.path.exists(env_file):
-            try:
-                with open(env_file, 'r') as f:
-                    for line in f:
-                        line = line.strip()
-                        if line and not line.startswith('#') and '=' in line:
-                            key, value = line.split('=', 1)
-                            config[key.strip()] = value.strip().strip('"').strip("'")
-            except Exception as e:
-                logger.error(
-                    "WEBHOOK_AUTH: Failed to load config from %s: %s. "
-                    "Failing closed — webhook auth cannot be determined.",
-                    env_file, e
-                )
-                raise RuntimeError(
-                    f"Webhook auth config load failed for {env_file}: {e}"
-                ) from e
-
-    return config
 
 
 def _get_webhook_config() -> Dict[str, Optional[str]]:
@@ -99,7 +57,9 @@ def _get_webhook_config() -> Dict[str, Optional[str]]:
     if _webhook_config_cache is not None:
         return _webhook_config_cache
 
-    env_config = _load_env_file()
+    # Raises when the file is there and cannot be read: then who may send
+    # webhooks is not known, and nobody may.
+    env_config = env_file.read()
 
     secret = (
         env_config.get('WEBHOOK_SECRET')
@@ -285,7 +245,7 @@ def require_webhook_auth(f):
     Place it AFTER @route() and BEFORE the function definition.
 
     Authentication matrix (see module docstring for full table):
-    - Neither configured: allow all with warning (backward compatible)
+    - Neither configured: allow all with warning
     - IP only: whitelist check
     - Secret only: signature check
     - Both: either passes (OR logic)
@@ -295,11 +255,8 @@ def require_webhook_auth(f):
         verification. Flask caches the raw data internally, so subsequent calls
         to request.json in the route handler still work correctly.
 
-    Note on reverse proxy:
-        Client IP is read from request.remote_addr. If DragonCP is deployed
-        behind a reverse proxy (nginx, Traefik, Cloudflared), apply
-        werkzeug.middleware.proxy_fix.ProxyFix to the WSGI app so that
-        request.remote_addr reflects the real client IP, not the proxy's.
+    Do not add ProxyFix. It would replace request.remote_addr with an address
+    the sender can write, and the list could then be passed from outside.
     """
     @functools.wraps(f)
     def decorated_function(*args, **kwargs):
@@ -319,9 +276,7 @@ def require_webhook_auth(f):
         # Flask caches the data internally so request.json still works later.
         raw_body = request.get_data()
 
-        # Get client IP
-        # NOTE: If behind a reverse proxy, ensure ProxyFix middleware is applied
-        # so request.remote_addr returns the real client IP.
+        # The address of the connection itself, on purpose: see the docstring.
         client_ip = request.remote_addr
         signature_header = request.headers.get('X-DragonCP-Signature', '')
 
