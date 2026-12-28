@@ -25,8 +25,8 @@ Four passes, run together from one button and never twice at once:
      picture itself from TMDB's image host, a row at a time as it scrolls in.
 
 Nothing here touches the remote server. TMDB is asked at the client's own
-pace (four requests a second), so a first pass over ~200 folders takes about
-a minute.
+pace (four requests a second), so a first pass over a few hundred folders
+takes a minute or two.
 """
 
 import logging

@@ -35,8 +35,8 @@ NoNewPrivileges=true
 # Adjust these paths for your environment. Project root stays writable because
 # the app uses local SQLite state and rotating log files.
 ReadWritePaths=/home/<username>/dev/dragoncp-ui
-ReadWritePaths=/home/<username>/media
-ReadWritePaths=/home/<username>/ssd/media/sync_backup
+ReadWritePaths=<folder that holds the libraries>
+ReadWritePaths=<BACKUP_PATH>
 ReadOnlyPaths=/home/<username>/.ssh
 ReadWritePaths=/tmp
 ReadWritePaths=/var/tmp

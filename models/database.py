@@ -429,8 +429,8 @@ class DatabaseManager:
         Build the title index out of rows this database already holds.
 
         No API call, no operator step. Every notification ever received carries
-        the external identifier — `tvdb_id` on 820 of 820 series rows,
-        `tmdb_id` on 72 of 72 film rows — and each one points at the transfer it
+        the external identifier — `tvdb_id` on every series row, `tmdb_id`
+        on every film row — and each one points at the transfer it
         started, which is where the library folder name actually lives. Between
         the two, the mapping this table exists to hold can simply be read off.
 
@@ -1385,7 +1385,7 @@ class DatabaseManager:
             # ==========================================
             # The paths in an arrival (folder_path, file_path, series_path, season_path) are on
             #   the remote server.
-            # auto_sync_scheduled_at: when DragonCP looks at it next, not when it copies. It
+            # auto_sync_scheduled_at (sonarr_webhook only): when DragonCP looks at it next, not when it copies. It
             #   moves at each look. On an old row without a sync, a value here means automatic.
             # sync_attached_at: when it joined its sync. One that joined after rsync started was
             #   not in the file list, so it goes to a follow-up sync.

@@ -62,7 +62,7 @@ export function Poster({
   );
 }
 
-/** "7.19 TB" with the unit a size smaller. */
+/** "1.23 TB" with the unit a size smaller. */
 export function Size({ bytes }: { bytes: number | null | undefined }) {
   const [value, unit] = sizeParts(bytes);
   return (

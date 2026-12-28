@@ -9,8 +9,8 @@ this application existed, fetched by hand, restored from a backup, or synced by
 a different instance sharing the same disk all read as "never synced" while
 sitting in the library the whole time.
 
-On the machine this was written for that gap is not marginal. The library holds
-381 folders; the development database records 12 transfers.
+That gap is not marginal: a library can hold hundreds of folders of which the
+database recorded only a few transfers.
 
 So presence is read from the filesystem, and the transfer log is demoted to what
 it is actually good for — saying *when* and *how* something arrived.
