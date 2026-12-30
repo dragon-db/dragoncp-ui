@@ -51,16 +51,13 @@ def install_test_secret(case):
     """Add the synthetic secret to the registry for one test."""
     original_settings = registry.SETTINGS
     original_by_key = registry.BY_KEY
-    original_editable = registry.EDITABLE_KEYS
 
     registry.SETTINGS = original_settings + (_TEST_SECRET,)
     registry.BY_KEY = {**original_by_key, _TEST_SECRET.key: _TEST_SECRET}
-    registry.EDITABLE_KEYS = original_editable + (_TEST_SECRET.key,)
 
     def restore():
         registry.SETTINGS = original_settings
         registry.BY_KEY = original_by_key
-        registry.EDITABLE_KEYS = original_editable
 
     case.addCleanup(restore)
     return _TEST_SECRET.key

@@ -203,7 +203,7 @@ class MonitorFallbackTests(unittest.TestCase):
     def test_a_successful_fast_copy_leaves_no_fallback_behind(self):
         status = self.monitor('exit 0', 'echo should not run; exit 0')
         self.assertEqual(status, 'completed')
-        self.assertIsNone(self.service._take_ssh_fallback('t1'))
+        self.assertNotIn('t1', self.service._ssh_fallbacks)
         self.assertNotIn('transport', self.model.row)
 
 
@@ -225,6 +225,7 @@ class StopWaitsForTheSwitchTests(unittest.TestCase):
             time.sleep(0.2)
             self.assertTrue(worker.is_alive(), 'the stop did not wait for the switch')
             # The switch publishes the SSH rsync before letting go.
+            self.service.transfers['t1'] = replacement
             self.model.update('t1', {'rsync_process_id': replacement.pid})
         worker.join(timeout=10)
         self.assertIsNotNone(replacement.wait(timeout=10), 'the SSH rsync kept running')

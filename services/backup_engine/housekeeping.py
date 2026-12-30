@@ -37,6 +37,7 @@ from services.backups.reporting import summarise, summary_line
 from services.backups.retention import MAX_KEEP, MIN_KEEP
 
 from services.explore.identity import EpisodeKey
+from services.sizes import size_words
 
 from . import stages as S
 from services.sync_engine.replacements import _EXTRA_FOLDERS, _is_extra
@@ -338,7 +339,7 @@ class HousekeepingMixin:
                    since: Optional[datetime] = None) -> None:
             # What the choice rests on: the newer versions of the same movie
             # or episode, per key, and how many of them must still be there
-            # when its turn to be removed comes (`_newer_still_kept`).
+            # when its turn to be removed comes (`_newer_gone`).
             mine = ranked.get(row['capture_id']) or []
             chosen[row['capture_id']] = {
                 'capture': row, 'rule': rule_id, 'why': why, 'need': need if mine else 0,
@@ -666,11 +667,11 @@ class HousekeepingMixin:
         out.update(result, run_id=handle.id)
         if result['deleted']:
             named = summary_line(result['deleted_items'])
-            gigabytes = result['reclaimed'] / 1e9
+            freed = size_words(result['reclaimed'])
             with acting_as(who):
                 activity('backup.retention_apply',
                          f"Auto-delete removed {len(result['deleted'])} old version(s) "
-                         f"({named}), freeing {gigabytes:.2f} GB",
+                         f"({named}), freeing {freed}",
                          target_type='backup_capture',
                          detail=summarise(result['deleted_items'], automatic=not by_hand,
                                           reclaimed=result['reclaimed'],
@@ -678,7 +679,7 @@ class HousekeepingMixin:
                                                  'grace_hours': rule['grace_hours'],
                                                  'trigger': trigger, 'backup_run': handle.id}))
             print(f"🧹 Auto-delete removed {len(result['deleted'])} old version(s) "
-                  f"({named}), freeing {gigabytes:.2f} GB")
+                  f"({named}), freeing {freed}")
             self._socket('backup_retention', {
                 'deleted': len(result['deleted']), 'reclaimed': result['reclaimed'],
                 'items': result['deleted_items'][:10], 'summary': named, 'run_id': handle.id})
@@ -703,12 +704,15 @@ class HousekeepingMixin:
         """
         Delete kept versions because an admin chose them.
 
+        A version whose library cannot be read right now is held back,
+        whoever asks (`_remove_versions`).
+
         `seen_links` is what the screen said about each version when the
         admin chose it (`{version id: link state}`). A version whose link has
         changed since, say from "same as the library file" to "the library
-        has no file", is held back: the reason it was offered is gone. So is
-        one whose library cannot be read right now. Every delete an admin
-        makes by id from a screen carries it (the routes insist).
+        has no file", is held back: the reason it was offered is gone. Every
+        delete an admin makes by id from a screen carries it (the routes
+        insist).
 
         Versions are named by id, always: there is no "everything of a
         kind" here, so nothing is deleted that no screen showed. Unidentified
@@ -829,8 +833,9 @@ class HousekeepingMixin:
         Identify, Guard, Move, Verify and Finish of a delete, by rule or by hand.
 
         A version a restore or an undo is working on is never removed: it can
-        be the only whole copy while it travels between disks. It is listed in
-        `held_back` with the reason.
+        be the only whole copy while it travels between disks. Nor is one
+        whose library cannot be read. Each is listed in `held_back` with the
+        reason.
         """
         out: Dict[str, Any] = {'deleted': [], 'deleted_items': [], 'deleted_count': 0,
                                'reclaimed': 0, 'errors': [], 'held_back': []}
@@ -863,7 +868,7 @@ class HousekeepingMixin:
                 else:
                     why = self._not_as_listed(fresh) \
                         or self._newer_gone(rests_on[item['capture_id']], handle.id)
-                if why is None and item['capture_id'] in seen_links:
+                if why is None:
                     # Looked at now, not a few seconds ago: the library may have
                     # gone away since the list was drawn.
                     self.forget_links()
@@ -875,7 +880,7 @@ class HousekeepingMixin:
                         why = ('The library cannot be read right now, so it cannot be '
                                'told whether this is the last copy. Try again when the '
                                'library is back.')
-                    elif now['state'] != seen_links[item['capture_id']]:
+                    elif now['state'] != seen_links.get(item['capture_id'], now['state']):
                         why = (f"It changed since the list was shown. It is now: "
                                f"{now['label'].lower()}. Look at it again before deleting.")
                 if why:
@@ -933,7 +938,7 @@ class HousekeepingMixin:
             state = S.COMPLETED
         self._close(handle, state,
                     f"Deleted {self._plural(len(out['deleted']), 'version')}, freeing "
-                    f"{out['reclaimed'] / 1e9:.2f} GB"
+                    f"{size_words(out['reclaimed'])}"
                     + (f"; {len(out['errors'])} could not be deleted" if out['errors'] else '')
                     + held_words + '.', out['reclaimed'])
         return out

@@ -15,14 +15,15 @@ Two rules hold here and nowhere else needs to know them:
 
   Nothing leaks.   A URL is redacted before it reaches any string a caller
                    might log, store or render. A Discord webhook URL *is* the
-                   credential; there is no separate token to hide.
+                   credential; there is no separate token to hide. And a key is
+                   never carried to another host: see `_ask`.
 """
 
 import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -120,7 +121,7 @@ def redact_url(url: str) -> str:
             return base
         suffix = '/…' if len(segments) > 2 or parsed.query else ''
         return f"{base}/{kept}{suffix}"
-    except Exception:
+    except Exception:  # noqa: BLE001 - never let a log line fail the call
         return '<invalid url>'
 
 
@@ -140,6 +141,35 @@ def _parse_retry_after(value: Optional[str]) -> Optional[float]:
     return max(0.0, seconds)
 
 
+#: Redirects followed within one host, such as http to https.
+MAX_REDIRECTS = 3
+
+
+def _ask(method: str, url: str, **options: Any) -> Any:
+    """One request, following a redirect only where it is safe.
+
+    `requests` would follow it anywhere with our key header still attached, and
+    would turn a change into a plain read that then "works". So a redirect is
+    followed only to the same host, and only when the method stays the same. Any
+    other one is handed back as it came, and reported as a failure.
+    """
+    response = requests.request(method, url, allow_redirects=False, **options)
+    for _ in range(MAX_REDIRECTS):
+        status = response.status_code
+        keeps_method = method in ('GET', 'HEAD') or status in (307, 308)
+        if status not in (301, 302, 303, 307, 308) or not keeps_method:
+            break
+        location = (response.headers.get('Location') or '').strip()
+        target = urljoin(url, location)
+        if (not location or urlparse(target).scheme not in ('http', 'https')
+                or urlparse(target).hostname != urlparse(url).hostname):
+            break
+        response.close()
+        url = target
+        response = requests.request(method, url, allow_redirects=False, **options)
+    return response
+
+
 def send(method: str, url: str, *,
          json: Optional[Any] = None,
          data: Optional[Any] = None,
@@ -148,10 +178,13 @@ def send(method: str, url: str, *,
          timeout: float = DEFAULT_TIMEOUT,
          retry_on: Tuple[int, ...] = DEFAULT_RETRY_ON,
          max_retries: int = DEFAULT_MAX_RETRIES,
+         retry_unanswered: bool = True,
          expect: Tuple[int, ...] = ()) -> TransportResult:
     """Make one outbound request and say what happened.
 
     Args:
+        retry_unanswered: Whether to ask again when the service was reached but did
+            not answer in time. False for anything that must not happen twice.
         expect: Statuses that count as success. Empty means "any 2xx", which is
             what most services mean. Discord's webhook endpoint answers 204 and
             nothing else, so its adapter passes it explicitly.
@@ -166,17 +199,18 @@ def send(method: str, url: str, *,
     for attempts in range(1, total_attempts + 1):
         retryable = True
         try:
-            response = requests.request(
+            response = _ask(
                 method.upper(), url,
                 json=json, data=data, headers=headers, timeout=timeout,
                 cookies=cookies,
             )
-        except requests.Timeout:
+        except requests.Timeout as exc:
             last = TransportResult(
                 ok=False,
                 error=f"{safe_url} did not answer within {timeout:.0f}s",
                 duration_ms=_elapsed_ms(started), attempts=attempts,
             )
+            retryable = retry_unanswered or isinstance(exc, requests.ConnectTimeout)
         except requests.ConnectionError:
             last = TransportResult(
                 ok=False,
@@ -250,7 +284,7 @@ def fetch_bytes(url: str, *, headers: Optional[Dict[str, str]] = None,
     """
     safe_url = redact_url(url)
     try:
-        with requests.get(url, headers=headers, timeout=timeout, stream=True) as response:
+        with _ask('GET', url, headers=headers, timeout=timeout, stream=True) as response:
             if not 200 <= response.status_code < 300:
                 return BytesResult(False, status_code=response.status_code,
                                    error=_describe_status(safe_url, response.status_code, None))
@@ -371,6 +405,9 @@ def _describe_status(safe_url: str, status: int, retry_after: Optional[float]) -
         return f"{safe_url} is rate-limiting"
     if status in (401, 403):
         return f"{safe_url} rejected the credentials ({status})"
+    if 300 <= status < 400:
+        return (f"{safe_url} sends us on to another address ({status}). "
+                "Save the address it really answers at")
     if status == 404:
         return f"{safe_url} does not exist (404) — it may have been deleted"
     if 500 <= status < 600:

@@ -22,8 +22,11 @@ sys.path.insert(0, str(REPO_ROOT))
 from datetime import datetime, timedelta
 
 from models.database import DatabaseManager
+from models.media_title import MediaTitleStore
+from models.webhook import SeriesWebhookNotification, WebhookNotification
 from services.explore.store import ExploreStore
 from services.explore.service import ExploreError, ExploreService
+from services.title_folders import TitleFolders
 
 MB = 1024 * 1024
 
@@ -119,11 +122,20 @@ class FakeConfig:
         return [self.values[k] for k in keys if self.values.get(k)]
 
 
+def in_each_library(test):
+    """The test for a show, an anime and a film, in one library each."""
+    def each(self):
+        for media_type in ('tvshows', 'anime', 'movies'):
+            with self.subTest(media_type):
+                test(self, media_type, self.library(media_type))
+    return each
+
+
 def ep(series, folder, code, quality='WEBDL-1080p', group='HONE'):
     return f"{series}/{folder}/{series} - {code} - Title [{quality}][{group}-Dragon DB].mkv"
 
 
-class ExploreServiceTests(unittest.TestCase):
+class ExploreServiceCase(unittest.TestCase):
     SERIES = 'Test Show (2024)'
 
     def setUp(self):
@@ -160,6 +172,9 @@ class ExploreServiceTests(unittest.TestCase):
     def service(self, remote_rows, directories=()):
         ssh = FakeSSH(remote_rows, directories)
         return ExploreService(self.config, self.db, self.coordinator, ssh)
+
+
+class ExploreServiceTests(ExploreServiceCase):
 
     # ---- reads ------------------------------------------------------------
 
@@ -319,6 +334,44 @@ class ExploreServiceTests(unittest.TestCase):
         self.assertTrue(all('/' not in name for name in listed))
         self.assertEqual(call['extra_fields']['explore_mode'], 'sync')
         self.assertIsNotNone(result['transfer_id'])
+
+    def test_a_title_spelled_differently_here_is_synced_into_its_own_folder(self):
+        theirs, ours = 'Test Show (2024)', 'Test Show'
+        self.write_local(ep(ours, 'Season 1', 'S01E01'))
+        service = self.service([(ep(theirs, 'Season 01', code), 10 * MB, 100)
+                                for code in ('S01E01', 'S01E02')])
+        [series] = service.tree('tvshows')['series']
+        self.assertEqual((series['name'], series['local_name']), (theirs, ours))
+        self.assertEqual(series['counts']['missing'], 1)
+
+        plan = service.plan('tvshows', 'sync_season', theirs, season_label='Season 01')
+        self.assertTrue(any(ours in warning for warning in plan['warnings']))
+        service.execute(plan['plan_id'])
+
+        call = self.coordinator.calls[0]
+        self.assertEqual(call['dest_path'].rstrip('/'),
+                         os.path.join(self.local_root, ours, 'Season 1'))
+        self.assertIn(theirs, call['source_path'])
+        self.assertEqual(call['folder_name'], ours)
+        self.assertEqual(os.listdir(self.local_root), [ours])
+
+    def test_a_folder_that_could_be_two_titles_is_given_to_neither(self):
+        self.write_local(ep('Test Show', 'Season 01', 'S01E01'))
+        rows = [(ep(title, 'Season 01', 'S01E01'), 10 * MB, 100)
+                for title in ('Test Show (2019)', 'Test Show (2024)')]
+        names = {s['name']: s['local_name'] for s in self.service(rows).tree('tvshows')['series']}
+        self.assertEqual(names['Test Show (2019)'], 'Test Show (2019)')
+        self.assertEqual(names['Test Show (2024)'], 'Test Show (2024)')
+
+    def test_a_plan_warns_about_a_second_copy_here(self):
+        old = [ep(self.SERIES, 'Season 01', 'S01E01', quality) for quality in ('HDTV-720p', 'SDTV')]
+        for rel in old:
+            self.write_local(rel, size=2 * MB)
+        service = self.service([(ep(self.SERIES, 'Season 01', 'S01E01'), 10 * MB, 100)])
+        plan = service.plan('tvshows', 'sync_season', self.SERIES, season_label='Season 01')
+        self.assertEqual(plan['counts']['supersede'], 1)
+        [warning] = plan['warnings']
+        self.assertIn('S01E01 will have 2 files here', warning)
 
     def test_an_upgrade_keeps_the_old_file_once_the_new_one_has_arrived(self):
         # The anti-duplicate rule, end to end: same episode, different filename.
@@ -548,6 +601,145 @@ class ExploreServiceTests(unittest.TestCase):
 
 
 
+class OldPlanTests(ExploreServiceCase):
+    """A plan the version before 2.4.7 saved: it has no folder name in its parts."""
+
+    def saved_by_the_old_version(self, service, parts):
+        """A plan for two seasons, with the old shape in the parts named."""
+        plan = service.plan('tvshows', 'sync_series', self.SERIES)
+        with self.db.get_connection() as conn:
+            payload = json.loads(conn.execute(
+                'SELECT payload FROM explore_plan WHERE plan_id = ?',
+                (plan['plan_id'],)).fetchone()['payload'])
+            units = payload['exec']['units']
+            self.assertEqual(len(units), 2)
+            for part in parts:
+                del units[part]['folder_name']
+            conn.execute('UPDATE explore_plan SET payload = ? WHERE plan_id = ?',
+                         (json.dumps(payload), plan['plan_id']))
+            conn.commit()
+        return plan['plan_id']
+
+    def test_it_is_refused_whole_before_anything_happens(self):
+        old = self.write_local(ep(self.SERIES, 'Season 01', 'S01E01', group='OLD'), size=5 * MB)
+        service = self.service([(ep(self.SERIES, f'Season 0{n}', f'S0{n}E01'), 20 * MB, 100)
+                                for n in (1, 2)])
+        for parts in ((0, 1), (0,), (1,)):
+            with self.subTest(parts=parts):
+                plan_id = self.saved_by_the_old_version(service, parts)
+                for use in (service.execute, service.dry_run, service.execute):
+                    with self.assertRaises(ExploreError) as raised:
+                        use(plan_id)
+                    self.assertEqual(raised.exception.status, 409)
+                    self.assertIn('make the plan again', str(raised.exception))
+                self.assertIsNotNone(service.store.peek_plan(plan_id), 'not used up')
+                self.assertEqual(self.coordinator.calls, [])
+                self.assertTrue(os.path.isfile(old))
+                self.assertEqual(
+                    [name for _d, _s, names in os.walk(self.backup_root) for name in names], [])
+
+        # Made again, the same plan runs.
+        plan = service.plan('tvshows', 'sync_series', self.SERIES)
+        service.execute(plan['plan_id'])
+        self.assertEqual(len(self.coordinator.calls), 2)
+
+
+class SameNameFolderTests(ExploreServiceCase):
+    """Two titles with one name: which folder here a remote folder means."""
+
+    THEIRS, FIRST, SECOND = 'Example Show', 'Example Show (2001)', 'Example Show (2019)'
+
+    def setUp(self):
+        super().setUp()
+        for key in ('MOVIE_DEST_PATH', 'ANIME_DEST_PATH'):
+            os.makedirs(self.config.get(key))
+
+    def library(self, media_type):
+        """Both titles, as Sonarr or Radarr know them, each with its folder here."""
+        root = self.config.get({'movies': 'MOVIE_DEST_PATH', 'anime': 'ANIME_DEST_PATH',
+                                'tvshows': 'TVSHOW_DEST_PATH'}[media_type])
+        titles = MediaTitleStore(self.db)
+        source = 'radarr' if media_type == 'movies' else 'sonarr'
+        for external_id, folder, year in (('900', self.FIRST, 2001), ('100', self.SECOND, 2019)):
+            os.makedirs(os.path.join(root, folder))
+            titles.upsert(source, external_id, title='Example Show', year=year,
+                          media_type=media_type, local_folder=folder)
+        return root
+
+    def arrives(self, media_type, title_id, path):
+        self.count = getattr(self, 'count', 0) + 1
+        said = {'notification_id': f'n{self.count}', 'media_type': media_type,
+                'title': 'Example Show', 'series_title': 'Example Show', 'year': None,
+                'folder_path': path, 'series_path': path, 'season_path': path, 'file_path': path,
+                'tmdb_id': title_id, 'tvdb_id': title_id}
+        model = WebhookNotification if media_type == 'movies' else SeriesWebhookNotification
+        model(self.db).create(said)
+
+    def folder(self, media_type, root, **kw):
+        return TitleFolders(self.db, media_type, root).settle(self.THEIRS, **kw).folder_name
+
+    @in_each_library
+    def test_a_folder_used_again_is_the_newest_titles_whatever_the_ids(self, media_type, root):
+        path = f"/remote/{media_type}/{self.THEIRS}"
+        self.arrives(media_type, 900, path)
+        self.arrives(media_type, 100, path + '/')
+        self.assertEqual(self.folder(media_type, root), self.SECOND)
+        # And back again: the last arrival, not the highest or lowest id.
+        self.arrives(media_type, 900, path)
+        self.assertEqual(self.folder(media_type, root), self.FIRST)
+
+    @in_each_library
+    def test_one_folder_name_in_two_places_is_not_guessed(self, media_type, root):
+        self.arrives(media_type, 900, f"/remote/one/{self.THEIRS}")
+        self.arrives(media_type, 100, f"/remote/two/{self.THEIRS}")
+        self.assertEqual(self.folder(media_type, root), self.THEIRS)
+        # Not by its name either, when one folder here that is nobody's looks like it.
+        os.makedirs(os.path.join(root, self.THEIRS.upper()))
+        self.assertEqual(self.folder(media_type, root), self.THEIRS)
+        # An id settles it, and so does a folder with exactly that name.
+        self.assertEqual(self.folder(media_type, root, external_id=100), self.SECOND)
+        os.makedirs(os.path.join(root, self.THEIRS, 'Season 1'))
+        if media_type != 'movies':
+            unit = TitleFolders(self.db, media_type, root).settle(self.THEIRS, 'Season 01')
+            self.assertEqual(unit.dest_path, os.path.join(root, self.THEIRS, 'Season 1'))
+
+    @in_each_library
+    def test_an_id_decides_before_what_arrived_last(self, media_type, root):
+        self.arrives(media_type, 100, f"/remote/{media_type}/{self.THEIRS}")
+        folders = TitleFolders(self.db, media_type, root)
+        # One lookup answers for both ids, and the first answer does not stick.
+        self.assertEqual([folders.settle(self.THEIRS, external_id=i).folder_name
+                          for i in (900, 100, None)],
+                         [self.FIRST, self.SECOND, self.SECOND])
+
+    def test_a_name_that_stands_for_two_does_not_cost_the_others_their_folder(self):
+        self.library('tvshows')
+        self.arrives('tvshows', 900, f"/remote/one/{self.THEIRS}")
+        self.arrives('tvshows', 100, f"/remote/two/{self.THEIRS}")
+        self.write_local(ep('Test Show', 'Season 01', 'S01E01'))
+        service = self.service([(ep(name, 'Season 01', 'S01E01'), 10 * MB, 100)
+                                for name in (self.THEIRS, self.SERIES)])
+        with unittest.mock.patch('services.title_folders.os.listdir', side_effect=OSError):
+            names = {s['name']: s['local_name'] for s in service.tree('tvshows')['series']}
+        self.assertEqual(names[self.SERIES], 'Test Show')
+        self.assertEqual(names[self.THEIRS], self.THEIRS)
+
+    def test_a_plan_for_a_reused_folder_replaces_only_the_right_shows_file(self):
+        root = self.library('tvshows')
+        path = f"/remote/TV Shows/{self.THEIRS}"
+        self.arrives('tvshows', 900, path)
+        self.arrives('tvshows', 100, path)
+        for folder in (self.FIRST, self.SECOND):
+            self.write_local(ep(folder, 'Season 01', 'S01E01', group='OLD'), size=5 * MB)
+        service = self.service([(ep(self.THEIRS, 'Season 01', 'S01E01'), 20 * MB, 100)])
+        plan = service.plan('tvshows', 'sync_season', self.THEIRS, season_label='Season 01')
+        [unit] = service.store.peek_plan(plan['plan_id'])['exec']['units']
+        self.assertEqual(unit['dest_root'].rstrip('/'),
+                         os.path.join(root, self.SECOND, 'Season 01'))
+        self.assertEqual([os.path.basename(b['local_rel'])[:19] for b in unit['backups']],
+                         [self.SECOND])
+
+
 class _Clock:
     def __init__(self):
         self.now = 1000.0
@@ -587,9 +779,9 @@ class _Session:
 class FreshnessTests(unittest.TestCase):
     """Opening Explore checks the remote, without walking it on every open (2026-10-20)."""
 
-    SERIES = ExploreServiceTests.SERIES
-    setUp = ExploreServiceTests.setUp
-    write_local = ExploreServiceTests.write_local
+    SERIES = ExploreServiceCase.SERIES
+    setUp = ExploreServiceCase.setUp
+    write_local = ExploreServiceCase.write_local
 
     def walks(self):
         return len([c for c in self.ssh.commands if c.startswith('find ')])

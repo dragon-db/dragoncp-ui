@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, time as clock_time, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from env_flags import test_mode_enabled
 from services.storage import readers
 from services.storage.readers import Reading, percent_used
 import timeutil
@@ -152,11 +153,7 @@ class StorageMonitor:
         #: The zone reminder times are in. None: the media server's own.
         self.local_zone = local_zone
         if test_mode is None:
-            try:
-                from env_flags import test_mode_enabled
-                test_mode = test_mode_enabled()
-            except Exception:  # noqa: BLE001
-                test_mode = False
+            test_mode = test_mode_enabled()
         self.test_mode = bool(test_mode)
         self._lock = threading.Lock()
         self._last_manual: Optional[datetime] = None
@@ -171,19 +168,19 @@ class StorageMonitor:
     def _env(self, key: str, default: str = '') -> str:
         try:
             return (self.config.get(key, default) or default) if self.config else default
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unreadable reads as not set
             return default
 
     def _int(self, key: str, default: int) -> int:
         try:
             return int(self.settings.get_int(key, default))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the default is safe
             return default
 
     def alerts_enabled(self) -> bool:
         try:
             return bool(self.settings.get_bool('STORAGE_ALERTS_ENABLED', True))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unreadable keeps the alerts on
             return True
 
     def thresholds(self) -> Tuple[int, int]:
@@ -197,14 +194,14 @@ class StorageMonitor:
     def reminder_times(self) -> List[Tuple[int, int]]:
         try:
             text = self.settings.get('STORAGE_REMINDER_TIMES', '09:00,18:00')
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the default is safe
             text = '09:00,18:00'
         return parse_times(text)
 
     def muted(self) -> List[str]:
         try:
             text = self.settings.get('STORAGE_MUTED_DISKS', '') or ''
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - nothing muted
             text = ''
         return [part.strip() for part in text.split(',') if part.strip()]
 
@@ -578,7 +575,7 @@ class StorageMonitor:
     def _send_event(self, key: str, severity: str, title: str, summary: str,
                     fields: List[Tuple[str, str]], topic: str, detail: str) -> None:
         try:
-            from services.connectors.events import Event, Field, headline
+            from services.connectors.events import ALERTS_PAGE, Event, Field, headline
             notify = self._notify
             if notify is None:
                 from services.connectors import notify as default_notify
@@ -589,7 +586,9 @@ class StorageMonitor:
                 key=key, severity=severity, title=title, summary=summary,
                 fields=tuple(Field(name, value, inline=len(value) <= 40)
                              for name, value in fields if value),
-                author=headline(topic, detail)))
+                author=headline(topic, detail),
+                # Good news closes an alert; anything else opened one.
+                link_path='' if severity == 'success' else ALERTS_PAGE))
         except Exception:  # noqa: BLE001 - a message must never break the check
             log.exception('Could not announce %s', key)
 
@@ -633,7 +632,7 @@ class StorageMonitor:
             return
         try:
             self.socketio.emit('storage_changed', {})
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     # -------------------------------------------------------------- figures
@@ -781,6 +780,8 @@ class StorageMonitor:
 
     def restart_disk_api(self) -> Tuple[bool, str]:
         """Restart the disk API on the remote server, over the shared SSH session."""
+        if self.test_mode:
+            return False, 'Test mode: the disk API on the remote server was not restarted.'
         command = self._restart_command()
         if not self._env('DISK_API_ENDPOINT') or not command:
             return False, 'No disk API is configured.'
@@ -790,7 +791,11 @@ class StorageMonitor:
             manager = self.session.ensure()
         except Exception as error:  # noqa: BLE001
             return False, getattr(error, 'message', '') or str(error)
-        code, _out, err = manager.run_command(command, timeout=30)
+        # `systemctl --user` needs this address, and a session without a screen
+        # does not always have it.
+        code, _out, err = manager.run_command(
+            'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; ' + command,
+            timeout=30)
         if code != 0:
             return False, f"The restart failed on the remote server ({err or f'exit {code}'})."
         # The service needs a moment before it answers; read it again then.

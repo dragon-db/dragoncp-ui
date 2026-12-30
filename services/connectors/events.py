@@ -96,6 +96,10 @@ class Field:
     monospace: bool = False
 
 
+#: Where every open alert is listed. An alert has no page of its own.
+ALERTS_PAGE = '/notifications'
+
+
 @dataclass(frozen=True)
 class Event:
     """One thing that happened, described so any service could render it."""
@@ -111,8 +115,9 @@ class Event:
     #: Build it with `headline()`; every message uses the one scheme.
     author: str = ''
     thumbnail_url: Optional[str] = None
-    #: Where to send someone who clicks the announcement. Usually this app.
-    link_url: Optional[str] = None
+    #: The page of this app a click on the announcement opens, such as
+    #: `ALERTS_PAGE`. The service adds the app's address; empty is its front page.
+    link_path: str = ''
     accent: Optional[str] = None
     #: Free-form, never rendered — carried into the delivery log for tracing.
     context: Dict[str, Any] = field(default_factory=dict)
@@ -200,7 +205,7 @@ CATALOGUE: Tuple[EventType, ...] = (
     ),
     EventType(
         'autosync.blocked', 'Automatic sync refused',
-        'An automatic sync looked unsafe and stopped, waiting for a person.',
+        'The check before an automatic sync did not finish, so it waits for a person.',
         WARNING,
     ),
     EventType(
@@ -240,6 +245,13 @@ CATALOGUE: Tuple[EventType, ...] = (
         'A connected service stopped answering, so automatic sync fell back to '
         'the fixed timer. Sent once until it answers again.',
         WARNING,
+    ),
+    EventType(
+        'remote.login_refused', 'Remote server refused the login',
+        'The remote server refused DragonCP’s login, or its host key changed. '
+        'Nothing logs in and new syncs wait until someone presses Connect in '
+        'Settings → Remote server. One message while the alert is open.',
+        FAILURE,
     ),
     EventType(
         'scheduler.failing', 'Background job failing',

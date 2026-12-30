@@ -2,15 +2,8 @@
 
 Frontend client for DragonCP admin operations.
 
-Documentation for this app lives in the project documentation library:
-
-- [Frontend reference](../docs/reference/frontend.md) — architecture, routes,
-  components, hooks and stores
-- [Design system](../docs/reference/design-system.md) — visual conventions
-- [Frontend deployment](../docs/operations/frontend-deployment.md) — building
-  and running it in a container
-
-Start at [docs/README.md](../docs/README.md) for how the library is organised.
+What to know before changing it: [the frontend page](../docs/areas/frontend.md). The map of
+all pages is [docs/README.md](../docs/README.md).
 
 ## Working on it
 
@@ -25,5 +18,4 @@ npm run lint
 
 Reach for `serve:prod` when you are testing on a phone. A dev server page
 reloads itself whenever you switch back to the browser, because the dev client
-answers its dropped websocket with `location.reload()`. See
-[running.md](../docs/getting-started/running.md#do-not-open-the-dev-server-on-a-phone).
+answers its dropped websocket with `location.reload()`.

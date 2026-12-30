@@ -5,7 +5,6 @@ WebSocket event handlers for real-time communication with authentication
 """
 
 import logging
-import os
 import time
 import threading
 from datetime import datetime, timedelta
@@ -13,11 +12,9 @@ from typing import Any
 from flask import request, session
 from flask_socketio import join_room, leave_room, disconnect
 from auth import validate_websocket_token, websocket_identity_still_valid
-from env_flags import env_flag
 
 
 # WebSocket timeout configuration
-WEBSOCKET_TIMEOUT_MIN = 5 * 60    # 5 minutes minimum
 WEBSOCKET_TIMEOUT_MAX = 65 * 60   # 65 minutes maximum (5 minutes longer than max client timeout)
 WEBSOCKET_TIMEOUT_DEFAULT = 35 * 60  # 35 minutes default
 
@@ -89,10 +86,6 @@ cleanup_thread_lock = threading.Lock()
 
 logger = logging.getLogger('dragoncp.websocket')
 
-
-
-
-ALLOW_QUERY_TOKEN_AUTH = env_flag('ALLOW_QUERY_TOKEN_AUTH', default=False)
 
 
 def get_websocket_connection_count():
@@ -175,7 +168,7 @@ def _pop_connection_if_unchanged(session_id: str, stale_snapshot: dict,
     with websocket_connections_lock:
         current = websocket_connections.get(session_id)
         if identity_only:
-            identity_fields = ('account_id', 'token_version', 'auth_source')
+            identity_fields = ('account_id', 'token_version', 'auth_source', 'session')
             unchanged = current is not None and all(
                 current.get(field) == stale_snapshot.get(field)
                 for field in identity_fields
@@ -229,6 +222,32 @@ def get_websocket_timeout_for_session(session=None):
         return WEBSOCKET_TIMEOUT_DEFAULT
 
 
+def require_token_to_open(socketio):
+    """
+    Refuse a live connection that brings no good token, before it holds a thread.
+
+    Every open WebSocket keeps one of the server's few threads (8) for as long as
+    it lives, and the token inside the connect message is only read after that.
+    So a stranger with a handful of connections could stop the whole app. The
+    first request, which is an ordinary one, must carry the token in its
+    Authorization header; the browser moves to a WebSocket after it.
+
+    The connect message is checked as well, in `handle_connect`: this asks who may
+    open a connection, that one records whose it is.
+    """
+    engine = socketio.server.eio
+    open_it = engine.handlers['connect']
+
+    def checked(engine_id, environ):
+        header = environ.get('HTTP_AUTHORIZATION', '')
+        token = header[7:] if header.startswith('Bearer ') else ''
+        if not token or validate_websocket_token({'token': token}) is None:
+            return 'Sign in first'
+        return open_it(engine_id, environ)
+
+    engine.on('connect', checked)
+
+
 def register_websocket_handlers(socketio):
     """Register WebSocket event handlers with authentication"""
     global _socketio
@@ -240,12 +259,8 @@ def register_websocket_handlers(socketio):
         session_id = str(getattr(request, 'sid', ''))
         transport = request.args.get('transport', 'unknown')
         
-        # Validate authentication token
+        # The token comes in the message, never in the address, which gets logged.
         auth_data: dict[str, Any] | None = auth if isinstance(auth, dict) else None
-        if not auth_data and ALLOW_QUERY_TOKEN_AUTH:
-            query_token = request.args.get('token')
-            if query_token:
-                auth_data = {'token': query_token}
         if not auth_data:
             logger.warning(
                 'WebSocket connection rejected: sid=%s transport=%s reason=missing-auth-payload',
@@ -280,6 +295,7 @@ def register_websocket_handlers(socketio):
                 'account_id': identity.get('account_id'),
                 'token_version': identity.get('token_version', 0),
                 'auth_source': identity.get('source', 'env'),
+                'session': identity.get('session_id'),
                 'transport': transport,
                 'origin': request.headers.get('Origin', ''),
             }
@@ -342,10 +358,11 @@ def register_websocket_handlers(socketio):
             account_id = connection.get('account_id')
             token_version = connection.get('token_version', 0)
             auth_source = connection.get('auth_source', 'env')
+            signed_in_as = connection.get('session')
             username = connection.get('username', 'unknown')
             checked_snapshot = connection.copy()
 
-        if websocket_identity_still_valid(account_id, token_version, auth_source):
+        if websocket_identity_still_valid(account_id, token_version, auth_source, signed_in_as):
             return
 
         logger.info(
@@ -412,6 +429,7 @@ def register_websocket_handlers(socketio):
                     connection['account_id'] = identity.get('account_id')
                     connection['token_version'] = identity.get('token_version', 0)
                     connection['auth_source'] = identity.get('source', 'env')
+                    connection['session'] = identity.get('session_id')
                     connection['last_activity'] = datetime.now()
             logger.info('WebSocket re-authenticated: sid=%s user=%s', session_id[:8], username)
             return {'success': True, 'user': username}
@@ -437,6 +455,7 @@ def reap_stale_connections(socketio, current_time=None):
             connection_info.get('account_id'),
             connection_info.get('token_version', 0),
             connection_info.get('auth_source', 'env'),
+            connection_info.get('session'),
         ):
             logger.info(
                 'Closing WebSocket for revoked account: sid=%s user=%s',
@@ -510,16 +529,3 @@ def start_cleanup_thread(socketio):
 
     logger.info('Started WebSocket cleanup thread')
     return cleanup_thread
-
-
-def get_authenticated_connections():
-    """Get list of authenticated WebSocket connections"""
-    return {
-        sid: {
-            'username': info.get('username'),
-            'connected_at': info.get('connected_at').isoformat() if info.get('connected_at') else None,
-            'last_activity': info.get('last_activity').isoformat() if info.get('last_activity') else None,
-            'transport': info.get('transport'),
-        }
-        for sid, info in get_websocket_connection_snapshot().items()
-    }

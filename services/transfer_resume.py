@@ -62,6 +62,8 @@ import hashlib
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from services.sizes import size_words
+
 #: Where rsync keeps a file it was stopped in the middle of.
 PARTIAL_DIR = '.rsync-partial'
 #: Where those files wait to be the starting point of the next attempt.
@@ -411,17 +413,8 @@ def describe(files: List[ResumeFile]) -> str:
     total = sum(item.size for item in files)
     noun = 'file' if len(files) == 1 else 'files'
     return (f"Continuing {len(files)} half-copied {noun} from the earlier attempt "
-            f"({_human(total)} already here), before the rest. rsync reuses what matches, "
+            f"({size_words(total)} already here), before the rest. rsync reuses what matches, "
             f"fetches what is missing and checks each file against the remote one.")
-
-
-def _human(size: int) -> str:
-    value = float(size)
-    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
-        if value < 1000 or unit == 'TB':
-            return f"{value:.0f} {unit}" if unit == 'B' else f"{value:.1f} {unit}"
-        value /= 1000
-    return f"{size} B"
 
 
 def has_fragments(staging: str) -> bool:

@@ -9,6 +9,8 @@ This package is the SHELF: where things are, how they are named, and the index
 that lists them. Every move on to it or off it is the Backup Engine's
 (`services/backup_engine/`).
 
+Rules, reasons and where to start: `docs/areas/backup-engine.md`.
+
 Module map:
 
     identity.py   what a file IS: the movie or episode it belongs to

@@ -8,9 +8,9 @@ lists. No network, no disk, no clock of its own.
 
 The verdicts, in the order they are decided:
 
-  unread     something needed to judge it could not be read. Never pickable.
   private    a private-tracker torrent, or a torrent whose files a private
              torrent also seeds. Never pickable, whatever else is true.
+  unread     something needed to judge it could not be read. Never pickable.
   unchecked  a torrent whose tracker type is not known yet. Treated as private.
   busy       still arriving, being unpacked, changed in the last day, or
              Sonarr or Radarr is still handling it. Never pickable.
@@ -19,7 +19,9 @@ The verdicts, in the order they are decided:
   stuck      failed, in error, or unfinished with nothing arriving for a week.
   leftover   finished, more than a day old, and no library file uses it.
 
-Only `stuck` and `leftover` can be picked.
+Only `stuck` and `leftover` can be picked. With a measurement that could not
+read every folder, whatever would be library, stuck or leftover is `unread`: a
+name nobody saw may be the library's.
 
 Two torrents can seed the same files (a cross-seed, or a single episode that
 also sits inside a season pack). Each such torrent is given the files, so
@@ -58,6 +60,9 @@ DAY = 86400.0
 RECENT_SECONDS = DAY
 STALLED_SECONDS = 7 * DAY
 OLD_DAYS = 90
+
+_PARTLY_READ = ('Part of the remote folders could not be read in the last measurement, so '
+                'DragonCP cannot tell what uses it.')
 
 #: Titles named on one entry; the count is always whole.
 USED_BY_SHOWN = 3
@@ -308,7 +313,8 @@ def build(measure: Optional[Measure], reads: Dict[str, c.ClientRead],
             entry['_protected'] = True
         _settle(entry, library)
     for entry in entries.values():
-        _judge(entry, tracked, tracked_unread, now, measured_at, entries)
+        _judge(entry, tracked, tracked_unread, now, measured_at, entries,
+               partly=bool(measure and measure.unread))
     kept = [entry for entry in entries.values() if not entry['_drop']]
     if emptied is not None:
         emptied.extend(entry for entry in entries.values() if entry['_drop'])
@@ -372,7 +378,8 @@ def _used_words(entry: Dict[str, Any]) -> str:
 
 def _judge(entry: Dict[str, Any], tracked: Dict[str, Dict[str, Any]],
            tracked_unread: List[str], now: float, measured_at: Optional[float],
-           entries: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+           entries: Optional[Dict[str, Dict[str, Any]]] = None,
+           partly: bool = False) -> None:
     download = entry['_download'] or {}
     kind = entry['kind']
     client = entry['client_name']
@@ -385,6 +392,8 @@ def _judge(entry: Dict[str, Any], tracked: Dict[str, Dict[str, Any]],
         entry['age_days'] = max(0, int((now - reference) // DAY))
 
     def say(state: str, why: str) -> None:
+        if partly and (state in PICKABLE or state == LIBRARY):
+            state, why = UNREAD, _PARTLY_READ
         entry['state'] = state
         entry['why'] = why
         entry['can_pick'] = state in PICKABLE

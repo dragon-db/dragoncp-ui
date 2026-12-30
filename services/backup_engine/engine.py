@@ -102,8 +102,6 @@ class Handle:
         #: cannot be written is no reason to stop half-way: what could not be
         #: written is kept and tried again when the run closes.
         self.moving = False
-        #: Why something could not be written down, once that has happened.
-        self.trouble = ''
         self._unwritten: Dict[Tuple[str, Any], Tuple[Any, Dict[str, Any]]] = {}
 
     def _write(self, key: Tuple[str, Any], write, fields: Dict[str, Any]) -> None:
@@ -115,7 +113,6 @@ class Handle:
         except Exception as problem:  # noqa: BLE001 - raised again unless files are moving
             if not self.moving:
                 raise
-            self.trouble = str(problem)
             self._unwritten[key] = (write, fields)
             log.error('Backup run %s could not be written down: %s', self.id, problem)
 
@@ -617,7 +614,7 @@ class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
             return
         try:
             self.socketio.emit('backup_run_event', {'run_id': run_id, 'event': event})
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     # ----------------------------------------------------------------- reading
@@ -814,6 +811,17 @@ class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
             out['current_file'] = current['name']
             out['current'] = self.media_tools.probe('local', media_type,
                                                     current['library_path'])
+            if capture.get('library') != 'movies' and capture.get('kind') == 'slot':
+                # One file is read against one file. A kept double episode may
+                # stand for two in the library, and a restore swaps both.
+                others = [o['name'] for o in self.occupants(
+                              capture, os.path.dirname(current['path']))
+                          if o['is_media'] and o['name'] != current['name']]
+                if others:
+                    out['note'] = (f"The library has {len(others) + 1} videos for what this "
+                                   f"backup holds. It is compared with only one of them, "
+                                   f"{current['name']}. A restore would also replace "
+                                   f"{', '.join(others)}.")
         elif target and capture.get('kind') == 'slot':
             beside = [o['name'] for o in self.occupants(capture, os.path.dirname(target))
                       if o['is_media']]

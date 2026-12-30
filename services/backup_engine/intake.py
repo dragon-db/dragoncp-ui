@@ -27,7 +27,7 @@ import shutil
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from activity_log import record as activity
@@ -1914,7 +1914,7 @@ class IntakeMixin:
             return
         try:
             path = self.layout.absolute(row['capture_path'])
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - outside Backups: not ours to touch
             return
         state = self._folder_state_of(path)
         if state == UNKNOWN:

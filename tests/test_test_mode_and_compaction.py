@@ -58,8 +58,8 @@ class TestModeFlagTests(unittest.TestCase):
         stray strict comparison reintroduces it, and nothing else would notice.
         """
         offenders = []
-        for path in list(REPO_ROOT.glob('*.py')) + list(REPO_ROOT.glob('services/*.py')) \
-                + list(REPO_ROOT.glob('routes/*.py')) + list(REPO_ROOT.glob('models/*.py')):
+        for path in [*REPO_ROOT.glob('*.py'), *REPO_ROOT.glob('services/**/*.py'),
+                     *REPO_ROOT.glob('routes/**/*.py'), *REPO_ROOT.glob('models/**/*.py')]:
             for number, line in enumerate(path.read_text().splitlines(), 1):
                 if 'TEST_MODE' in line and '==' in line and 'env_flag' not in line:
                     offenders.append(f"{path.relative_to(REPO_ROOT)}:{number}: {line.strip()}")
@@ -117,6 +117,15 @@ class LogCompactionTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.logs_of("t1")), 50, "a report must not write")
+
+    def test_the_copy_it_takes_first_is_the_database_as_it_was(self):
+        self.add("t1", self.ticks(40))
+        self.assertEqual(self.run_script("--apply", "--backup").returncode, 0)
+        self.assertEqual(len(self.logs_of("t1")), 1)
+        copies = [name for name in os.listdir(self.tempdir.name) if "pre_log" in name]
+        self.assertEqual(len(copies), 1)
+        self.db_path = os.path.join(self.tempdir.name, copies[0])
+        self.assertEqual(len(self.logs_of("t1")), 40)
 
     def test_apply_collapses_progress_and_keeps_everything_else(self):
         self.add("t1", ["Starting rsync", *self.ticks(40), "sent 1,234 bytes", "done"])

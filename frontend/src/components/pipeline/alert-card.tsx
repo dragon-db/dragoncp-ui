@@ -193,6 +193,17 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
               );
             })}
 
+          {open && alert.kind === "login_refused" && (
+            <Link
+              to="/settings"
+              search={{ tab: "remote" }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-brand-hover hover:underline"
+            >
+              Open Settings
+              <IconArrowRight className="size-3.5" />
+            </Link>
+          )}
+
           {explore && (
             <Link
               to="/media/$type"
@@ -250,7 +261,7 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
         open={confirmAnyway}
         onOpenChange={setConfirmAnyway}
         title="Sync despite the safety check?"
-        description="The dry run said this sync could lose files. Going ahead copies it anyway, and anything rsync replaces is kept in the backup area."
+        description="The dry run did not finish, so nothing says what this sync would change. Going ahead copies the folder anyway; a file a new one replaces is kept in Backups."
         confirmLabel="Sync anyway"
         pending={act.isPending}
         onConfirm={() => run("sync_anyway")}

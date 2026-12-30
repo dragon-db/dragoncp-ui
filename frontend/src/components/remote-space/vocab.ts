@@ -9,6 +9,7 @@ export const STATE_LABEL: Record<ReviewState, string> = {
   airing: "Still airing",
   notlocal: "Not on the media server",
   titles: "Titles waiting",
+  seeding: "A torrent seeds these files",
   busy: "Busy",
 };
 

@@ -31,6 +31,8 @@ export interface ExploreSeriesSummary {
   counts: ExploreCounts;
   season_count: number;
   exists_locally: boolean;
+  /** Its folder here, when spelled differently. Absent from a result saved before this was sent. */
+  local_name?: string;
   remote_bytes: number;
   local_bytes: number;
   remote_mtime: number;
@@ -87,10 +89,6 @@ export interface ExploreEpisode {
   /** Its tracks were edited here (names tidied, subtitles removed). */
   local_edited?: boolean;
   absolute_number: number | null;
-}
-
-export interface ExploreSeries extends ExploreSeriesSummary {
-  seasons: ExploreSeason[];
 }
 
 /** The SSH session to the remote server, as Explore sees it. */

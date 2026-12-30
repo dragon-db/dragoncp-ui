@@ -32,7 +32,13 @@ _ORIGINAL_STDERR = sys.stderr
 _STD_STREAMS_REDIRECTED = False
 _ATEXIT_REGISTERED = False
 
-_SENSITIVE_MARKERS = ("SECRET", "PASSWORD", "TOKEN", "API_KEY", "WEBHOOK")
+# A name that holds one of these words, and its value: what stands in quotes, or
+# else the rest of the line, because a password can hold spaces.
+_SECRET_PATTERN = re.compile(
+    r"""(?i)(\b[A-Z0-9_]*(?:SECRET|PASSWORD|TOKEN|API_?KEY)[A-Z0-9_]*["']?\s*[:=]\s*)"""
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|.+$)""")
+# The end of a Discord webhook address is its password.
+_WEBHOOK_URL_PATTERN = re.compile(r"(?i)(/api/webhooks/\d+/)[A-Za-z0-9_\-]+")
 _AUTH_HEADER_PATTERN = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s]+")
 _BEARER_TOKEN_PATTERN = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+")
 _ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -200,15 +206,8 @@ def get_log_file_path() -> Path:
 
 
 def _sanitize_message(message: str) -> str:
-    sanitized = message
-
-    for marker in _SENSITIVE_MARKERS:
-        pattern = re.compile(rf"(?i)\b([A-Z0-9_]*{marker}[A-Z0-9_]*)\b(\s*[:=]\s*)(.+)$")
-        match = pattern.search(sanitized)
-        if match:
-            sanitized = f"{match.group(1)}{match.group(2)}<redacted>"
-            break
-
+    sanitized = _SECRET_PATTERN.sub(r"\1<redacted>", message)
+    sanitized = _WEBHOOK_URL_PATTERN.sub(r"\1<redacted>", sanitized)
     sanitized = _AUTH_HEADER_PATTERN.sub(r"\1<redacted>", sanitized)
     sanitized = _BEARER_TOKEN_PATTERN.sub(r"\1<redacted>", sanitized)
     return sanitized

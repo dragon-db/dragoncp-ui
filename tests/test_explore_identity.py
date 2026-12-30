@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from services.explore.identity import (
+    MEDIA_EXTENSIONS,
     EpisodeKey,
     is_ancillary_file,
     is_media_file,
@@ -20,6 +21,7 @@ from services.explore.identity import (
     season_number_from_folder,
     split_library_path,
 )
+from services.local_library import VIDEO_EXTENSIONS
 
 
 class SeasonFolderTests(unittest.TestCase):
@@ -175,6 +177,10 @@ class FileKindTests(unittest.TestCase):
         self.assertTrue(is_media_file('ep.mkv'))
         self.assertTrue(is_media_file('ep.MP4'))
         self.assertFalse(is_media_file('poster.jpg'))
+        # One list for the whole app: what Explore calls a video, the library does.
+        self.assertIs(VIDEO_EXTENSIONS, MEDIA_EXTENSIONS)
+        for name in ('ep.mpg', 'ep.mpeg', 'ep.flv', 'ep.webm', 'ep.m2ts'):
+            self.assertTrue(is_media_file(name), name)
         # The library holds ~2x as many .nfo/.jpg as episodes, so these must
         # never count towards a safety threshold.
         self.assertTrue(is_ancillary_file('ep.nfo'))

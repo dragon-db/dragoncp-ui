@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from services.explore.compare import (
-    IN_SYNC, LOCAL_ONLY, MISSING, NESTED, UPGRADED,
+    IN_SYNC, NESTED, UPGRADED,
     NEEDS_REPAIR, NO_INFO, OUT_OF_SYNC, PARTIAL_SYNC, SYNCED,
     compare_library,
 )
@@ -24,10 +24,11 @@ def ep(series, season_folder, code, quality='WEBDL-1080p', group='HONE'):
     return f"{series}/{season_folder}/{series} - {code} - Title [{quality}][{group}-Dragon DB].mkv"
 
 
-def build(media_type, remote_rows, local_rows, remote_dirs=None, local_dirs=None):
+def build(media_type, remote_rows, local_rows, remote_dirs=None, local_dirs=None,
+          folders_here=None):
     remote = StaticInventory(remote_rows, remote_dirs, side='remote').read(media_type, '/remote')
     local = StaticInventory(local_rows, local_dirs, side='local').read(media_type, '/local')
-    return compare_library(media_type, remote, local)
+    return compare_library(media_type, remote, local, folders_here)
 
 
 class SeasonPairingTests(unittest.TestCase):
@@ -54,6 +55,57 @@ class SeasonPairingTests(unittest.TestCase):
         self.assertEqual(len(series.seasons), 1)
         self.assertEqual(series.seasons[0].season, 0)
         self.assertEqual(series.status, SYNCED)
+
+
+class EveryLocalPlaceTests(unittest.TestCase):
+    """An episode counts as here from wherever it is in its title's folder."""
+
+    REMOTE = [(ep('Example Show', 'Season 01', f'S01E0{i}'), 2 * GB, 100) for i in (1, 2, 3)]
+
+    def test_two_folders_here_for_one_season_both_count(self):
+        series = build('tvshows', self.REMOTE,
+                       [(ep('Example Show', 'Season 1', 'S01E01'), 2 * GB, 90),
+                        (ep('Example Show', 'Season 1', 'S01E02'), 2 * GB, 90),
+                        (ep('Example Show', 'Season 01', 'S01E03'), 2 * GB, 90)],
+                       ).find('Example Show')
+        self.assertEqual(len(series.seasons), 1)
+        season = series.seasons[0]
+        self.assertEqual(season.counts.in_sync, 3)
+        self.assertEqual(season.counts.missing, 0)
+        self.assertEqual(season.status, SYNCED)
+        # New files go to the folder spelled like the remote's; both are named.
+        self.assertEqual(season.local_folder, 'Season 01')
+        self.assertEqual(season.odd_folders, ['Season 1'])
+
+    def test_an_episode_loose_in_the_show_folder_is_here(self):
+        loose = ep('Example Show', 'Season 01', 'S01E03').replace('/Season 01/', '/')
+        series = build('tvshows', self.REMOTE,
+                       [(ep('Example Show', 'Season 01', 'S01E01'), 2 * GB, 90),
+                        (ep('Example Show', 'Season 01', 'S01E02'), 2 * GB, 90),
+                        (loose, 2 * GB, 90)]).find('Example Show')
+        season = series.seasons[0]
+        self.assertEqual(season.counts.in_sync, 3)
+        self.assertEqual(season.counts.missing, 0)
+        self.assertEqual(season.misplaced, [])
+
+    def test_a_season_that_is_only_loose_here_is_not_missing(self):
+        loose = [(rel.replace('/Season 01/', '/'), size, 90) for rel, size, _ in self.REMOTE]
+        season = build('tvshows', self.REMOTE, loose).find('Example Show').seasons[0]
+        self.assertEqual(season.counts.in_sync, 3)
+        self.assertIsNone(season.local_folder)
+
+
+class OtherSpellingTests(unittest.TestCase):
+    def test_a_title_spelled_differently_here_is_one_title(self):
+        diff = build('tvshows',
+                     [(ep('Example Show (2019)', 'Season 01', 'S01E01'), 2 * GB, 100)],
+                     [(ep('Example Show', 'Season 01', 'S01E01'), 2 * GB, 100)],
+                     folders_here={'Example Show (2019)': 'Example Show'})
+        self.assertEqual([s.series for s in diff.series], ['Example Show (2019)'])
+        series = diff.series[0]
+        self.assertEqual(series.status, SYNCED)
+        self.assertTrue(series.exists_locally)
+        self.assertEqual(series.to_dict()['local_name'], 'Example Show')
 
 
 class NumberFirstTitleTests(unittest.TestCase):
@@ -178,6 +230,21 @@ class MovieTests(unittest.TestCase):
         self.assertEqual(season.counts.upgraded, 1)
         self.assertEqual(season.counts.missing, 0)
         self.assertEqual(season.counts.local_only, 0)
+
+    def test_a_renamed_film_of_the_same_size_is_not_an_upgrade(self):
+        folder = 'Example Movie (2025)'
+        remote = [(f'{folder}/{folder} Remux-2160p [NEW-Dragon DB].mkv', 20 * GB, 200)]
+        old = f'{folder} Bluray-2160p [NEW-Dragon DB].mkv'
+
+        season = build('movies', remote, [(f'{folder}/{old}', 20 * GB, 100)]).find(folder).seasons[0]
+        self.assertEqual(season.status, SYNCED)
+        self.assertEqual(season.counts.upgraded, 0)
+        self.assertTrue(season.episodes[0].renamed)
+
+        # Under its old name in a nested folder, it still needs Repair.
+        season = build('movies', remote,
+                       [(f'{folder}/{old}/{old}', 20 * GB, 100)]).find(folder).seasons[0]
+        self.assertEqual(season.episodes[0].label, NESTED)
 
     def test_missing_movie_is_a_download(self):
         diff = build(

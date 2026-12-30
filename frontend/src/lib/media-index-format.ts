@@ -40,7 +40,7 @@ export function tmdbUrl(kind: "movie" | "tv" | null | undefined, id: number | nu
 }
 
 /**
- * "7.19 TB" as a number and a unit, so the unit can sit smaller. Two decimals
+ * "1.23 TB" as a number and a unit, so the unit can sit smaller. Two decimals
  * under 10, so the per-library tiles add up to the total.
  */
 export function sizeParts(bytes: number | null | undefined): [string, string] {

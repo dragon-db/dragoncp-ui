@@ -336,6 +336,18 @@ class ScannerTests(ScannerTestCase):
         self.assertEqual(result['started'], 2)
         self.assertEqual(result['already_on_its_way'], MAX_NEW_RUNS_PER_SCAN)
 
+    def test_nothing_starts_when_the_count_of_tries_cannot_be_read(self):
+        self.library.items = [show()]
+        self.arr.records = [imported()]
+        with self.db.get_connection() as conn:
+            conn.execute('ALTER TABLE sweep_finding RENAME TO sweep_finding_gone')
+            conn.commit()
+        before = self.scanner._last_scan_at('sonarr')
+        with self.assertLogs('dragoncp.auto_scanner', 'ERROR'):
+            result = self.scan()
+        self.assertEqual((result['started'], result['held_back']), (0, 1))
+        self.assertEqual(self.scanner._last_scan_at('sonarr'), before)
+
     def test_a_gap_tried_twice_waits_for_a_person(self):
         self.library.items = [show(seasons=[
             {'season_number': 1, 'episode_file_count': 10, 'files_here': 8,
@@ -365,6 +377,13 @@ class ScannerTests(ScannerTestCase):
         self.arr.check_service = lambda: CheckResult(True, 'Connected to Sonarr 4')
         result = self.scan()
         self.assertTrue(result['ok'], result.get('summary'))
+
+    def test_sync_one_refuses_a_title_whose_folder_here_is_in_doubt(self):
+        self.library.items = [dict(show(present=False), sync_state='unknown',
+                                   state_reason='Cannot tell which.')]
+        result = self.scanner.sync_one('sonarr', '900001')
+        self.assertEqual(result, {'success': False, 'error': 'Cannot tell which.'})
+        self.assertEqual(self.store.list(limit=10), [])
 
     def test_sync_one_fetches_every_short_season_on_request(self):
         self.library.items = [show(seasons=[

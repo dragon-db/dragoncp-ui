@@ -16,8 +16,9 @@ current address in order to configure it, and it is admin-only like the rest.
 
 from flask import Blueprint, jsonify, request
 
-from activity_log import record, record_failure
+from activity_log import record, record_failure, record_refusal
 from auth import require_auth
+from env_flags import test_mode_enabled
 from services.remote_daemon import RemoteDaemonError
 
 remote_daemon_bp = Blueprint('remote_daemon', __name__)
@@ -39,6 +40,11 @@ def _unavailable():
     }), 503
 
 
+#: What the test instance may not do. There is one transfer server, and
+#: production copies through it.
+NOT_IN_TEST_MODE = frozenset({'install', 'uninstall', 'stop', 'restart', 'rotate_password'})
+
+
 def _action(name: str, summary: str, run):
     """
     Run one control action and report it the same way every time.
@@ -49,6 +55,11 @@ def _action(name: str, summary: str, run):
     """
     if remote_daemon_service is None:
         return _unavailable()
+    if name in NOT_IN_TEST_MODE and test_mode_enabled():
+        message = ('This is the test instance, and production uses this transfer server. '
+                   'Do it from production.')
+        record_refusal(f'remote_transfer.{name}', f"{summary}: refused in test mode")
+        return jsonify({'status': 'error', 'message': message}), 409
     try:
         ok, message = run()
     except RemoteDaemonError as error:

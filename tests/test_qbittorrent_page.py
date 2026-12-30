@@ -21,6 +21,7 @@ Every name is made up.
 import json
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -545,6 +546,64 @@ class PageTests(base.ServiceTests):
         self.assertIn('library folder', refused.exception.message)
         self.assertEqual(self.qbit.removed, [])
         self.assertTrue(os.path.exists(f"{inside}/s.mkv"))
+
+    def test_a_cleanup_cannot_start_while_a_torrent_is_being_deleted(self):
+        shown = self.page()
+        jobs, running, started = shown.downloads.jobs, [], threading.Event()
+
+        def cleanup():
+            started.set()
+            with shown.downloads._lock:             # what every cleanup starts under
+                running.append(list(self.qbit.removed))
+        other = threading.Thread(target=cleanup)
+        remove = self.qbit.remove
+
+        def slow(hashes, delete_files=True):
+            other.start()
+            started.wait(5)
+            other.join(0.2)
+            self.assertEqual(running, [])
+            return remove(hashes, delete_files)
+        self.qbit.remove = slow
+        shown.delete(PUBLIC, True)
+        other.join(5)
+        self.assertEqual(running, [[PUBLIC]])
+        self.assertIsNone(jobs.running_job())
+
+    def test_a_delete_waits_for_a_cleanup_that_is_starting(self):
+        shown = self.page()
+        refused = []
+
+        def press():
+            try:
+                shown.delete(PUBLIC, True)
+            except Refused as why:
+                refused.append(why.message)
+        with shown.downloads._lock:
+            other = threading.Thread(target=press)
+            other.start()
+            other.join(0.2)
+            self.assertEqual((refused, self.qbit.removed), ([], []))
+            shown.downloads.jobs.create_job(
+                {'job_id': 'library-run', 'status': 'running', 'items': []})
+        other.join(5)
+        self.assertIn('cleanup is running', refused[0])
+        self.assertEqual(self.qbit.removed, [])
+
+    def test_a_delete_qbittorrent_did_not_confirm_is_said_and_recorded_as_that(self):
+        shown = self.page()
+        remove = self.qbit.remove
+
+        def remove_and_go(hashes, delete_files=True):
+            done = remove(hashes, delete_files)
+            self.qbit.down = True
+            return done
+        self.qbit.remove = remove_and_go
+        with self.assertRaises(Refused) as refused:
+            shown.delete(PUBLIC, False)
+        self.assertIn('not confirmed: qBittorrent did not answer', refused.exception.message)
+        self.assertEqual([summary for _kind, summary in self.recorded],
+                         ['Removing Old.Public from qBittorrent was not confirmed'])
 
     def test_nothing_is_deleted_while_a_remote_cleanup_runs(self):
         shown = self.page()

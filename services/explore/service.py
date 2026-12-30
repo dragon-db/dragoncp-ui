@@ -20,6 +20,8 @@ import logging
 import os
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -37,6 +39,7 @@ from . import planner
 from . import repair as repair_mod
 from services.backup_engine import stages as backup_stages
 from services.media_files import recorder as media_files_recorder
+from services.title_folders import TitleFolders
 from .executor import ExploreExecutor, build_execution_spec
 from .inventory import LocalInventory, RemoteInventory
 from .store import ExploreStore
@@ -49,6 +52,9 @@ REMOTE_KEYS = {'movies': 'MOVIE_PATH', 'tvshows': 'TVSHOW_PATH', 'anime': 'ANIME
 LOCAL_KEYS = {'movies': 'MOVIE_DEST_PATH', 'tvshows': 'TVSHOW_DEST_PATH', 'anime': 'ANIME_DEST_PATH'}
 
 LABELS = {'movies': 'Movies', 'tvshows': 'TV Shows', 'anime': 'Anime'}
+
+#: What a season of a saved plan must have before it is run (`ExploreExecutor`).
+PLAN_UNIT_KEYS = {'folder_name', 'source_root', 'dest_root', 'mode', 'transfers'}
 
 #: Seconds one walk of a remote library answers for, when nothing was imported
 #: into it since (operator, 2026-10-20: 2 minutes).
@@ -76,17 +82,6 @@ class _RemoteRead:
     at: float               # monotonic, for ages
     checked_at: str         # what the page shows, in the snapshot's own format
     imports_seen: int       # the newest import webhook id at the time
-
-
-class _SeasonSelection:
-    """
-    The seasons someone ticked, standing in for a series when the safety checks
-    run. Only `seasons` is read there, and it means the same thing for a subset
-    as for the whole.
-    """
-
-    def __init__(self, seasons):
-        self.seasons = list(seasons)
 
 
 class ExploreError(Exception):
@@ -260,7 +255,8 @@ class ExploreService:
         read, walked = self._read_remote(media_type, remote_root, max_age)
         local = LocalInventory().read(media_type, local_root)
         self._mark_edited(media_type, local)
-        diff = cmp.compare_library(media_type, read.inventory, local)
+        diff = cmp.compare_library(media_type, read.inventory, local,
+                                   self._folders_here(media_type, read.inventory, local))
         if walked:
             self.store.save_snapshot(
                 media_type, 'library',
@@ -269,9 +265,31 @@ class ExploreService:
             )
         return diff, read, walked
 
-    def compare(self, media_type: str) -> cmp.LibraryDiff:
-        """Fresh comparison of a whole library. One ssh round trip, always."""
-        return self._diff(media_type, max_age=0)[0]
+    def _folders_here(self, media_type: str, remote, local) -> Dict[str, str]:
+        """
+        The local folder of each remote title that is spelled differently here,
+        found the way a webhook's sync finds it.
+
+        A folder with the remote name is always that title's, so only titles
+        without one are looked up, and a folder two titles would share is
+        given to neither.
+        """
+        ours, theirs = set(local.series_names()), set(remote.series_names())
+        if not theirs - ours:
+            return {}
+        found: Dict[str, str] = {}
+        try:
+            folders = TitleFolders(self.db, media_type, local.root)
+            for name in sorted(theirs - ours):
+                folder = folders.settle(name, taken=theirs).folder_name
+                if folder in ours - theirs:
+                    found[name] = folder
+        except Exception:  # noqa: BLE001 - the page still works by exact name
+            log.exception('Could not look for titles with another folder name here')
+            return {}
+        shared = {folder for folder in found.values()
+                  if list(found.values()).count(folder) > 1}
+        return {name: folder for name, folder in found.items() if folder not in shared}
 
     def tree(self, media_type: str, refresh: bool = False, check: Optional[str] = None) -> Dict:
         """The series list.
@@ -378,18 +396,13 @@ class ExploreService:
                     series, remote_root, local_root) -> Dict:
         if operation == planner.SYNC_SERIES:
             plan = planner.plan_series_sync(media_type, series, remote_root, local_root)
-            scope = series
-            season_name = None
+            seasons = series.seasons
         elif operation == planner.SYNC_SEASONS:
             if not season_labels:
                 raise ExploreError('Pick at least one season', 400)
             seasons = [self._find_season(series, label) for label in season_labels]
             plan = planner.plan_seasons_sync(
                 media_type, series, seasons, remote_root, local_root)
-            scope = _SeasonSelection(seasons)
-            # The transfer is scoped to the series folder, because the file
-            # list spans seasons. Naming one of them would be a lie.
-            season_name = None
         elif operation in (planner.SYNC_SEASON, planner.DOWNLOAD, planner.REPLACE):
             if media_type == 'movies':
                 season = series.seasons[0] if series.seasons else None
@@ -411,12 +424,14 @@ class ExploreService:
             else:
                 plan = planner.plan_replace(media_type, series, season,
                                             remote_root, local_root, codes or [])
-            scope = season
-            season_name = season.local_folder or season.remote_folder
+            seasons = [season]
         else:
             raise ExploreError(f"Unknown operation '{operation}'", 400)
 
-        planner.evaluate(plan, duplicate_codes=self._duplicate_codes(scope))
+        planner.add_warnings(
+            plan, series, seasons,
+            codes=codes or [] if operation in (planner.DOWNLOAD, planner.REPLACE) else None)
+        planner.evaluate(plan)
 
         # SECURITY: the destination must resolve inside the configured local
         # library before this plan is ever offered for approval.
@@ -432,21 +447,19 @@ class ExploreService:
         payload['requires_override'] = not plan.safe
         return payload
 
-    @staticmethod
-    def _duplicate_codes(scope) -> List[str]:
-        """Episodes that match more than one local file — never guessed at."""
-        # A season has no `seasons` attribute and stands in for itself. A series
-        # with an empty season list is still a series: falling back to [scope]
-        # there would look for episodes on an object that has none.
-        seasons = getattr(scope, 'seasons', None)
-        if seasons is None:
-            seasons = [scope]
-        seen: Dict[str, int] = {}
-        for season in seasons:
-            for episode in season.episodes:
-                if episode.label in (cmp.UPGRADED, cmp.IN_SYNC, cmp.NESTED) and episode.key:
-                    seen[str(episode.key)] = seen.get(str(episode.key), 0) + 1
-        return [code for code, count in seen.items() if count > 1]
+    def _saved_plan(self, plan_id: str) -> Dict:
+        """A plan that can still be used, read without spending it."""
+        record = self.store.peek_plan(plan_id)
+        if not record:
+            raise ExploreError(
+                'That plan has expired or was already used. Re-check and try again.', 409)
+        if not all(unit.keys() >= PLAN_UNIT_KEYS for unit in record['exec'].get('units') or []):
+            # Saved by another version, minutes before an update. All or nothing:
+            # one season of it must not start while the next one cannot.
+            raise ExploreError(
+                'This plan was made before DragonCP was updated, so nothing was started. '
+                'Close it, make the plan again and review the new one.', 409)
+        return record
 
     # ---- rehearsal --------------------------------------------------------
 
@@ -460,15 +473,11 @@ class ExploreService:
         because the plan is one review however many runs it becomes.
 
         The plan stays executable afterwards: rehearsing an operation must not
-        be the thing that stops you performing it. Backups never reach rsync —
-        the plan moves a replaced file aside itself before the transfer starts
-        — so they are folded in from the plan and labelled as such.
+        be the thing that stops you performing it. rsync never sees the replaced
+        files, which the Backup Engine moves after the copy, so they are folded
+        in from the plan and labelled as such.
         """
-        record = self.store.peek_plan(plan_id)
-        if not record:
-            raise ExploreError(
-                'That plan has expired or was already used. Re-check and try again.', 409)
-
+        record = self._saved_plan(plan_id)
         units = record['exec'].get('units') or []
         report = dryrun.DryRunReport()
         # Several seasons can hold a file of the same name, so the season is
@@ -585,11 +594,7 @@ class ExploreService:
         # Check first, claim second. Claiming up front spent the plan on every
         # rejected request, so mistyping the confirmation left nothing to
         # confirm — the retry met "expired or already used" instead.
-        record = self.store.peek_plan(plan_id)
-        if not record:
-            raise ExploreError(
-                'That plan has expired or was already used. Re-check and try again.', 409)
-
+        record = self._saved_plan(plan_id)
         if not any(unit.get('transfers') for unit in record['exec'].get('units') or []):
             # Nothing is missing and nothing changed. Files kept only here are
             # not work for a plan, so there is nothing to start.
@@ -631,16 +636,9 @@ class ExploreService:
 
     # ---- repair -----------------------------------------------------------
 
-    def _repair_entries(self, media_type: str, folder: str,
-                        season_label: Optional[str]) -> Tuple[str, List, str]:
-        """
-        The local files for one series or season, and a name for that scope.
-
-        Local only — a repair never asks the remote anything, so it works with
-        the browse session down. That matters: the files it fixes are invisible
-        to the media server right now, and waiting on SSH to move a file that
-        never leaves the local disk would be a made-up dependency.
-        """
+    def _repair_root(self, media_type: str, folder: str,
+                     season_label: Optional[str]) -> str:
+        """The library's folder here, once the names asked for are known to be valid."""
         if media_type not in MEDIA_TYPES:
             raise ExploreError(f"Unknown library '{media_type}'", 404)
         if not validate_path_component(folder):
@@ -651,7 +649,19 @@ class ExploreService:
         local_root = self.config.get(LOCAL_KEYS[media_type])
         if not local_root:
             raise ExploreError(f"No local path configured for {LABELS[media_type]}", 409)
+        return local_root
 
+    def _repair_entries(self, media_type: str, folder: str,
+                        season_label: Optional[str]) -> Tuple[str, List, str]:
+        """
+        The local files for one series or season, and a name for that scope.
+
+        Local only — a repair never asks the remote anything, so it works with
+        the browse session down. That matters: the files it fixes are invisible
+        to the media server right now, and waiting on SSH to move a file that
+        never leaves the local disk would be a made-up dependency.
+        """
+        local_root = self._repair_root(media_type, folder, season_label)
         local = LocalInventory().read(media_type, local_root)
         if not local.exists:
             raise ExploreError(local.error or 'Could not read the local library', 502)
@@ -687,11 +697,43 @@ class ExploreService:
         the caller does supply, and it only ever selects between two copies the
         server itself found.
         """
-        local_root, entries, scope = self._repair_entries(media_type, folder, season_label)
+        local_root = self._repair_root(media_type, folder, season_label)
 
         blocker = self._repair_blocker(media_type, folder)
         if blocker:
             raise ExploreError(blocker, 409)
+
+        with self._folder_held(os.path.join(local_root, folder), folder):
+            return self._repair_held(media_type, folder, season_label, decisions)
+
+    @contextmanager
+    def _folder_held(self, path: str, title: str):
+        """
+        Keep syncs out of this title while a repair moves files in it. One that
+        arrives meanwhile waits in the queue and starts when the hold ends.
+        """
+        queue = getattr(self.coordinator, 'queue_manager', None)
+        if queue is None:
+            yield
+            return
+        hold_id = f'repair_{uuid.uuid4().hex[:12]}'
+        held, _by = queue.hold_folder(hold_id, path)
+        if not held:
+            raise ExploreError(
+                f"Something else is writing to {title} right now. Repair moves files "
+                'inside that folder, so try again when it has finished.', 409)
+        try:
+            yield
+        finally:
+            try:
+                queue.unregister_transfer(hold_id, path)
+            except Exception:  # noqa: BLE001 - a stuck hold is cleared at the next start
+                log.exception('Could not release the folder held for a repair')
+
+    def _repair_held(self, media_type: str, folder: str, season_label: Optional[str],
+                     decisions: Optional[Dict[str, str]]) -> Dict:
+        """The repair itself, on the disk as it is once nothing else can write there."""
+        local_root, entries, scope = self._repair_entries(media_type, folder, season_label)
 
         plan = repair_mod.plan_repair(media_type, local_root, entries, scope)
         if not plan.actions:

@@ -12,7 +12,7 @@ import {
   type FixOutcome,
   type IndexResult,
 } from "@/lib/media-file-types";
-import { LIBRARY_LABEL, LIBRARY_ORDER, plural } from "@/lib/media-index-format";
+import { LIBRARY_ORDER, plural } from "@/lib/media-index-format";
 import type { SplitShow, TitlesOverview } from "@/lib/media-title-types";
 
 export interface FileTask {
@@ -377,8 +377,4 @@ export function seasonsSentence(items: MoveItem[]): string {
   return keys.length === 1
     ? `all in ${keys[0]}`
     : keys.map((key) => `${counts.get(key)} in ${key}`).join(", ");
-}
-
-export function libraryWord(library: FileLibrary): string {
-  return LIBRARY_LABEL[library];
 }

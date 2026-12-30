@@ -1,28 +1,17 @@
 # DragonCP Web UI
 
-A modern, mobile-friendly web interface for the DragonCP media transfer script. This web UI provides the same functionality as the dragoncp.sh bash script but with an intuitive graphical interface that works on desktop and mobile devices.
+DragonCP copies new films and episodes from a rented remote server, where they
+are downloaded, to the media server at home, where Jellyfin plays them. It runs
+by itself from Sonarr and Radarr webhooks and keeps a record of every file.
 
-## Project Scope (Current)
+Private software for one to three admins on one installation. Start with
+[what DragonCP is for](docs/architecture/purpose.md): the two servers, the rules
+that must hold, and the words used everywhere else.
 
-DragonCP is currently an **admin operations dashboard**, not an end-user product.
+## Access
 
-- Intended operators: small trusted admin team (typically 1-3 admins)
-- No end-user account model
-- No multi-tenant permission model
-- No user-facing self-service workflows
-
-As of March 3, 2026, scope remains admin-only.
-
-## Network Exposure Model (Current)
-
-- Preferred: keep backend (`/api` + Socket.IO) on trusted network only (localhost/LAN/Tailscale/VPN).
-- No reverse proxy is required for the normal deployment model.
-- If React UI is internet-reachable, admin actions still require secure access to backend API and socket endpoints.
-- Intended public ingress endpoints are webhook receivers only:
-  - `POST /api/webhook/movies`
-  - `POST /api/webhook/series`
-  - `POST /api/webhook/anime`
-- Do not expose full admin API surface publicly without additional network controls and strict auth hardening.
+- The whole app is behind its own sign-in.
+- Sonarr and Radarr reach the webhook receivers over the private network only.
 
 ## Features
 
@@ -45,35 +34,18 @@ As of March 3, 2026, scope remains admin-only.
 
 ## Documentation
 
-All documentation lives in [`docs/`](docs/). Two entry points:
+The docs are written for the AI agents that develop this app.
 
-- **[docs/README.md](docs/README.md)** — how to explore the docs, and the
-  standard to follow when adding to them.
-- **[docs/INDEX.md](docs/INDEX.md)** — the catalogue: every document, with a
-  one-line summary and the known coverage gaps.
+- [What DragonCP is for](docs/architecture/purpose.md): the two servers and the
+  rules no change may break.
+- [The map](docs/README.md): one short page for each part of the app.
+- [The rules for every coding agent](AGENTS.md), and [the standard](docs/STANDARD.md) for
+  docs and comments.
 
-Common starting points:
+Every check in one command: `venv/bin/python scripts/check.py`. Releases, the test
+instance and going back: [deploy](docs/operations/deploy.md).
 
-| I want to... | Read |
-|---|---|
-| Install and run it | [Installation](docs/getting-started/installation.md) |
-| Configure it | [Configuration](docs/reference/configuration.md) |
-| Understand how a sync works | [System overview](docs/architecture/system-overview.md) |
-| Work on transfers | [Transfers](docs/features/transfers/README.md) |
-| Call the API | [API reference](docs/reference/api.md) |
-| Deploy it | [Runtime and deployment](docs/operations/runtime-and-deployment.md) |
-| Fix something broken | [Troubleshooting](docs/operations/troubleshooting.md) |
+## For whom
 
-## Quick Start
-
-See [Installation](docs/getting-started/installation.md) for prerequisites and
-the full procedure, and [Usage](docs/getting-started/usage.md) for a walkthrough
-of the main flows.
-
-Development and test runs use `TEST_MODE=1 ./start.sh`, which keeps rsync in
-dry-run. Production runs under systemd and gunicorn — see
-[Runtime and deployment](docs/operations/runtime-and-deployment.md).
-
-## License
-
-This project is part of the DragonCP media management system and is specifically designed to work with the DragonDB management system. This application is optimized for DragonDB's custom setup and directory structure, and may not work correctly with other custom media management configurations. The application is intended for use with DragonDB's specific media organization and transfer workflows.
+Written for one installation and its own folder layout. It is not made to be installed
+anywhere else, and nothing in it is kept for that.

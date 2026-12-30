@@ -6,7 +6,6 @@ Main orchestrator that coordinates transfer, backup, webhook, and notification s
 
 import os
 import time
-import json
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -17,6 +16,7 @@ from env_flags import test_mode_enabled
 # Import services
 from services.backups import BackupsService
 from services.backups.layout import BackupFolderGone, BackupPathNotConfigured
+from services import transfer_resume
 from services.transfer_service import TransferService
 from services.notification_service import NotificationService
 from services.webhook_service import WebhookService
@@ -30,7 +30,7 @@ from services.backup_engine.intake import WATCHED as LEFT_WATCHED
 from models.alert import AlertStore
 from models.sync_run import SyncRunStore
 from models.backup_run import BackupRunStore
-from services.sync_logger import log_sync, log_validation, log_state_change
+from services.sync_logger import log_sync
 from services.queue_manager import QueueManager
 from services.path_service import PathService
 from services.settings_service import SettingsService
@@ -53,7 +53,7 @@ class TransferCoordinator:
     """Main coordinator that orchestrates all transfer-related operations"""
     
     def __init__(self, config, db_manager, socketio=None):
-        print(f"🔄 Initializing TransferCoordinator")
+        print("🔄 Initializing TransferCoordinator")
         self.config = config
         self.db = db_manager
         self.socketio = socketio
@@ -100,7 +100,7 @@ class TransferCoordinator:
         self.transfer_service = TransferService(config, db_manager, self.transfer_model, socketio, self.queue_manager,
                                                 remote_daemon=self.remote_daemon)
         self.notification_service = NotificationService(config, self.settings_service, self.transfer_model, self.webhook_model, self.series_webhook_model)
-        self.webhook_service = WebhookService(config, self.webhook_model, self.series_webhook_model, self)
+        self.webhook_service = WebhookService(config, self.webhook_model, self.series_webhook_model)
 
         # The title index: one row per film or series, keyed by the identifier
         # the service will not change. Built here so the engine, the webhook
@@ -122,7 +122,7 @@ class TransferCoordinator:
 
         # The scheduled auto-scanner — what a webhook never delivered — and the
         # scheduler that runs it. One scheduler for everything DragonCP does on
-        # a clock; this release gives it the Sonarr and Radarr auto-scanners.
+        # a clock; `app.py` registers the jobs of the services it builds.
         self.auto_scanner = AutoScanner(db_manager, self.media_index, self.sync_engine,
                                         config, alerts=self.alerts)
         self.scheduler = SchedulerService(db_manager, alerts=self.alerts)
@@ -143,7 +143,7 @@ class TransferCoordinator:
         self._op_locks: Dict[str, threading.Lock] = {}
         self._op_guard = threading.Lock()
 
-        print(f"✅ TransferCoordinator initialized")
+        print("✅ TransferCoordinator initialized")
 
         # Clean up stale transfer tracking before resuming. Nothing is started
         # here: the sync engine first looks at what the restart interrupted
@@ -218,26 +218,26 @@ class TransferCoordinator:
         extra_fields is merged into the transfer row on whichever path it takes
         (running, path-queued or slot-queued). Explore uses it to attach the
         approved file list, so a promoted or restarted run rebuilds the same
-        command instead of falling back to a whole-directory mirror.
+        command instead of falling back to a copy of the whole folder.
 
         Returns tuple of (success, status_code)
         """
         extra_fields = extra_fields or {}
         
-        log_sync("TransferCoordinator", f"start_transfer() called", 
+        log_sync("TransferCoordinator", "start_transfer() called",
                 icon="🎯", transfer_id=transfer_id)
         log_sync("TransferCoordinator", f"dest_path: {dest_path}", 
                 icon="📁", transfer_id=transfer_id, indent=1)
         
         # STRICT VALIDATION: Check for duplicate destination BEFORE creating transfer
-        log_sync("TransferCoordinator", f"Checking for duplicate destination...", 
+        log_sync("TransferCoordinator", "Checking for duplicate destination...",
                 icon="🔍", transfer_id=transfer_id)
         is_duplicate, existing_transfer_id = self.queue_manager.check_duplicate_destination(dest_path, transfer_id)
         log_sync("TransferCoordinator", f"is_duplicate={is_duplicate}, existing={existing_transfer_id}", 
                 icon="📋", transfer_id=transfer_id, indent=1)
         
         if is_duplicate:
-            print(f"🚫 PATH CONFLICT DETECTED - QUEUING!")
+            print("🚫 PATH CONFLICT DETECTED - QUEUING!")
             print(f"   Transfer {transfer_id} -> {dest_path}")
             print(f"   Existing transfer {existing_transfer_id} already syncing to this path")
             
@@ -274,7 +274,7 @@ class TransferCoordinator:
             self.transfer_model.create(transfer_data)
             
             # Update webhook notification status to QUEUED_PATH if this is from a webhook
-            # This will be handled by the calling service (webhook_service or auto_sync_scheduler)
+            # This will be handled by the calling service (the sync engine)
             
             print(f"✅ Transfer {transfer_id} queued (QUEUED_PATH) - will start when path is free")
             
@@ -292,7 +292,7 @@ class TransferCoordinator:
             return (True, 'QUEUED_PATH')  # Transfer queued due to path conflict
         
         # Register transfer with queue manager
-        print(f"📝 Registering transfer with queue manager...")
+        print("📝 Registering transfer with queue manager...")
         can_start, queue_status = self.queue_manager.register_transfer(transfer_id, dest_path)
         print(f"   can_start: {can_start}, queue_status: {queue_status}")
         
@@ -328,7 +328,7 @@ class TransferCoordinator:
         
         # If can start immediately, create with 'pending' status and start transfer
         if can_start:
-            print(f"✅ Can start immediately, creating transfer record...")
+            print("✅ Can start immediately, creating transfer record...")
             # Create transfer record with 'pending' status (will be updated to 'running' by start_rsync_process)
             transfer_data = {
                 'transfer_id': transfer_id,
@@ -345,7 +345,7 @@ class TransferCoordinator:
             
             transfer_data.update(extra_fields)
             self.transfer_model.create(transfer_data)
-            print(f"✅ Transfer record created with status 'pending'")
+            print("✅ Transfer record created with status 'pending'")
             
             # Where rsync sends anything this transfer displaces.
             backup_dir = self._staging_dir(transfer_id)
@@ -365,7 +365,7 @@ class TransferCoordinator:
             # Start the actual transfer process. The engine flips its run to
             # "copying" first, so a webhook arriving from here on goes to the
             # follow-up batch rather than into a copy that may have started.
-            print(f"🚀 Calling start_rsync_process...")
+            print("🚀 Calling start_rsync_process...")
             self._hook('before_transfer_start', transfer_id)
             success = self.transfer_service.start_rsync_process(transfer_id, source_path, dest_path, operation_type, backup_dir)
             print(f"   start_rsync_process returned: {success}")
@@ -429,6 +429,28 @@ class TransferCoordinator:
         # The Transfer stage still says "over the fast transfer server".
         self._hook('on_transfer_started', transfer_id)
         # With every running copy now on SSH a third may start.
+        self.queue_manager.promote_waiting()
+
+    def set_remote_logins(self, session) -> None:
+        """Everything that logs in to the remote server asks this session first."""
+        for service in (self.transfer_service, self.remote_daemon, self.sync_engine):
+            service.remote_logins = session
+        self.queue_manager.logins_on_hold = session.logins_on_hold
+        session.on_hold_change = self.logins_changed
+        # A restart forgets the hold, so an alert from before it is out of date.
+        self.alerts.login_works()
+
+    def logins_changed(self) -> None:
+        """The remote server refused our login, or a person connected again."""
+        held = self.transfer_service.remote_logins.logins_on_hold()
+        if held:
+            self.alerts.login_refused(held)
+            return
+        # First, so that no sync that waited looks before it has its turn.
+        self._hook('on_logins_work')
+        self.alerts.login_works()
+        # A stop of the fast server that fell in the hold could not log in.
+        self._release_fast_route()
         self.queue_manager.promote_waiting()
 
     def _release_fast_route(self) -> None:
@@ -679,14 +701,13 @@ class TransferCoordinator:
         is allowed to start (tell the sync engine, announce, let the transfer
         server go), or None when there is nothing.
         """
-        max_wait = 24 * 60 * 60  # 24 hours max wait
-        waited = 0
         check_interval = 5  # How often a wait with no run to watch looks again
 
-        while waited < max_wait:
+        # For as long as it takes. Giving up on a copy that is still running
+        # would leave its slot and its folder taken until a restart.
+        while True:
             if attempt is not None:
                 if not attempt.done.wait(check_interval):
-                    waited += check_interval
                     continue
                 transfer = self.transfer_model.get(transfer_id)
                 status = attempt.outcome or (transfer['status'] if transfer else 'unknown')
@@ -701,7 +722,6 @@ class TransferCoordinator:
                 transfer = self.transfer_model.get(transfer_id)
                 if transfer and transfer['status'] in ['running', 'pending']:
                     time.sleep(check_interval)
-                    waited += check_interval
                     continue
                 status = transfer['status'] if transfer else 'unknown'
 
@@ -758,7 +778,37 @@ class TransferCoordinator:
                 self._sweep_stale_fragments()
 
             return announce
-        return None
+
+    @contextmanager
+    def pieces_go_with_their_rows(self):
+        """
+        Around the deletion of transfer rows: the half-copied pieces of each row
+        that is gone afterwards go too.
+
+        Without its row nobody can resume the copy, and the daily sweep leaves a
+        tray it does not know alone, because it may be the other instance's. So
+        what is ours is written down while the rows are still there. Only pieces:
+        a library file rsync put in the tray stays for the Backup Engine.
+        """
+        ours = {}
+        try:
+            if not test_mode_enabled():
+                root = self.backups.layout.staging_root()
+                for name in os.listdir(root) if os.path.isdir(root) else []:
+                    if transfer_resume.has_fragments(os.path.join(root, name)) \
+                            and self.transfer_model.get(name):
+                        ours[name] = os.path.join(root, name)
+        except Exception as error:  # noqa: BLE001 - the rows may still go
+            print(f"⚠️  Could not look for half-copied files: {error}")
+        yield
+        for transfer_id, staging in ours.items():
+            if self.transfer_model.get(transfer_id) is None \
+                    and not self.transfer_service.copy_alive(transfer_id):
+                transfer_resume.discard_fragments(staging)
+                try:
+                    os.rmdir(staging)        # only when nothing else is in it
+                except OSError:
+                    pass
 
     def cancel_transfer(self, transfer_id: str) -> bool:
         """Cancel a running or queued transfer"""
@@ -770,19 +820,22 @@ class TransferCoordinator:
             result = self.transfer_service.cancel_transfer(transfer_id)
 
             if result:
-                if not copy_alive:
-                    # Nothing is copying, so there is no watcher to wait for.
-                    self.queue_manager.unregister_transfer(transfer_id)
                 # A queued or paused transfer has no completion watcher, so nothing
-                # else would ever close its run.
-                if before.get('status') in ('queued', 'paused', 'pending'):
-                    # Nor would anything settle what it had already set aside
-                    # or displaced: a paused copy has a tray, and an Explore
-                    # download waits with a list of files to keep.
+                # else would settle what it had already set aside or displaced (a
+                # paused copy has a tray, and an Explore download waits with a list
+                # of files to keep) or close its run.
+                unwatched = before.get('status') in ('queued', 'paused', 'pending')
+                if unwatched:
+                    # Before the folder is given on: the next copy would find
+                    # files being put back under it.
                     try:
                         self._settle_backups(transfer_id, 'cancelled')
                     except Exception as error:  # noqa: BLE001 - the cancel stands
                         print(f"⚠️  Backup Engine error for {transfer_id}: {error}")
+                if not copy_alive:
+                    # Nothing is copying, so there is no watcher to wait for.
+                    self.queue_manager.unregister_transfer(transfer_id)
+                if unwatched:
                     self._hook('on_transfer_finished', transfer_id, 'cancelled')
 
             return result
@@ -843,6 +896,11 @@ class TransferCoordinator:
         if not self._previous_copy_gone(transfer_id):
             return False, ('The copy is still stopping. Resume again in a moment; '
                            'nothing is lost.')
+
+        held = '' if transfer.get('is_simulation') else self.transfer_service.logins_on_hold()
+        if held:
+            return False, (f"{held} Press Connect in Settings → Remote server, then resume. "
+                           f"Nothing is lost.")
 
         # It was let through before it was paused; someone may have started
         # one of its files since. Asked before a slot or the folder is taken.
@@ -936,16 +994,6 @@ class TransferCoordinator:
         self._after_started(transfer_id)
 
         return True, 'Transfer resumed'
-
-    def restart_transfer(self, transfer_id: str) -> bool:
-        """Restart a failed or cancelled transfer — through the pipeline.
-
-        A restart used to start rsync directly, skipping the queue: no folder
-        check, no slot limit, and no watcher, so nothing announced the result.
-        It is a run of its own now (safety check, then the queue), see
-        `SyncEngine.restart_transfer`.
-        """
-        return self.sync_engine.restart_transfer(transfer_id).ok
 
     def _path_queue_message(self, existing_transfer_id: Optional[str], dest_path: str) -> str:
         existing_transfer = self.transfer_model.get(existing_transfer_id) if existing_transfer_id else None
@@ -1285,32 +1333,7 @@ class TransferCoordinator:
     def parse_series_webhook_data(self, webhook_json: Dict, media_type: str) -> Dict:
         """Parse series/anime webhook JSON data"""
         return self.webhook_service.parse_series_webhook_data(webhook_json, media_type)
-    
-    def trigger_webhook_sync(self, notification_id: str) -> Tuple[bool, str]:
-        """Trigger sync for a webhook notification (movies)"""
-        return self.webhook_service.trigger_webhook_sync(notification_id)
-    
-    def sync_notification_group(self, notification_ids: List[str]) -> Tuple[bool, str, List[str]]:
-        """Sync a group of episode notifications as one transfer per season."""
-        return self.webhook_service.sync_notification_group(notification_ids)
 
-    def trigger_series_webhook_sync(self, notification_id: str, batched_notification_ids: List[str] = None) -> Tuple[bool, str]:
-        """Trigger sync for a series/anime webhook notification"""
-        return self.webhook_service.trigger_series_webhook_sync(notification_id, batched_notification_ids)
-    
-    def update_webhook_transfer_status(self, transfer_id: str, status: str):
-        """Update webhook notification status based on transfer completion"""
-        self.webhook_service.update_webhook_transfer_status(transfer_id, status, self.transfer_model)
-    
-    # Notification Operations
-    def parse_transfer_logs(self, logs: List[str]) -> Dict:
-        """Parse rsync transfer logs to extract transfer statistics"""
-        return self.notification_service.parse_transfer_logs(logs)
-    
-    def send_discord_notification(self, transfer_id: str, transfer_status: str):
-        """Send Discord webhook notification for completed transfer"""
-        self.notification_service.send_discord_notification(transfer_id, transfer_status)
-    
     # Auto-Sync Operations
     def index_notification(self, table: str, notification_id: str, media_type: str = '') -> None:
         """Fold a webhook's title into the index so the engine can ask about it.
@@ -1343,110 +1366,3 @@ class TransferCoordinator:
             # IdentifyError is a ValueError: the callers answer it as one.
             return engine.unit_for_webhook(table, notification).dest_path
         return self.path_service.get_destination_path(source_path, media_type)
-
-    def perform_dry_run_validation(self, notification: Dict) -> Dict:
-        """
-        Perform dry-run validation for series/anime sync
-        Returns validation results with safety status
-        """
-        try:
-            # Extract media type and paths
-            media_type = notification['media_type']
-            series_path = notification.get('series_path')
-            season_path = notification.get('season_path')
-            season_number = notification.get('season_number')
-            
-            # Determine source path - prefer the actual season_path from webhook
-            # (extracted from real episode file path on remote server)
-            if season_path:
-                # PRIMARY: Use the actual season path from webhook notification
-                # This is extracted from the episode file path and represents the real folder on disk
-                source_path = season_path
-                print(f"📁 Using actual season_path from webhook: {source_path}")
-            elif series_path and season_number is not None:
-                # FALLBACK: Reconstruct season path if season_path is not available
-                # This is a fallback only, assumes Sonarr's standard "Season XX" format
-                source_path = f"{series_path.rstrip('/')}/Season {season_number:02d}"
-                print(f"⚠️  season_path not in notification, reconstructed: {source_path}")
-            elif series_path:
-                # Whole series sync (rare case, no season specified)
-                source_path = series_path
-                print(f"📁 Using series_path for whole series sync: {source_path}")
-            else:
-                return {
-                    'safe_to_sync': False,
-                    'reason': 'Missing series_path and season_path in notification',
-                    'deleted_count': 0,
-                    'incoming_count': 0,
-                    'server_file_count': 0,
-                    'local_file_count': 0,
-                    'deleted_files': [],
-                    'incoming_files': []
-                }
-            
-            # Use PathService to construct destination path consistently
-            # This ensures dry-run uses the same path as actual sync
-            try:
-                dest_path = self.destination_for_webhook(
-                    'sonarr_webhook', notification, source_path, media_type)
-            except ValueError as e:
-                return {
-                    'safe_to_sync': False,
-                    'reason': str(e),
-                    'deleted_count': 0,
-                    'incoming_count': 0,
-                    'server_file_count': 0,
-                    'local_file_count': 0,
-                    'deleted_files': [],
-                    'incoming_files': []
-                }
-            
-            print(f"🔍 Dry-run validation:")
-            print(f"   Source (server): {source_path}")
-            print(f"   Destination (local): {dest_path}")
-            
-            # Perform dry-run using transfer service
-            validation_result = self.transfer_service.perform_dry_run_rsync(
-                source_path=source_path,
-                dest_path=dest_path,
-                media_type=media_type
-            )
-            
-            # Store dry-run result in notification
-            self.series_webhook_model.update(notification['notification_id'], {
-                'dry_run_result': json.dumps(validation_result),
-                'dry_run_performed_at': datetime.now().isoformat()
-            })
-            
-            return validation_result
-            
-        except Exception as e:
-            print(f"❌ Error performing dry-run validation: {e}")
-            import traceback
-            traceback.print_exc()
-            return {
-                'safe_to_sync': False,
-                'reason': f'Validation error: {str(e)}',
-                'deleted_count': 0,
-                'incoming_count': 0,
-                'server_file_count': 0,
-                'local_file_count': 0,
-                'deleted_files': [],
-                'incoming_files': []
-            }
-    
-    def mark_for_manual_sync(self, notification_id: str, reason: str, validation_result: Dict = None):
-        """Mark a notification as requiring manual sync"""
-        updates = {
-            'status': 'pending',  # Keep as pending but flag for manual sync
-            'requires_manual_sync': 1,
-            'manual_sync_reason': reason
-        }
-        
-        # Store validation result if provided
-        if validation_result:
-            updates['dry_run_result'] = json.dumps(validation_result)
-            updates['dry_run_performed_at'] = datetime.now().isoformat()
-        
-        self.series_webhook_model.update(notification_id, updates)
-        print(f"⚠️  Marked {notification_id} for manual sync: {reason}")

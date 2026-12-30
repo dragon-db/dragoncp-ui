@@ -112,17 +112,23 @@ export function PlanDialog({
               )}
               <div className="min-w-0">
                 <p className="text-sm font-medium text-foreground">{plan.verdict}</p>
-                <p className="mt-1 font-mono text-[0.8125rem] text-muted-foreground">
-                  {formatBytes(plan.counts.incoming_bytes)} to download
-                  {plan.counts.backup_bytes > 0 &&
-                    ` · ${formatBytes(plan.counts.backup_bytes)} moved to backup`}
-                </p>
+                {plan.counts.incoming_bytes + plan.counts.backup_bytes > 0 && (
+                  <p className="mt-1 font-mono text-[0.8125rem] text-muted-foreground">
+                    {formatBytes(plan.counts.incoming_bytes)} to download
+                    {plan.counts.backup_bytes > 0 &&
+                      ` · ${formatBytes(plan.counts.backup_bytes)} moved to backup`}
+                  </p>
+                )}
               </div>
             </div>
 
             {plan.warnings.map((warning) => (
-              <p key={warning} className="text-[0.8125rem] text-muted-foreground">
-                {warning}
+              <p
+                key={warning}
+                className="flex items-start gap-1.5 text-[0.8125rem] text-amber-100/90"
+              >
+                <IconAlertTriangle className="mt-0.5 size-3 flex-none text-amber-400" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{warning}</span>
               </p>
             ))}
 
@@ -178,7 +184,7 @@ export function PlanDialog({
                 <p className="text-[0.8125rem] text-amber-100">
                   This did not pass its checks. To run it anyway, type{" "}
                   <span className="font-mono font-medium">{expected}</span> below. A file that is
-                  replaced is moved to backup first and can be restored.
+                  replaced moves to Backups once the new one has arrived, and can be restored.
                 </p>
                 <Input
                   value={confirmText}

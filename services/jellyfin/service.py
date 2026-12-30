@@ -152,22 +152,29 @@ class JellyfinService:
 
     # -------------------------------------------------------------- images
 
-    def _signature(self, item_id: str) -> str:
-        return hmac.new(self._secret, f"jellyfin-image:{item_id}".encode('utf-8'),
-                        hashlib.sha256).hexdigest()[:20]
+    def _signature(self, item_id: str, day: int) -> str:
+        return hmac.new(self._secret, f"jellyfin-image:{item_id}:{day}".encode('utf-8'),
+                        hashlib.sha256).hexdigest()[:32]
+
+    def _today(self) -> int:
+        return int(self.clock() // 86400)
 
     def poster_url(self, item_id: str) -> str:
         """Where the browser fetches an item's poster through DragonCP.
 
         An `<img>` cannot carry the sign-in token, so the address is signed
-        instead: only item ids this app handed out to a signed-in page load.
+        instead: only item ids this app handed out to a signed-in page load. It
+        works today and tomorrow, so one found in an old log opens nothing.
         """
         if not item_id:
             return ''
-        return f"/api/jellyfin/image/{item_id}?s={self._signature(item_id)}"
+        return f"/api/jellyfin/image/{item_id}?s={self._signature(item_id, self._today())}"
 
     def signature_ok(self, item_id: str, signature: str) -> bool:
-        return bool(item_id) and hmac.compare_digest(self._signature(item_id), signature or '')
+        given = (signature or '').encode('utf-8')
+        return bool(item_id) and any(
+            hmac.compare_digest(self._signature(item_id, day).encode('utf-8'), given)
+            for day in (self._today(), self._today() - 1))
 
     def image(self, item_id: str, width: int):
         adapter = self.adapter()

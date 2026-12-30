@@ -121,23 +121,6 @@ def api_sync_run(run_id):
     return jsonify({'status': 'success', 'run': described})
 
 
-@sync_engine_bp.route('/sync/runs/<run_id>/events')
-@require_auth
-def api_sync_run_events(run_id):
-    """Log lines after `after` — what a live view polls for between socket events."""
-    engine = _engine()
-    if engine is None:
-        return _unavailable()
-    if engine.store.get(run_id) is None:
-        return jsonify({'status': 'error', 'message': 'No such sync run'}), 404
-    after = max(0, request.args.get('after', 0, type=int))
-    stage = request.args.get('stage')
-    events = engine.store.events(run_id, after_id=after)
-    if stage:
-        events = [e for e in events if e['stage'] == stage]
-    return jsonify({'status': 'success', 'events': events})
-
-
 @sync_engine_bp.route('/sync/lookup')
 @require_auth
 def api_sync_lookup():

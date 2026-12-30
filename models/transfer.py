@@ -75,7 +75,7 @@ class Transfer:
 
         try:
             with self.db.get_connection() as conn:
-                cursor = conn.execute('''
+                conn.execute('''
                     INSERT INTO transfers (
                         transfer_id, media_type, folder_name, season_name,
                         source_path, dest_path, operation_type, status, progress,
@@ -414,18 +414,7 @@ class Transfer:
             ''', (transfer_id,))
             conn.commit()
             return cursor.rowcount > 0
-    
-    def cleanup_old_transfers(self, days: int = 30) -> int:
-        """Clean up old completed transfers"""
-        with self.db.get_connection() as conn:
-            cursor = conn.execute('''
-                DELETE FROM transfers 
-                WHERE status IN ('completed', 'failed', 'cancelled')
-                AND datetime(created_at) < datetime('now', '-{} days')
-            '''.format(days))
-            conn.commit()
-            return cursor.rowcount
-    
+
     def cleanup_duplicate_transfers(self) -> int:
         """Remove duplicate completed transfers per dest_path, keeping only the most recent one."""
         with self.db.get_connection() as conn:

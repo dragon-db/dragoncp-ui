@@ -33,14 +33,14 @@ at most two splits and the name keeps whatever is in it.
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from .identity import is_media_file
+
 # What we tell the operator, rather than what rsync calls it.
 NEW = 'new'            # not there now, would arrive
 REPLACED = 'replaced'  # there now, would be overwritten
 UNCHANGED = 'unchanged'
 DELETED = 'deleted'    # rsync would remove it (never used by Explore's flags)
 DIRECTORY = 'directory'
-
-MEDIA_SUFFIXES = ('.mkv', '.mp4', '.avi', '.m4v', '.mov', '.ts', '.wmv', '.mpg', '.mpeg')
 
 
 @dataclass
@@ -52,7 +52,7 @@ class DryRunFile:
 
     @property
     def is_media(self) -> bool:
-        return self.rel.lower().endswith(MEDIA_SUFFIXES)
+        return is_media_file(self.rel)
 
     def to_dict(self) -> Dict:
         return {
@@ -72,8 +72,8 @@ class DryRunReport:
     error: Optional[str] = None
     duration_ms: int = 0
     files: List[DryRunFile] = field(default_factory=list)
-    # What the plan does itself, which rsync never sees: the local file a
-    # replacement displaces is moved to backup before the transfer starts.
+    # What rsync never sees: the local file a replacement displaces, which the
+    # Backup Engine moves to Backups after the copy.
     backups: List[Dict] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     raw_tail: str = ''
@@ -116,7 +116,7 @@ class DryRunReport:
             parts.append(f"{counts['new']} file(s) would be downloaded")
         if counts['replaced']:
             parts.append(f"{counts['replaced']} would be replaced, "
-                         'with the current copy backed up first')
+                         'with the current copy kept in Backups')
 
         if not parts:
             return 'Nothing would change — the local copy already matches the remote.'

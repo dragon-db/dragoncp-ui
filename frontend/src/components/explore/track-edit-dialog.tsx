@@ -129,8 +129,8 @@ export function TrackEditDialog({
   jobId: string | null;
   onJobStarted: (jobId: string) => void;
   /**
-   * Open with an earlier edit's choices filled in: "last" for the title's last
-   * edit, or that edit's id. The "edited file replaced" alert links here.
+   * Open with an earlier edit's choices filled in: that edit's id, or "last"
+   * for the last edit of these files. The "edited file replaced" alert links here.
    */
   reapplyJob?: string | null;
 }) {
@@ -177,8 +177,20 @@ export function TrackEditDialog({
     setSuggested(data.suggestions.filter((s) => s.ticked).map((s) => s.word));
   }
 
+  // The edit whose choices are filled in as the window opens, until an edit or
+  // an Undo is started here.
+  const [wanted, setWanted] = useState(reapplyJob);
+  const wantedJob = useEditJob(open && wanted && wanted !== "last" ? wanted : null);
+  // The edit these files had. Only its choices are ever offered again: another
+  // episode's edit may have been a different one.
+  const ownEdit = wantedJob.data ?? data?.last_edit ?? null;
+  // With none, the title's last edit is still shown, to be undone from here.
   const history = useEditHistory(mediaType, scope?.title ?? null, open && phase !== "job");
-  const lastEdit = history.data?.find((job) => job.kind === "apply" && !job.dry_run);
+  const titleEdit =
+    data || preview.isError
+      ? history.data?.find((job) => job.kind === "apply" && !job.dry_run)
+      : undefined;
+  const lastEdit = ownEdit ?? titleEdit;
 
   // Fill the options in with what an earlier edit chose. Nothing is written:
   // the preview shows what those choices do to these files, and Apply is
@@ -197,12 +209,10 @@ export function TrackEditDialog({
     setPane("preview");
   };
   const [asked, setAsked] = useState(false);
-  if (reapplyJob && !asked && history.data && phase === "edit") {
+  const found = wanted === "last" ? data && data.last_edit : wantedJob.data;
+  if (wanted && !asked && found !== undefined && phase === "edit") {
     setAsked(true);
-    const wanted =
-      history.data.find((job) => job.id === reapplyJob && job.recipe) ??
-      (lastEdit?.recipe ? lastEdit : undefined);
-    if (wanted?.recipe) reapply(wanted.recipe);
+    if (found?.recipe) reapply(found.recipe);
   }
   const job = useEditJob(phase === "job" ? watching : null);
   const apply = useApplyEdit();
@@ -219,6 +229,7 @@ export function TrackEditDialog({
     );
     try {
       const started = await apply.mutateAsync({ ...settled, stamps });
+      setWanted(null);
       onJobStarted(started.id);
       setWatching(started.id);
       setPhase("job");
@@ -232,6 +243,7 @@ export function TrackEditDialog({
   const startUndo = async (id: string) => {
     try {
       const started = await undo.mutateAsync(id);
+      setWanted(null);
       onJobStarted(started.id);
       setWatching(started.id);
       setPhase("job");
@@ -349,12 +361,13 @@ export function TrackEditDialog({
                 <ReplaceSection key={refilled} rules={rules} onRules={setRules} />
               </aside>
               <section className="track-preview" aria-label="Edit preview">
-                {lastEdit && (lastEdit.can_undo || lastEdit.recipe) && (
+                {lastEdit && (lastEdit.can_undo || ownEdit?.recipe) && (
                   <LastEditStrip
                     job={lastEdit}
+                    of={!ownEdit ? "title" : scope?.paths.length === 1 ? "file" : "files"}
                     onUndo={lastEdit.can_undo ? () => startUndo(lastEdit.id) : undefined}
                     undoing={undo.isPending}
-                    onReapply={lastEdit.recipe ? () => reapply(lastEdit.recipe!) : undefined}
+                    onReapply={ownEdit?.recipe ? () => reapply(ownEdit.recipe!) : undefined}
                     refilled={refilled > 0}
                   />
                 )}
@@ -815,18 +828,22 @@ function ReplaceSection({
 
 // ------------------------------------------------------------------ preview
 
+const EDIT_OF = { file: "this file", files: "these files", title: "this title" };
+
 function LastEditStrip({
   job,
+  of,
   onUndo,
   undoing,
   onReapply,
   refilled,
 }: {
   job: EditJob;
+  of: keyof typeof EDIT_OF;
   /** Absent when that edit can no longer be undone. */
   onUndo?: () => void;
   undoing: boolean;
-  /** Absent when that edit's choices were not kept. */
+  /** Absent when that edit's choices were not kept, or it was not of these files. */
   onReapply?: () => void;
   /** The options now hold that edit's choices. */
   refilled: boolean;
@@ -835,7 +852,7 @@ function LastEditStrip({
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-well px-5 py-2.5 text-[0.8125rem]">
       <IconClockHour4 className="size-4 flex-none text-muted-foreground" aria-hidden />
       <span className="min-w-0 flex-1 text-foreground-2">
-        Last edit of this title: {job.summary ?? `${job.done} files`}{" "}
+        Last edit of {EDIT_OF[of]}: {job.summary ?? `${job.done} files`}{" "}
         <span className="text-foreground-3">
           {ago(job.finished_at ?? job.started_at, { short: true })}
           {job.actor ? ` · ${job.actor}` : ""}

@@ -1,0 +1,4 @@
+# What scripts/check.py needs on top of the app itself.
+-r requirements.txt
+pytest==9.0.3
+ruff==0.17.8

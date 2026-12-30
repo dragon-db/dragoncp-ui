@@ -1,4 +1,4 @@
-import type { ProwlarrIndexer, ProwlarrRelease, SearchType } from "@/lib/prowlarr-types";
+import type { ProwlarrIndexer, ProwlarrRelease } from "@/lib/prowlarr-types";
 import { toMs } from "@/lib/time";
 
 /** The category chips under the search box, in Newznab's standard numbers.
@@ -13,12 +13,6 @@ export const CATEGORIES = [
   { id: 1000, label: "Console" },
   { id: 8000, label: "Other" },
 ] as const;
-
-export const SEARCH_MODES: { value: SearchType; label: string }[] = [
-  { value: "search", label: "Anything" },
-  { value: "tvsearch", label: "TV" },
-  { value: "movie", label: "Film" },
-];
 
 export const SORTS = [
   { value: "seeders", label: "Most seeders" },

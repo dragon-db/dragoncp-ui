@@ -5,13 +5,14 @@ import type { HolderRow } from "@/lib/downloads-types";
 export type SpaceState = "clear" | "airing" | "notlocal" | "busy";
 /**
  * The review and the run also ask Sonarr whether episodes still named TBA
- * have their real titles now. The list cannot: that is a question per series.
+ * have their real titles now, and qBittorrent whether a torrent seeds from
+ * these very files. The list cannot: those are questions per title.
  */
-export type ReviewState = SpaceState | "titles";
+export type ReviewState = SpaceState | "titles" | "seeding";
 export type SpaceLibrary = "movies" | "tvshows" | "anime";
 
 export interface SpaceWarning {
-  kind: "airing" | "notlocal" | "titles";
+  kind: "airing" | "notlocal" | "titles" | "seeding";
   text: string;
 }
 

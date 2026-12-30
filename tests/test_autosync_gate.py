@@ -14,7 +14,6 @@ were only visible because the real queue happened to contain them.
 import os
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -111,6 +110,20 @@ class GateDecisionTests(unittest.TestCase):
             answer = sonarr().in_flight(219, 4)
         self.assertTrue(answer.clear)
         self.assertIn('stale', ' '.join(answer.detail))
+
+    def test_an_upgrade_on_its_way_holds_although_the_old_file_is_there(self):
+        with answering([row(trackedDownloadState='downloading',
+                            episodeHasFile=True)]):
+            answer = sonarr().in_flight(219, 4)
+        self.assertEqual(answer.blocking, 1)
+
+    def test_a_download_that_has_just_started_holds(self):
+        """Every download starts at 0%, so 0% alone says nothing."""
+        with answering([row(trackedDownloadState='downloading', size=100,
+                            sizeleft=100)]):
+            answer = sonarr().in_flight(219, 4)
+        self.assertEqual(answer.blocking, 1)
+        self.assertEqual(answer.stalled, 0)
 
     def test_a_stalled_download_does_not_hold(self):
         """Seen live: 0% with "The download is stalled with no connections"."""

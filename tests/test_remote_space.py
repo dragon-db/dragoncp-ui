@@ -391,6 +391,9 @@ class FakeIndex:
     def _adapter(self, source):
         return self.adapter if source == 'sonarr' else None
 
+    def folder_here(self, source, item, row):
+        return self.local.find(row['title'], row['year'], item.get('local_folder')), ''
+
     def service_item_id(self, item):
         return item.get('service_item_id')
 
@@ -536,6 +539,20 @@ class RunTests(unittest.TestCase):
         self.assertEqual(review['items'][0]['state'], checks.BUSY)
         self.assertIn('sync', review['items'][0]['stop'])
         self.assertEqual(review['items'][1]['stop'], '')
+
+    def test_a_title_whose_folder_here_is_in_doubt_is_not_called_synced(self):
+        service = self.service()
+        why = 'Cannot tell whether “Example Show” here is this title.'
+        service.index.folder_here = lambda source, item, row: (None, why)
+        item = service.review(['sonarr:900:1'])['items'][0]
+        self.assertEqual((item['state'], item['why']), (checks.NOT_LOCAL, why))
+        with self.assertRaises(Refused) as refused:
+            service.start(['sonarr:900:1'], None, {'sonarr:900:1': item['seen']})
+        self.assertEqual(refused.exception.code, 'TITLE_NEEDED')
+        # The list says the same, in the same words.
+        entry = {'sync_state': cmp.UNKNOWN, 'present_locally': False, 'state_reason': why}
+        self.assertEqual(checks.film_here(entry), (False, why))
+        self.assertEqual(checks.season_here(entry, {'season_number': 1}), (False, why))
 
     def test_a_recycle_bin_stops_every_delete(self):
         self.sonarr.bin = '/r/bin'
@@ -848,6 +865,10 @@ class FakeDownloads:
         self.results = {}
         self.asked = []
         self.after = 0
+        self.in_place = ([], '')    # torrents seeding from the library files themselves
+
+    def seeding_in_place(self, paths):
+        return self.in_place
 
     def holders(self, plans, ids):
         for plan in plans:
@@ -949,6 +970,62 @@ class HolderTests(unittest.TestCase):
         self.assertEqual(job['items'][0]['status'], 'deleted')
         self.assertEqual(self.downloads.asked, [])
         self.assertEqual(job['items'][0]['downloads'][0]['status'], 'kept')
+
+    # -- a torrent that seeds from the library files themselves --------------
+
+    FIRST = '/r/tv/Example Show/Season 01/a.mkv'
+
+    def seeds(self, private, name='Example.Show.S01.Pack'):
+        self.downloads.offers = {}
+        self.downloads.in_place = (
+            [{'name': name, 'paths': {self.FIRST}, 'private': private}], '')
+
+    def test_a_private_torrent_on_the_library_files_stops_the_season(self):
+        self.seeds(private=True)
+        service = self.service()
+        first, second = service.review(['sonarr:900:1', 'sonarr:900:2'])['items']
+        self.assertIn('“Example.Show.S01.Pack” seeds from these very files', first['stop'])
+        self.assertEqual(second['stop'], '')            # its own files are not in it
+        with self.assertRaises(Refused):
+            service.start(['sonarr:900:1'], {'sonarr:900:1': 'Example Show'},
+                          self.seen(service, 'sonarr:900:1'))
+        self.assertEqual(self.sonarr.calls, [])
+
+    def test_a_public_torrent_on_the_library_files_is_named_and_needs_the_title(self):
+        self.seeds(private=False)
+        service = self.service()
+        item = service.review(['sonarr:900:1'])['items'][0]
+        self.assertEqual((item['state'], item['stop']), (checks.SEEDING, ''))
+        self.assertIn('“Example.Show.S01.Pack” seeds from these very files',
+                      item['warnings'][0]['text'])
+        with self.assertRaises(Refused) as refused:
+            service.start(['sonarr:900:1'], None, self.seen(service, 'sonarr:900:1'))
+        self.assertEqual(refused.exception.code, 'TITLE_NEEDED')
+        job = self.run_and_wait(service, ['sonarr:900:1'], typed={'sonarr:900:1': 'Example Show'})
+        self.assertEqual(job['items'][0]['status'], 'deleted')
+
+    def test_a_season_is_not_deleted_while_qbittorrent_is_silent(self):
+        self.downloads.in_place = ([], 'qBittorrent did not answer (timed out)')
+        item = self.service().review(['sonarr:900:1'])['items'][0]
+        self.assertIn('qBittorrent did not answer (timed out), so', item['stop'])
+
+    def test_a_torrent_added_while_the_run_waits_skips_the_season(self):
+        for private in (True, False):
+            service = self.service()
+            self.downloads.in_place = ([], '')
+            seen = self.seen(service, 'sonarr:900:1')
+            with mock.patch('services.remote_space.service.threading.Thread') as thread:
+                job = service.start(['sonarr:900:1'], None, seen)
+            self.seeds(private)
+            service._run(*thread.call_args.kwargs['args'])
+            item = self.store.get_job(job['job_id'])['items'][0]
+            self.assertEqual(item['status'], 'skipped')
+            self.assertIn('seeds from these very files', item['message'])
+        self.assertEqual(self.sonarr.calls, [])
+
+    @staticmethod
+    def seen(service, key):
+        return {key: service.review([key])['items'][0]['seen']}
 
     def test_a_season_that_was_not_deleted_keeps_its_downloads(self):
         self.sonarr.delete_ok = False

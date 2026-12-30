@@ -181,7 +181,7 @@ class PromotedFromTheQueueTests(LaunchCase):
         self.a_minute_later(run_id)
         wait_for(lambda: self.started(), message='rsync to start')
         self.assertEqual(len(self.started()), 1)
-        self.assertEqual(self.run_of(run_id)['state'], S.TRANSFERRING)
+        wait_for(lambda: self.run_of(run_id)['state'] == S.TRANSFERRING, message='the sync to say copying')
         self.assertEqual(self.row(transfer_id)['queue_reason'], 'slot')
         self.assertIn(transfer_id, self.queue.running_transfers)
         messages = [event['message'] for event in self.engine.store.events(run_id)]
@@ -204,7 +204,7 @@ class PromotedFromTheQueueTests(LaunchCase):
         run_id, transfer_id = self.promoted_while_watched()
         self.assertTrue(self.engine.go_now(run_id).ok)
         wait_for(lambda: self.started(), message='rsync to start')
-        self.assertEqual(self.run_of(run_id)['state'], S.TRANSFERRING)
+        wait_for(lambda: self.run_of(run_id)['state'] == S.TRANSFERRING, message='the sync to say copying')
         messages = [event['message'] for event in self.engine.store.events(run_id)]
         self.assertTrue(any('Go now was pressed' in m for m in messages))
         self.assertIn(transfer_id, self.queue.running_transfers)
@@ -248,8 +248,9 @@ class NotHeldTests(LaunchCase):
         self.free_the_slot()
         wait_for(lambda: self.started(), message='rsync to start')
         self.assertEqual(self.jellyfin.asked, asked + 1)   # asked once more, and clear
-        self.assertEqual(self.run_of(run_id)['state'], S.TRANSFERRING)
-        self.assertEqual(self.row(transfer_id)['status'], 'running')
+        # Both are written just after rsync is launched, so they can be a moment late.
+        wait_for(lambda: self.row(transfer_id)['status'] == 'running', message='the row to say running')
+        wait_for(lambda: self.run_of(run_id)['state'] == S.TRANSFERRING, message='the sync to say copying')
 
     def test_someone_watching_another_file_does_not_hold_it(self):
         self.queued_sync()
@@ -297,6 +298,11 @@ class ResumedTests(LaunchCase):
         run_id, transfer_id = self.queued_sync()
         self.free_the_slot()
         wait_for(lambda: self.started(), message='rsync to start')
+        # Its start writes the row after rsync is up. A pause written here before
+        # that would be overwritten; the app's own pause takes the same lock.
+        wait_for(lambda: self.row(transfer_id)['status'] == 'running'
+                 and self.run_of(run_id)['state'] == S.TRANSFERRING,
+                 message='the copy to be on record')
         # Paused, its rsync gone and its slot given back.
         self.transfers.update(transfer_id, {'status': 'paused'})
         self.engine.on_transfer_paused(transfer_id)
@@ -319,7 +325,7 @@ class ResumedTests(LaunchCase):
         self.stop_watching()
         self.a_minute_later(run_id)
         wait_for(lambda: len(self.launched) > before, message='rsync to start again')
-        self.assertEqual(self.run_of(run_id)['state'], S.TRANSFERRING)
+        wait_for(lambda: self.run_of(run_id)['state'] == S.TRANSFERRING, message='the sync to say copying')
 
     def test_a_resume_that_waits_for_a_viewer_drops_the_route_of_the_run_before(self):
         # It ran over SSH before the pause. Parked, it is not running at all,

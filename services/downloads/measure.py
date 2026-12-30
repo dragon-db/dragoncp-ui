@@ -16,7 +16,8 @@ clients cannot:
 One command over the shared browse session, run at low priority, at most every
 six hours by the scheduler and once per ten minutes by hand. A measurement
 that did not finish is thrown away: a file missing from half a list is not a
-file that is gone.
+file that is gone. One that finished without reading every folder is kept and
+says so (`unread`), and nothing may be removed on the strength of it.
 """
 
 import posixpath
@@ -27,7 +28,15 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from services.local_library import season_of_folder
 
 ROOT_MARK = 'ROOT'
+STATE_MARK = 'STATE'
 END_MARK = 'END'
+
+#: Every folder under it was read.
+WHOLE = 'WHOLE'
+#: It is not there, and the folder above it can be read to say so.
+ABSENT = 'ABSENT'
+#: Something in it, or on the way to it, could not be read.
+PARTLY = 'PARTLY'
 
 LIBRARY = 'library'
 DOWNLOADS = 'downloads'
@@ -109,24 +118,37 @@ def plan_roots(library: Dict[str, str], client_folders: Dict[str, Iterable[str]]
 def command(roots: Iterable[str]) -> str:
     """One command listing every file under the given folders.
 
-    Each folder's output starts with a marker naming it; the last record says
-    the command reached its end. Fields are tab-separated and records end in a
-    NUL, so no file name can break the parse.
+    Each folder's output starts with a marker naming it and ends with one
+    saying whether all of it was read; the last record says the command reached
+    its end. Fields are tab-separated and records end in a NUL, so no file name
+    can break the parse.
+
+    `find` ends with an error when a folder cannot be read. A file that goes
+    away while it looks is not one (`-ignore_readdir_race`): downloads move all
+    the time.
     """
     parts = ["I=$(command -v ionice >/dev/null 2>&1 && echo 'ionice -c3')"]
     for root in roots:
         quoted = shlex.quote(root.rstrip('/') or '/')
         parts.append(
-            f"printf '{ROOT_MARK}\\t%s\\0' {quoted}; "
-            f"nice -n 19 $I find {quoted} -type f "
-            f"-printf '%n\\t%D:%i\\t%s\\t%b\\t%T@\\t%P\\0' 2>/dev/null")
+            f"printf '{ROOT_MARK}\\t%s\\0' {quoted}; P={quoted}; S={PARTLY}; "
+            f"if [ -e \"$P\" ] || [ -L \"$P\" ]; then "
+            f"nice -n 19 $I find {quoted} -ignore_readdir_race -type f "
+            f"-printf '%n\\t%D:%i\\t%s\\t%b\\t%T@\\t%P\\0' 2>/dev/null && S={WHOLE}; "
+            # Up to the nearest folder that is there: only one that can be
+            # looked into proves that the path is not.
+            f"else while [ -n \"$P\" ] && [ ! -e \"$P\" ]; do P=${{P%/*}}; done; "
+            f"[ -x \"${{P:-/}}\" ] && S={ABSENT}; fi; "
+            f"printf '{STATE_MARK}\\t%s\\0' \"$S\"")
     parts.append(f"printf '{END_MARK}\\0'")
     return '; '.join(parts)
 
 
-def parse(payload: str) -> Tuple[Dict[str, List[File]], bool]:
-    """({folder: its files}, whether the command reached its end)."""
+def parse(payload: str) -> Tuple[Dict[str, List[File]], bool, Dict[str, str]]:
+    """({folder: its files}, whether the command reached its end, {folder: how
+    much of it was read}). A folder that did not say counts as read partly."""
     out: Dict[str, List[File]] = {}
+    states: Dict[str, str] = {}
     root = ''
     complete = False
     for record in (payload or '').split('\0'):
@@ -139,6 +161,10 @@ def parse(payload: str) -> Tuple[Dict[str, List[File]], bool]:
         if fields[0] == ROOT_MARK and len(fields) >= 2:
             root = record.split('\t', 1)[1].rstrip('/') or '/'
             out.setdefault(root, [])
+            states.setdefault(root, PARTLY)
+            continue
+        if fields[0] == STATE_MARK and len(fields) == 2 and root:
+            states[root] = fields[1]
             continue
         if len(fields) != 6 or not root:
             continue
@@ -148,7 +174,19 @@ def parse(payload: str) -> Tuple[Dict[str, List[File]], bool]:
         except ValueError:
             continue
         out[root].append((fields[5], size, blocks * 512, names, fields[1], changed))
-    return out, complete
+    return out, complete, states
+
+
+def unread_roots(roots: Iterable[Dict[str, Any]], states: Dict[str, str]) -> List[str]:
+    """The measured folders whose files are not all known.
+
+    A client's folder that is not there holds nothing: clients make some of
+    theirs only when they need them. A library folder that is not there is a
+    wrong path or a missing disk.
+    """
+    fine = {LIBRARY: (WHOLE,), DOWNLOADS: (WHOLE, ABSENT)}
+    return [root['path'] for root in roots
+            if states.get(root['path'], PARTLY) not in fine[root['kind']]]
 
 
 @dataclass
@@ -159,11 +197,14 @@ class Measure:
     roots: List[Dict[str, Any]]
     files: Dict[str, List[File]]
     skipped: List[Dict[str, str]] = field(default_factory=list)
+    #: The measured folders that could not be read whole.
+    unread: List[str] = field(default_factory=list)
     #: {file id: (library, title folder path, season or None, full path, size)}
     _library: Optional[Dict[str, Tuple[str, str, Optional[int], str, int]]] = None
 
     def as_dict(self) -> Dict[str, Any]:
         return {'v': 1, 'at': self.at, 'roots': self.roots, 'skipped': self.skipped,
+                'unread': self.unread,
                 'files': {root: [list(row) for row in rows]
                           for root, rows in self.files.items()}}
 
@@ -179,7 +220,8 @@ class Measure:
         except (TypeError, ValueError, IndexError):
             return None
         return cls(at=str(data['at']), roots=list(data.get('roots') or []), files=files,
-                   skipped=list(data.get('skipped') or []))
+                   skipped=list(data.get('skipped') or []),
+                   unread=[str(path) for path in data.get('unread') or []])
 
     def download_roots(self) -> List[Dict[str, Any]]:
         return [root for root in self.roots if root.get('kind') == DOWNLOADS]

@@ -4,12 +4,11 @@ One row per title (a show or a film), and the only place that says which
 folder it lives in.
 
 Every link between tables in this application used to be a title string, and
-title strings do not survive the trip. Measured on the production database
-before this table existed:
+title strings do not survive the trip. Matches measured before this table existed:
 
-    sonarr_webhook.series_title -> transfers.folder_name       2 of 59
-    sonarr_webhook.series_title -> transfers.parsed_title     45 of 59
-    transfers.folder_name       -> backup_capture.title       39 of 117
+    sonarr_webhook.series_title -> transfers.folder_name      almost none
+    sonarr_webhook.series_title -> transfers.parsed_title     three of four
+    transfers.folder_name       -> backup_capture.title       a third
 
 The cause is not sloppiness. A library folder is derived from a title by
 stripping the characters a filesystem cannot hold and appending a year, and
@@ -46,8 +45,7 @@ candidate:
   * a title changing upstream. `tvdb_id` 900001 was recorded under two
     different spellings a week apart; the id never moved.
   * a title being removed and re-added. The service's own row id is *not*
-    reused — Radarr's 90 films span ids 117 to 576, leaving 486 permanent
-    holes — so a re-added film comes back with a new one.
+    reused, so a re-added film comes back with a new one.
   * the service being rebuilt from scratch.
 
 `service_item_id` — Sonarr's `seriesId`, Radarr's `movieId` — is kept because
@@ -110,13 +108,6 @@ SPLIT_HOLDER = (
     "AND o.tmdb_clash_id = t.tmdb_id AND o.id != t.id AND o.tmdb_id IS NULL "
     "AND o.local_folder IS NOT NULL)"
 )
-
-#: Which external identifier each source is keyed by. Written down rather than
-#: inferred so a third source cannot quietly pick a weaker one.
-EXTERNAL_ID_FIELD = {
-    SOURCE_SONARR: 'tvdbId',
-    SOURCE_RADARR: 'tmdbId',
-}
 
 #: Which library folders each service's titles can live in.
 MEDIA_TYPES_FOR = {

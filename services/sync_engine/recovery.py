@@ -9,13 +9,14 @@ an admin decides: Sync now, Mark as done, Mark as wrong, or Dismiss.
 
 What carries on by itself, because it already did before the engine existed:
 a transfer still in the queue (the queue restores its own state), and a copy
-whose rsync survived the restart (DragonCP reattaches to it).
+whose rsync survived the restart (DragonCP reattaches to it). And a sync that
+waited for a login (operator, 2026-12-30): a new login works only after a restart.
 """
 
 import logging
 from collections import OrderedDict
 from datetime import timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from models.sync_run import SERIES_TABLE, utc_now, utc_now_iso
 from services.sync_engine import stages as S
@@ -28,6 +29,12 @@ log = logging.getLogger('dragoncp.sync_engine.recovery')
 LOOKBACK_DAYS = 7
 
 RESTART_REASON = 'DragonCP restarted before this was synced'
+
+#: How long after a restart the first sync that waited for a login tries it.
+RESTART_LOGIN_SECONDS = 30
+#: How many restarts such a sync goes on after by itself. The next one closes it
+#: with an alert, so an app that keeps crashing cannot keep logging in.
+LOGIN_RESTARTS = 3
 
 
 def _keep_what_it_replaced(engine, transfer_id: str, status: str) -> None:
@@ -47,10 +54,21 @@ def _keep_what_it_replaced(engine, transfer_id: str, status: str) -> None:
 def recover_after_restart(engine) -> Dict[str, int]:
     """Look at every unfinished run once, at start-up. Returns what it found."""
     found = {'interrupted': 0, 'still_queued': 0, 'reattached': 0,
-             'finished_while_down': 0, 'legacy_alerts': 0}
+             'finished_while_down': 0, 'legacy_alerts': 0, 'waiting_for_login': 0}
     store = engine.store
 
+    # First, so that trouble with another sync cannot let these log in at once.
+    # And not at once: systemd starts a crashing app every 10 seconds, and that
+    # must not become a refused login every 10 seconds.
+    engine.on_logins_work(after=RESTART_LOGIN_SECONDS)
     for run in store.in_states([S.WAITING_STATE, S.CHECKING]):
+        restarts = (run.get('options') or {}).get('login_restarts', 0) + 1
+        if engine._waits_for_login(run) and restarts <= LOGIN_RESTARTS:
+            store.merge_options(run['run_id'], login_restarts=restarts)
+            engine._event(run['run_id'], S.SAFETY,
+                          f"DragonCP restarted. {engine._login_sentence()}")
+            found['waiting_for_login'] += 1
+            continue
         _interrupt(engine, run)
         found['interrupted'] += 1
 
@@ -138,7 +156,8 @@ def _transfer(engine, transfer_id):
         return None
     try:
         return engine.coordinator.transfer_model.get(transfer_id)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - its sync is closed with an alert, for a person to look at
+        log.exception('Could not read transfer %s after a restart', transfer_id)
         return None
 
 
@@ -152,6 +171,9 @@ def _interrupt(engine, run: Dict[str, Any]) -> None:
         S.TRANSFERRING: 'copying',
         S.FINISHING: 'finishing',
     }.get(run['state'], 'working')
+    if run['state'] == S.WAITING_STATE and run.get('ready_mode') in ('playback', 'login'):
+        doing = {'playback': 'waiting for playback to end',
+                 'login': 'waiting for a login to the remote server'}[run['ready_mode']]
     engine._stage(run_id, stage, S.FAILED,
                   f"DragonCP restarted while this was {doing}. Nothing restarts by "
                   f"itself — see the alert in Notifications.", level='warning')

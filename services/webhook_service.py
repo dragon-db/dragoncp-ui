@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
 """
 DragonCP Webhook Service
-Handles webhook data parsing and sync triggering for movies, series, and anime
+Reads the webhooks of films, series and anime, and writes how their copy ended on them
 """
 
 from datetime import datetime
-from typing import Dict, Tuple, List
+from typing import Dict
 from services.path_service import PathService
-from services.sync_logger import log_sync, log_batch, log_validation, log_state_change
 
 
 class WebhookService:
-    """Service for webhook processing and sync triggering"""
+    """Parses webhooks and keeps their status. The sync engine starts the syncs."""
     
-    def __init__(self, config, webhook_model, series_webhook_model, transfer_coordinator):
+    def __init__(self, config, webhook_model, series_webhook_model):
         self.config = config
         self.webhook_model = webhook_model
         self.series_webhook_model = series_webhook_model
-        self.transfer_coordinator = transfer_coordinator
         self.path_service = PathService(config)
     
     def parse_webhook_data(self, webhook_json: Dict) -> Dict:
@@ -258,46 +256,6 @@ class WebhookService:
             traceback.print_exc()
             raise
     
-    # ---- starting a sync --------------------------------------------------
-    #
-    # Every way a webhook gets synced goes through the sync engine now: the
-    # automatic path from the receivers, and these manual ones. They used to
-    # start transfers directly — no batch, no safety check for movies, and a
-    # race with the waiting automatic batch that marked its webhooks failed
-    # while the manual copy ran. The names stay because callers use them.
-
-    def _engine(self):
-        return getattr(self.transfer_coordinator, 'sync_engine', None)
-
-    def trigger_webhook_sync(self, notification_id: str) -> Tuple[bool, str]:
-        """Sync one movie notification, through the pipeline."""
-        result = self._engine().sync_notifications([notification_id])
-        return bool(result.get('ok')), result.get('message') or ''
-
-    def sync_notification_group(self, notification_ids: List[str]) -> Tuple[bool, str, List[str]]:
-        """
-        Sync a group of series/anime notifications as ONE transfer per season.
-
-        Sonarr sends one webhook per episode, so a six-episode grab produces six
-        notifications for the same season. The engine groups them by the folder
-        they would be copied into — re-derived on the server, never taken from
-        the caller — so the client cannot decide which folder gets synced.
-
-        Returns (success, message, run_ids). Transfers are created once each
-        batch passes its safety check, so the ids returned are the runs to
-        follow.
-        """
-        if not notification_ids:
-            return False, "No notifications given", []
-        result = self._engine().sync_notifications(notification_ids)
-        return bool(result.get('ok')), result.get('message') or '', list(result.get('run_ids') or [])
-
-    def trigger_series_webhook_sync(self, notification_id: str, batched_notification_ids: List[str] = None) -> Tuple[bool, str]:
-        """Sync one series/anime notification (and any batched with it), through the pipeline."""
-        ids = [notification_id] + [n for n in (batched_notification_ids or []) if n != notification_id]
-        result = self._engine().sync_notifications(ids)
-        return bool(result.get('ok')), result.get('message') or ''
-    
     def update_webhook_transfer_status(self, transfer_id: str, status: str, transfer_model):
         """
         Update webhook notification status based on transfer state changes
@@ -373,7 +331,6 @@ class WebhookService:
                             transfer_id,
                             update_data
                         )
-                        title = webhook_notification.get('series_title', webhook_notification.get('title', 'Unknown'))
                         print(f"📋 Updated {updated_count} {media_type} notification(s) for transfer {transfer_id} to {update_data['status']}")
                         
                         # After successful series/anime transfer, mark all SYNCING notifications linked to this transfer as COMPLETED
@@ -402,7 +359,7 @@ class WebhookService:
         """
         try:
             if not transfer_id:
-                print(f"⚠️ No transfer_id provided for completion marking")
+                print("⚠️ No transfer_id provided for completion marking")
                 return
             
             print(f"🔄 Marking all notifications linked to transfer {transfer_id} as COMPLETED")
@@ -458,4 +415,3 @@ class WebhookService:
             print(f"❌ Error marking SYNCING notifications from manual sync: {e}")
             import traceback
             traceback.print_exc()
-

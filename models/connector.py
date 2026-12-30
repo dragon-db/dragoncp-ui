@@ -45,13 +45,6 @@ class ConnectorStore:
 
     # ---- connectors --------------------------------------------------------
 
-    def list_connectors(self) -> List[Dict[str, Any]]:
-        with self.db.get_connection() as conn:
-            rows = conn.execute(
-                'SELECT * FROM connector ORDER BY connector_id'
-            ).fetchall()
-        return [self._connector_row(row) for row in rows]
-
     def get_connector(self, connector_id: str) -> Optional[Dict[str, Any]]:
         with self.db.get_connection() as conn:
             row = conn.execute(
@@ -120,16 +113,6 @@ class ConnectorStore:
                        last_check_message = NULL
                  WHERE connector_id = ?
             ''', (connector_id,))
-            conn.commit()
-
-    def delete_connector(self, connector_id: str) -> None:
-        """Remove a connector and everything belonging to it."""
-        with self.db.get_connection() as conn:
-            conn.execute('DELETE FROM connector WHERE connector_id = ?', (connector_id,))
-            conn.execute('DELETE FROM connector_secret WHERE connector_id = ?', (connector_id,))
-            conn.execute('DELETE FROM connector_target WHERE connector_id = ?', (connector_id,))
-            conn.execute('DELETE FROM notification_route WHERE connector_id = ?', (connector_id,))
-            conn.execute('DELETE FROM connector_mention WHERE connector_id = ?', (connector_id,))
             conn.commit()
 
     # ---- secrets -----------------------------------------------------------
@@ -361,14 +344,6 @@ class ConnectorStore:
                     updated_at = CURRENT_TIMESTAMP
             ''', (event_key, connector_id, target_id, 1 if enabled else 0,
                   ping_when, _id_json(mention_ids)))
-            conn.commit()
-
-    def clear_route(self, event_key: str, connector_id: str) -> None:
-        with self.db.get_connection() as conn:
-            conn.execute(
-                'DELETE FROM notification_route WHERE event_key = ? AND connector_id = ?',
-                (event_key, connector_id),
-            )
             conn.commit()
 
     # ---- mentions ----------------------------------------------------------

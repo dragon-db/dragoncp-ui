@@ -4,7 +4,7 @@ One title, episode by episode: what the service holds against what is here.
 
 The library list used to call a series "Synced" when every season the service
 had files for had *some* file here. That answered the wrong question. A Sonarr
-whose media server deletes what has been synced holds one file for a season —
+whose remote server is cleaned after a sync holds one file for a season —
 the newest episode, E08 — while this disk holds E01 to E07: "some file here"
 was true, and E08 was not here. Explore said so, because it compares file by
 file. This module is that comparison for one title, built from what the service
@@ -18,8 +18,8 @@ says it holds rather than from a remote folder listing:
                     (`Season 01/ep.mkv/ep.mkv`), where a media server cannot
                     see it. Not missing — copying it again would not make it
                     visible — and not in sync: Explore's Repair moves it.
-    only_here       here, and the service has no file — normal once the media
-                    server has cleaned up after a sync; not a problem
+    only_here       here, and the service has no file — normal once the remote
+                    server has been cleaned after a sync; not a problem
     not_downloaded  neither side has it, aired or not — not a problem either
 
 A title is out of sync exactly when one of its episodes is `missing_here` or
@@ -35,6 +35,8 @@ service, a disk or a database.
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from services.sizes import size_words
+
 # -- one episode -------------------------------------------------------------
 
 IN_SYNC = 'in_sync'
@@ -46,7 +48,6 @@ NOT_DOWNLOADED = 'not_downloaded'
 
 #: In the order a person wants to read them: what needs doing first.
 EPISODE_STATES = (MISSING_HERE, DIFFERENT, NESTED, IN_SYNC, ONLY_HERE, NOT_DOWNLOADED)
-NEEDS_SYNC = frozenset({MISSING_HERE, DIFFERENT})
 
 # -- one title, in the list's words -------------------------------------------
 
@@ -252,7 +253,7 @@ def compare_series(episodes: List[Dict[str, Any]],
         if isinstance(record, dict) and record.get('id') is not None:
             files_by_id[record['id']] = record
 
-    # The season folder on the media server, read from where Sonarr's files
+    # The season folder on the remote server, read from where Sonarr's files
     # sit. Explore names a season by it, so a link into Explore uses it too.
     service_folders: Dict[int, str] = {}
     for record in files_by_id.values():
@@ -556,10 +557,10 @@ def series_sync_advice(state: str, seasons: List[Dict[str, Any]],
 
     That button syncs whole season folders — every season holding fewer files
     here than the service has episodes with files, the rule
-    `AutoScanner.sync_one` applies — and a whole-folder sync makes the folder
-    here match the folder there. Episodes kept only here would be removed, so
-    the safety check stops such a sync; offering the button would only lead
-    there. Explore fetches just the missing files instead.
+    `AutoScanner.sync_one` applies. Explore fetches just the missing files.
+
+    The reasons given below still say a folder sync removes files kept only
+    here. It has not since 2.4.2. No screen shows this text (DCP-77).
     """
     fetch = [s for s in seasons if s['counts_towards_state'] and s['service_file_count']
              and s['files_here'] < s['service_file_count']]
@@ -672,20 +673,10 @@ def compare_movie(movie: Dict[str, Any], local: Optional[Dict[str, Any]],
         'sync': {
             'offered': title_state == NEVER,
             'seasons': [],
-            'reason': (f"Sync on a film fetches it only when it is not here; replace a "
-                       f"different file from Explore." if title_state == OUT_OF_SYNC else ''),
+            'reason': ("Sync on a film fetches it only when it is not here; replace a "
+                       "different file from Explore." if title_state == OUT_OF_SYNC else ''),
         },
     }
-
-
-def size_words(size: int) -> str:
-    """"1.6 GB", "820 MB": a file size the way the screens print it."""
-    value = float(size or 0)
-    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
-        if value < 1024 or unit == 'TB':
-            return f"{value:.1f} {unit}" if unit in ('GB', 'TB') else f"{value:.0f} {unit}"
-        value /= 1024
-    return f"{size} B"
 
 
 def movie_summary(state: str, theirs: Optional[Dict[str, Any]],

@@ -59,27 +59,10 @@ export function useFileFix() {
   });
 }
 
-/**
- * One page of every file. Polled while the index runs, so the first fill
- * shows up as it goes. Keyed on when the last run finished, so a run too
- * quick to be seen running still refreshes the list.
- */
-export function useFileList(params: FileListParams, overview: FilesOverview | undefined) {
-  const finished = overview?.index.finished_at ?? overview?.last_run?.finished_at ?? null;
-  return useQuery({
-    queryKey: [...KEY, "list", params, finished],
-    queryFn: async () => (await api.get<FileList>("/media-files/list", { params })).data,
-    placeholderData: keepPreviousData,
-    refetchInterval: overview?.index.running ? 3000 : false,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-}
-
 /** How many files "Show more" adds. The backend sends at most 200 at once. */
 export const FILE_PAGE = 100;
 
-/** The file list as pages that "Show more" adds to, keyed and polled like `useFileList`. */
+/** The file list as pages that "Show more" adds to. Read again when the index has finished a run. */
 export function useFilePages(
   params: Omit<FileListParams, "limit" | "offset">,
   overview: FilesOverview | undefined
@@ -105,7 +88,6 @@ export function useFilePages(
   });
 }
 
-/** One file's row, its title and its history. */
 /** One file's history, by where the file is. `file` is null when nothing is recorded yet. */
 export function useFileHistory(library: string, path: string | null, enabled: boolean) {
   return useQuery({

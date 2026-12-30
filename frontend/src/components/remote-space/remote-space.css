@@ -591,7 +591,8 @@
   box-shadow: inset 0 0 0 1px var(--rs-warn-line);
 }
 .rs .state.titles,
-.rs-pop .state.titles {
+.rs-pop .state.titles,
+.rs-pop .state.seeding {
   background: var(--rs-warn-wash);
   color: var(--rs-warn);
   box-shadow: inset 0 0 0 1px var(--rs-warn-line);

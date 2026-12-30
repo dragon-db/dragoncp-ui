@@ -10,7 +10,6 @@ import subprocess
 import threading
 import re
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, Optional, List, Tuple
@@ -19,6 +18,7 @@ from services.explore.identity import is_media_file
 from services.remote_daemon.layout import split_daemon_source
 from services.sync_engine.replacements import plan as plan_replacements
 from services import edited_ledger, transfer_resume
+from ssh import FAILED_AUTH, FAILED_HOST_KEY
 
 
 # How a transfer reaches the remote host. Stored on the transfer so history,
@@ -41,9 +41,9 @@ _STOPPED_FROM_OUTSIDE = (19, 20)
 # A line of rsync's --itemize-changes output for something it would bring
 # over or create: a file, folder, link or device. Unchanged items start with
 # ".", and "*deleting" is not a transfer.
+_ITEM_ARRIVES = re.compile(r'^[<>ch][fdLDS][.+?cstpoguaxn]{9} ')
 # What rsync prints for a file `--update` skips because the one here is newer.
 _IS_NEWER = ' is newer'
-_ITEM_ARRIVES = re.compile(r'^[<>ch][fdLDS][.+?cstpoguaxn]{9} ')
 
 
 def route_failed(return_code: int) -> bool:
@@ -80,8 +80,6 @@ class TransferRoute:
 # UI is told about every one over the socket; this only bounds writes.
 PROGRESS_WRITE_INTERVAL = 1.0
 
-# Said when DragonCP restarted during a copy and could not read how it ended.
-# Starts with the prefix the sync engine looks for (`UNKNOWN_RESULT_PREFIX`).
 # How long an rsync that has to be stopped is given to go on its own before it
 # is killed. It puts its half-copied file away first, which takes a moment.
 STOP_TERM_SECONDS = 10.0
@@ -98,6 +96,8 @@ class CopyNotRecorded(RuntimeError):
     """
 
 
+# Said when DragonCP restarted during a copy and could not read how it ended.
+# Starts with the prefix the sync engine looks for (`UNKNOWN_RESULT_PREFIX`).
 UNKNOWN_RESULT_MESSAGE = ('Result unknown: DragonCP restarted while this was copying and '
                           'could not read how rsync finished. Check the folder, then retry '
                           'or mark it done.')
@@ -152,6 +152,24 @@ def _rsync_reason(lines: List[str]) -> str:
     closing = [line for line in lines if line.startswith(('rsync error:', 'rsync warning:'))]
     found = (causes or closing or [''])[-1].strip()
     return found[:300]
+
+
+#: What ssh says when it gives up on signing in. Whole lines: a copy's output
+#: also names every file, and "Permission denied (13)" is a file rsync may not
+#: read, which says nothing about the login.
+_LOGIN_REFUSED = re.compile(r'^\S+@\S+: (Permission denied \([a-z,-]+\))\.?$|'
+                            r'^Received disconnect from \S+ .*: (Too many authentication failures)$')
+_HOST_KEY_REFUSED = re.compile(r'^(Host key verification failed)\.?$')
+
+
+def login_failure(lines: List[str]) -> Optional[Tuple[str, str]]:
+    """(kind, what ssh said) when rsync's output shows our login was refused."""
+    for line in lines:
+        for kind, pattern in ((FAILED_AUTH, _LOGIN_REFUSED), (FAILED_HOST_KEY, _HOST_KEY_REFUSED)):
+            found = pattern.match(line.strip())
+            if found:
+                return kind, next(part for part in found.groups() if part)
+    return None
 
 
 def _to_bytes(number: str, unit: str) -> int:
@@ -291,6 +309,9 @@ class TransferService:
         # Optional so every existing construction of this service keeps working
         # and simply never takes the fast route.
         self.remote_daemon = remote_daemon
+        #: The app's RemoteSession: whether a login is allowed now, and who is
+        #: told when one is refused. None in tests.
+        self.remote_logins = None
         self.transfers = {}  # Active transfer processes: {transfer_id: process}
 
         # The current run of rsync for each transfer: {transfer_id: CopyAttempt}.
@@ -524,10 +545,6 @@ class TransferService:
             return command, ssh_fallback, None
         return first, first_fallback, ((command, ssh_fallback) if listed else None)
 
-    def _take_ssh_fallback(self, transfer_id: str) -> Optional[List[str]]:
-        with self._stops_lock:
-            return self._ssh_fallbacks.pop(transfer_id, None)
-
     def _emit_logs(self, transfer_id: str, tail: List[str], log_count: int, status: str):
         """
         Send a transfer's log tail to the clients watching that transfer.
@@ -670,23 +687,27 @@ class TransferService:
         return TransferRoute(SSH, self._ssh_source(source_path, trailing_slash),
                              self._ssh_args())
 
-    @contextmanager
-    def _short_lived_route(self):
-        """
-        For a dry run, which starts the transfer server but owns no watcher.
+    def logins_on_hold(self) -> str:
+        """Why rsync may not log in to the remote server now, or ''."""
+        return self.remote_logins.logins_on_hold() if self.remote_logins is not None else ''
 
-        A dry run moves metadata, so it gains nothing from the faster route
-        except proving the route WORKS before a transfer commits to it — a
-        misconfigured library or a refused address is much better found here.
-        What it must not do is leave the server listening afterwards, which is
-        what happened: releasing only ever ran when a transfer completed, and a
-        dry run is not a transfer.
+    def _note_login(self, return_code: int, lines: List[str], started: float) -> None:
+        """rsync over SSH ended: when the login itself was refused, stop all logins."""
+        refused = login_failure(lines) if return_code != 0 else None
+        if refused and self.remote_logins is not None:
+            self.remote_logins.login_refused(*refused, started, by_sync=True)
+
+    def _route_for_copy(self, source_path: str, trailing_slash: bool = True) -> 'TransferRoute':
+        """The route of a copy that starts now. Raises when it would need a refused login.
+
+        The sync looked before it came here, so this is the login that starts
+        the transfer server having been refused a moment ago.
         """
-        if self.remote_daemon is None:
-            yield
-            return
-        with self.remote_daemon.borrowed(self._daemon_still_needed):
-            yield
+        route = self.resolve_route(source_path, trailing_slash=trailing_slash)
+        held = '' if route.is_daemon else self.logins_on_hold()
+        if held:
+            raise RuntimeError(held)
+        return route
 
     def _daemon_still_needed(self) -> bool:
         """Whether a real transfer is using the server right now."""
@@ -752,11 +773,26 @@ class TransferService:
         fails because the transfer server is down or broken would otherwise
         refuse the sync outright — worse than the slow route it exists to beat.
         A timeout on SSH still raises, exactly as before.
+
+        While logins are on hold nothing is run over SSH: the answer is a dry
+        run that failed, with the reason.
         """
+        def over_ssh(command):
+            held = self.logins_on_hold()
+            if held:
+                together = run_kwargs.get('stderr') is subprocess.STDOUT
+                return subprocess.CompletedProcess(command, 255, held if together else '', held)
+            started = time.time()
+            answer = subprocess.run(command, **run_kwargs)
+            said = f"{answer.stderr or ''}\n{answer.stdout or ''}" if answer.returncode else ''
+            self._note_login(answer.returncode, said.splitlines(), started)
+            return answer
+
         command = build(route)
         print(f"{label}: {' '.join(command)}")
         try:
-            result = subprocess.run(command, **run_kwargs)
+            result = subprocess.run(command, **run_kwargs) if route.is_daemon \
+                else over_ssh(command)
         except subprocess.TimeoutExpired:
             if not route.is_daemon:
                 raise
@@ -770,7 +806,7 @@ class TransferService:
                   f"running it again over SSH")
             command = build(self._ssh_route(source_path, trailing_slash=True))
             print(f"{label} (SSH): {' '.join(command)}")
-            result = subprocess.run(command, **run_kwargs)
+            result = over_ssh(command)
         return result
 
     def perform_dry_run_rsync(self, source_path: str, dest_path: str,
@@ -796,7 +832,7 @@ class TransferService:
         run itself did not finish.
         """
         try:
-            print(f"🔍 Starting dry-run validation")
+            print("🔍 Starting dry-run validation")
             print(f"   Source: {source_path}")
             print(f"   Dest: {dest_path}")
             
@@ -855,7 +891,7 @@ class TransferService:
             validation_result['rsync_exit_code'] = result.returncode
 
             # rsync's own verdict comes first. A dry run that could not finish —
-            # the media server unreachable, the folder missing — lists nothing,
+            # the remote server unreachable, the folder missing — lists nothing,
             # and nothing listed would otherwise read as "nothing to change".
             # 24 is files vanishing mid-scan (Sonarr moving an import), which is
             # still a complete answer.
@@ -898,7 +934,7 @@ class TransferService:
             validation_result['safe_to_sync'] = True
             validation_result['reason'] = "All safety checks passed"
 
-            print(f"📊 Dry-run results:")
+            print("📊 Dry-run results:")
             print(f"   Server files: {validation_result['server_file_count']}")
             print(f"   Local files: {validation_result['local_file_count']}")
             print(f"   Incoming: {validation_result['incoming_count']}")
@@ -908,7 +944,7 @@ class TransferService:
             return validation_result
             
         except subprocess.TimeoutExpired:
-            print(f"❌ Dry-run timed out")
+            print("❌ Dry-run timed out")
             return {
                 'safe_to_sync': False,
                 'reason': 'Dry-run operation timed out',
@@ -1198,11 +1234,10 @@ class TransferService:
             # Get SSH connection details
             ssh_user = self.config.get("REMOTE_USER")
             ssh_host = self.config.get("REMOTE_IP")
-            ssh_password = self.config.get("REMOTE_PASSWORD", "")
             ssh_key_path = self.config.get("SSH_KEY_PATH", "")
 
             if is_simulation:
-                print(f"🎭 Simulation transfer - running rsync locally, no SSH")
+                print("🎭 Simulation transfer - running rsync locally, no SSH")
             print(f"🔑 SSH User: {ssh_user}")
             print(f"🔑 SSH Host: {ssh_host}")
             print(f"🔑 SSH Key Path: {ssh_key_path}")
@@ -1321,7 +1356,7 @@ class TransferService:
                 # rsync is asked for the contents of something that is not a
                 # directory. Both routes obey the same rule.
                 trailing_slash = operation_type != "file"
-                route = self.resolve_route(source_path, trailing_slash=trailing_slash)
+                route = self._route_for_copy(source_path, trailing_slash)
                 if route.is_daemon:
                     ssh = self._ssh_route(source_path, trailing_slash)
                     ssh_fallback = rsync_cmd + ssh.args + [ssh.source, f"{dest_path}/"]
@@ -1603,10 +1638,10 @@ class TransferService:
         """
         Run one Explore plan.
 
-        The plan already decided exactly which files move, and anything being
-        superseded or removed was moved into the backup directory before this
-        was called. So rsync is handed a literal file list and is deliberately
-        NOT given:
+        The plan already decided exactly which files move, and the Backup Engine
+        moves each replaced file to Backups after the copy, once the new one is
+        proven on disk. So rsync is handed a literal file list and is
+        deliberately NOT given:
 
           --delete       the plan owns removals; rsync must not invent any
           --update       an upgrade whose local copy has a newer mtime would
@@ -1626,7 +1661,7 @@ class TransferService:
                 })
                 return False
 
-            route = self.resolve_route(source_path, trailing_slash=True)
+            route = self._route_for_copy(source_path)
             rsync_cmd = self.build_explore_rsync_command(
                 source_path, dest_path, backup_dir, files_from, mode, route,
             )
@@ -1694,6 +1729,11 @@ class TransferService:
                 # this transfer's current run.
                 return None
 
+            held = self.logins_on_hold()
+            if held:
+                print(f"⚠️  Transfer {transfer_id}: not run again over SSH. {held}")
+                return None
+
             reason = _rsync_reason(tail)
             line = (f"⚠️ The transfer server failed (rsync exit {return_code}"
                     f"{': ' + reason if reason else ''}). Running this again over SSH — "
@@ -1742,7 +1782,7 @@ class TransferService:
         if stopping:
             try:
                 process.terminate()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - it had already ended
                 pass
         elif callable(self.on_route_fallback):
             try:
@@ -1812,7 +1852,7 @@ class TransferService:
         if attempt.stop is not None:
             try:
                 process.terminate()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - it had already ended
                 pass
         return process
 
@@ -1851,6 +1891,7 @@ class TransferService:
     def _watch_run(self, transfer_id: str, process, attempt: CopyAttempt) -> str:
         """Read rsync's output until it exits. Returns the run's outcome."""
         print(f"🔍 Starting monitoring for transfer {transfer_id} (PID: {process.pid})")
+        started = time.time()
 
         try:
             # Use the socketio instance passed to the constructor
@@ -1974,6 +2015,8 @@ class TransferService:
             print(f"⏳ Waiting for transfer {transfer_id} to complete...")
             return_code = process.wait()
             print(f"🏁 Transfer {transfer_id} completed with return code: {return_code}")
+            # Before the queue moves on: the next copy asks whether it may log in.
+            self._note_login(return_code, own_lines, started)
 
             # Failed on the fast route: run the same transfer once more over
             # SSH before calling it failed. The new rsync is watched by a fresh
@@ -2191,7 +2234,7 @@ class TransferService:
             with self._process_lock:
                 current = self.transfer_model.get(transfer_id) or transfer
                 pid = current.get('rsync_process_id')
-                has_process = bool(pid) and self._is_process_running(pid)
+                has_process = bool(pid) and self._is_process_running(pid, transfer_id)
 
                 # Recorded on the run before the process check, not inside it.
                 # `has_process` is a point-in-time answer: rsync can have exited
@@ -2256,7 +2299,7 @@ class TransferService:
         with self._process_lock:
             current = self.transfer_model.get(transfer_id) or transfer
             pid = current.get('rsync_process_id')
-            has_process = bool(pid) and self._is_process_running(pid)
+            has_process = bool(pid) and self._is_process_running(pid, transfer_id)
 
             # The request goes on the run first, so its monitor does not race
             # us to 'failed'. Left there even when there is no process to
@@ -2299,33 +2342,6 @@ class TransferService:
         print(f"⏸️  Transfer {transfer_id} paused")
         return True, 'Transfer paused'
 
-    def restart_transfer(self, transfer_id: str, backup_dir: str) -> bool:
-        """Restart a failed or cancelled transfer"""
-        transfer = self.transfer_model.get(transfer_id)
-        if not transfer:
-            return False
-        
-        if transfer['status'] in ['failed', 'cancelled', 'completed']:
-            # Reset transfer status
-            self.transfer_model.update(transfer_id, {
-                'status': 'pending',
-                'progress': 'Restarting transfer...',
-                'rsync_process_id': None,
-                'start_time': datetime.now().isoformat(),
-                'end_time': None
-            })
-            
-            # Start the transfer again
-            return self.start_rsync_process(
-                transfer_id, 
-                transfer['source_path'], 
-                transfer['dest_path'], 
-                transfer['operation_type'],
-                backup_dir
-            )
-        
-        return False
-
     def resume_active_transfers(self):
         """Resume transfers that were running when app was stopped"""
         active_transfers = self.transfer_model.get_all(statuses=['running'], include_logs=False)
@@ -2337,7 +2353,8 @@ class TransferService:
                 active_running_transfer_ids.append(transfer['transfer_id'])
 
                 # Check if process is still running
-                if transfer['rsync_process_id'] and self._is_process_running(transfer['rsync_process_id']):
+                if transfer['rsync_process_id'] and self._is_process_running(
+                        transfer['rsync_process_id'], transfer['transfer_id']):
                     print(f"📋 Resuming monitoring for transfer {transfer['transfer_id']} (PID: {transfer['rsync_process_id']})")
                     # A run like any other, so a pause or cancel of it is
                     # honoured and its watcher waits for it to really end.
@@ -2368,18 +2385,24 @@ class TransferService:
 
         return active_running_transfer_ids
     
-    def _is_process_running(self, pid: int) -> bool:
-        """Check if a process is still running"""
-        try:
-            import psutil
+    def _is_process_running(self, pid: int, transfer_id: str) -> bool:
+        """
+        Whether this pid is still this transfer's rsync.
+
+        A pid in the database can be from before a reboot and belong to another
+        program by now, or to another copy. That one must be neither watched nor
+        stopped. Every copy names its own tray, which has the transfer's id.
+        """
+        import psutil
+        with self._process_lock:
+            started = self.transfers.get(transfer_id)
+        if started is not None and getattr(started, 'pid', None) == pid:
             return psutil.pid_exists(pid)
-        except ImportError:
-            # Fallback method without psutil
-            try:
-                os.kill(pid, 0)
-                return True
-            except OSError:
-                return False
+        try:
+            process = psutil.Process(pid)
+            return 'rsync' in process.name() and transfer_id in ' '.join(process.cmdline())
+        except psutil.Error:
+            return False
     
     def _resume_transfer_monitoring(self, transfer_id: str,
                                     attempt: Optional[CopyAttempt] = None):

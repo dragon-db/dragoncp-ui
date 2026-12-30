@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
 DragonCP Queue Manager
-Manages transfer queue with max concurrent transfers and destination validation
+Decides when a copy may start: one writer per folder, a few copies at once.
+
+Rules, reasons and where to start: `docs/areas/queue.md`.
 """
 
 import threading
 import os
-from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 
@@ -30,6 +31,9 @@ class QueueManager:
         # "Is the fast route switched on and set up?" Asked without touching
         # the network. Set by the coordinator; None means SSH only.
         self.fast_route_on = None
+        # "Why may nothing log in to the remote server now?", or ''. Set by the
+        # coordinator; None in tests.
+        self.logins_on_hold = None
         
         # Track active destinations to prevent duplicates
         # Format: {normalized_dest_path: transfer_id}
@@ -141,7 +145,13 @@ class QueueManager:
         copies are running and every one of them is on SSH: then the fast
         route is plainly not being used, and a third may start. A copy whose
         route is not written down yet counts as a fast one.
+
+        None at all while the remote server refuses our login: each start would
+        be one more refused login. What waits starts when a person has pressed
+        Connect (`TransferCoordinator.logins_changed`).
         """
+        if self.logins_on_hold and self.logins_on_hold():
+            return 0
         limit = self.MAX_CONCURRENT_TRANSFERS
         try:
             fast = bool(self.fast_route_on and self.fast_route_on())
@@ -308,7 +318,7 @@ class QueueManager:
                 self.active_destinations[normalized_dest] = transfer_id
                 print(f"⏳ Transfer {transfer_id} should be QUEUED -> {dest_path}")
                 print(f"   (Currently {len(self.running_transfers)}/{self.slot_limit()} transfers running)")
-                print(f"   Destination reserved to prevent duplicates")
+                print("   Destination reserved to prevent duplicates")
                 return (False, 'queued')
     
     def hold_folder(self, hold_id: str, dest_path: str,
@@ -644,7 +654,8 @@ class QueueManager:
     def force_unregister_stale_transfers(self, promote: bool = True):
         """
         Cleanup method to remove stale entries from tracking and rebuild queue state.
-        Should be called on app startup or periodically.
+        For the start only. On a running app it would drop the folders kept by
+        `hold_folder` (a restore, an edit at work), which are in memory only.
 
         `promote=False` rebuilds without starting anything. Start-up uses it so
         the sync engine can look at what a restart interrupted before the queue

@@ -136,7 +136,7 @@ def _amount(value: Any, unit: Any) -> Optional[int]:
 def parse_disk_api(payload: Any) -> Reading:
     """The remote server's disk API answer, in bytes.
 
-    Its figures are whole units (1779 of 1863 G), so it is exact to about one
+    Its figures are whole units (850 of 1000 G), so it is exact to about one
     GiB. `free_storage_bytes` is computed from the same rounded figures.
     """
     stats = payload.get('service_stats_info') if isinstance(payload, dict) else None

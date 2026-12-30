@@ -16,7 +16,8 @@ both are what makes an activity trail trustworthy:
     Sessions do not outlive account changes. Every token carries the account's
     `token_version`, and every authenticated request compares it against the
     row. Disabling an account, changing its password, or renaming it bumps that
-    number and retires the tokens already issued.
+    number and retires the tokens already issued. Signing out ends one session:
+    its id is written down and refused from then on.
 
     Every request resolves an actor. `g.current_actor` names who is responsible,
     and it is the same vocabulary background jobs use, so nothing that happens
@@ -26,11 +27,13 @@ both are what makes an activity trail trustworthy:
 import os
 import jwt
 import functools
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict, Any
 from flask import request, jsonify, g
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import env_file
 from actor import admin_actor
 
 
@@ -56,46 +59,11 @@ def get_account_store():
 
 
 def _load_env_file() -> Dict[str, str]:
-    """
-    Load configuration from dragoncp_env.env or .env file.
-    This is used for auth config to avoid circular imports with DragonCPConfig.
-    """
+    """The env file, read once."""
     global _env_config_cache
-
-    if _env_config_cache is not None:
-        return _env_config_cache
-
-    config = {}
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-
-    # Try dragoncp_env.env first, then .env
-    env_files = [
-        os.path.join(script_dir, 'dragoncp_env.env'),
-        os.path.join(script_dir, '.env'),
-    ]
-
-    for env_file in env_files:
-        if os.path.exists(env_file):
-            try:
-                with open(env_file, 'r') as f:
-                    for line in f:
-                        line = line.strip()
-                        if line and not line.startswith('#') and '=' in line:
-                            key, value = line.split('=', 1)
-                            config[key.strip()] = value.strip().strip('"').strip("'")
-                print(f"🔐 Auth config loaded from: {env_file}")
-                break
-            except Exception as e:
-                print(f"⚠️  Error loading auth config from {env_file}: {e}")
-
-    _env_config_cache = config
-    return config
-
-
-def reset_env_config_cache() -> None:
-    """Drop the cached environment file. For tests."""
-    global _env_config_cache
-    _env_config_cache = None
+    if _env_config_cache is None:
+        _env_config_cache = env_file.read()
+    return _env_config_cache
 
 
 def get_auth_config() -> Dict[str, Any]:
@@ -313,11 +281,6 @@ def authenticate(username: str, password: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def verify_credentials(username: str, password: str) -> bool:
-    """Whether a username and password are valid. Prefer `authenticate()`."""
-    return authenticate(username, password) is not None
-
-
 def hash_password(password: str) -> str:
     """Generate a password hash for storing against an account"""
     return generate_password_hash(password, method='pbkdf2:sha256')
@@ -325,13 +288,25 @@ def hash_password(password: str) -> str:
 
 # ===== JWT TOKEN MANAGEMENT =====
 
-def _build_payload(identity: Dict[str, Any], token_type: str, expiry: datetime) -> Dict[str, Any]:
+#: How long a sign-in lasts at most. The refresh token is not renewed.
+REFRESH_TOKEN_DAYS = 7
+
+
+def new_session_id() -> str:
+    """One sign-in in one browser. Both its tokens carry it, so signing out can
+    end that one and leave the person's other browsers alone."""
+    return secrets.token_hex(16)
+
+
+def _build_payload(identity: Dict[str, Any], token_type: str, expiry: datetime,
+                   session_id: Optional[str]) -> Dict[str, Any]:
     """The claims every token carries."""
     return {
         'sub': identity['username'],
         'uid': identity['account_id'],
         'tv': identity['token_version'],
         'src': identity['source'],
+        'ses': session_id,
         'role': identity.get('role', 'admin'),
         'iat': datetime.now(timezone.utc),
         'exp': expiry,
@@ -339,7 +314,7 @@ def _build_payload(identity: Dict[str, Any], token_type: str, expiry: datetime) 
     }
 
 
-def generate_token(identity: Dict[str, Any]) -> Tuple[str, datetime]:
+def generate_token(identity: Dict[str, Any], session_id: Optional[str] = None) -> Tuple[str, datetime]:
     """
     Generate a JWT access token for an authenticated identity.
     Returns tuple of (token, expiry_datetime)
@@ -347,22 +322,21 @@ def generate_token(identity: Dict[str, Any]) -> Tuple[str, datetime]:
     config = get_auth_config()
 
     expiry = datetime.now(timezone.utc) + timedelta(hours=config['jwt_expiry_hours'])
-    payload = _build_payload(identity, 'access', expiry)
+    payload = _build_payload(identity, 'access', expiry, session_id)
     token = jwt.encode(payload, config['jwt_secret'], algorithm=config['jwt_algorithm'])
 
     return token, expiry
 
 
-def generate_refresh_token(identity: Dict[str, Any]) -> Tuple[str, datetime]:
+def generate_refresh_token(identity: Dict[str, Any], session_id: Optional[str] = None) -> Tuple[str, datetime]:
     """
     Generate a refresh token with longer expiry.
     Returns tuple of (token, expiry_datetime)
     """
     config = get_auth_config()
 
-    # Refresh token lasts 7 days
-    expiry = datetime.now(timezone.utc) + timedelta(days=7)
-    payload = _build_payload(identity, 'refresh', expiry)
+    expiry = datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_DAYS)
+    payload = _build_payload(identity, 'refresh', expiry, session_id)
     token = jwt.encode(payload, config['jwt_secret'], algorithm=config['jwt_algorithm'])
 
     return token, expiry
@@ -409,6 +383,12 @@ REASON_DISABLED = 'ACCOUNT_DISABLED'
 REASON_REVOKED = 'SESSION_REVOKED'
 
 
+def session_ended(session_id: Optional[str]) -> bool:
+    """Whether somebody signed out of this session."""
+    return bool(session_id and _account_store is not None
+                and _account_store.session_ended(session_id))
+
+
 def resolve_identity(payload: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
     """
     Confirm the account behind a valid token may still act, and return it.
@@ -421,6 +401,9 @@ def resolve_identity(payload: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]],
     Returns (identity, REASON_OK) or (None, reason).
     """
     source = payload.get('src', SOURCE_ENV)
+
+    if session_ended(payload.get('ses')):
+        return None, REASON_REVOKED
 
     if source == SOURCE_ENV:
         # A fallback session is only good while the fallback is still in force.
@@ -470,49 +453,15 @@ def _bind_identity_to_request(identity: Dict[str, Any], payload: Dict[str, Any])
     g.token_payload = payload
 
 
-def _clear_identity_from_request() -> None:
-    g.current_user = None
-    g.current_account_id = None
-    g.current_account = None
-    g.current_actor = None
-    g.token_payload = None
-
-
-def _is_websocket_upgrade_request() -> bool:
-    """
-    Detect whether this request is a WebSocket upgrade request.
-    """
-    upgrade_header = request.headers.get('Upgrade', '').lower()
-    if upgrade_header == 'websocket':
-        return True
-
-    if str(request.environ.get('HTTP_UPGRADE', '')).lower() == 'websocket':
-        return True
-
-    # Some WSGI servers expose a websocket object in environ.
-    if request.environ.get('wsgi.websocket') is not None:
-        return True
-
-    return False
-
-
 def get_token_from_request() -> Optional[str]:
     """
-    Extract JWT token from request.
-    For normal HTTP requests, only Authorization header (Bearer) is accepted.
-    Query parameter token is accepted only for WebSocket upgrade requests.
+    The access token of a request: the Authorization header, and nothing else.
+
+    Never the address. Proxies log addresses.
     """
-    # Try Authorization header first
     auth_header = request.headers.get('Authorization', '')
     if auth_header.startswith('Bearer '):
         return auth_header[7:]  # Remove 'Bearer ' prefix
-
-    # Allow query token only during websocket upgrade requests
-    if _is_websocket_upgrade_request():
-        token = request.args.get('token')
-        if token:
-            return token
-
     return None
 
 
@@ -597,33 +546,6 @@ def require_auth_pending_ok(f):
     return _protect(f, allow_password_change_pending=True)
 
 
-def optional_auth(f):
-    """
-    Decorator for routes that work with or without authentication.
-    Sets g.current_user if authenticated, None otherwise.
-    """
-    @functools.wraps(f)
-    def decorated_function(*args, **kwargs):
-        token = get_token_from_request()
-
-        if token:
-            payload = validate_token(token, token_type='access')
-            if payload:
-                identity, reason = resolve_identity(payload)
-                if identity is not None:
-                    _bind_identity_to_request(identity, payload)
-                else:
-                    _clear_identity_from_request()
-            else:
-                _clear_identity_from_request()
-        else:
-            _clear_identity_from_request()
-
-        return f(*args, **kwargs)
-
-    return decorated_function
-
-
 # ===== WEBSOCKET AUTHENTICATION =====
 
 def validate_websocket_token(auth_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -646,10 +568,11 @@ def validate_websocket_token(auth_data: Dict[str, Any]) -> Optional[Dict[str, An
 
     identity, _reason = resolve_identity(payload)
 
-    return identity
+    return None if identity is None else {**identity, 'session_id': payload.get('ses')}
 
 
-def websocket_identity_still_valid(account_id: Optional[int], token_version: int, source: str) -> bool:
+def websocket_identity_still_valid(account_id: Optional[int], token_version: int, source: str,
+                                   session_id: Optional[str] = None) -> bool:
     """
     Whether a connection accepted earlier is still backed by a live account.
 
@@ -657,6 +580,9 @@ def websocket_identity_still_valid(account_id: Optional[int], token_version: int
     disabled admin would keep receiving updates until they happened to
     disconnect. The cleanup thread calls this to close that gap.
     """
+    if session_ended(session_id):
+        return False
+
     if source == SOURCE_ENV:
         return env_fallback_active()
 
@@ -714,7 +640,7 @@ def is_auth_configured() -> bool:
         try:
             if _account_store.count_enabled() > 0:
                 return True
-        except Exception:
-            pass
+        except Exception as error:  # noqa: BLE001
+            print(f"⚠️  Could not count the accounts: {error}")
 
     return _env_identity() is not None

@@ -271,6 +271,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.keys(), ['storage.warning'])
         self.assertIn('90.7% full', self.sent[0].title)
         self.assertEqual(self.sent[0].author, 'STORAGE WARNING - REMOTE SERVER')
+        self.assertEqual(self.sent[0].link_path, '/notifications')
         self.step()
         self.assertEqual(self.keys(), ['storage.warning'])
         self.api = api_payload(used=1779)          # 95.5%
@@ -447,7 +448,16 @@ class MonitorTests(unittest.TestCase):
     def test_restarting_the_disk_api_runs_one_command(self):
         ok, message = self.monitor.restart_disk_api()
         self.assertTrue(ok, message)
-        self.assertEqual(self.session.commands, ['systemctl --user restart ultra-api'])
+        self.assertEqual(len(self.session.commands), 1)
+        self.assertTrue(self.session.commands[0].startswith('export XDG_RUNTIME_DIR='))
+        self.assertTrue(self.session.commands[0].endswith('; systemctl --user restart ultra-api'))
+
+    def test_the_test_instance_does_not_restart_the_disk_api(self):
+        self.monitor.test_mode = True
+        ok, message = self.monitor.restart_disk_api()
+        self.assertFalse(ok)
+        self.assertIn('Test mode', message)
+        self.assertEqual(self.session.commands, [])
 
 
 class CompulsoryPingTests(unittest.TestCase):

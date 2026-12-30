@@ -383,6 +383,14 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.service.signature_ok(SERIES_ID, signature))
         self.assertFalse(self.service.signature_ok(ITEM_MOVIE, signature))
         self.assertFalse(self.service.signature_ok(SERIES_ID, ''))
+        self.assertFalse(self.service.signature_ok(SERIES_ID, 'é'))
+
+    def test_a_poster_address_stops_working_after_two_days(self):
+        signature = self.service.poster_url(SERIES_ID).split('s=')[1]
+        self.now += 86400
+        self.assertTrue(self.service.signature_ok(SERIES_ID, signature))
+        self.now += 86400
+        self.assertFalse(self.service.signature_ok(SERIES_ID, signature))
 
 
 class FakeResponse:
@@ -526,12 +534,12 @@ class RouteTests(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
-        with patch('services.connectors.transport.requests.get', return_value=Streamed()) as get:
+        with patch('services.connectors.transport.requests.request', return_value=Streamed()) as get:
             response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, b'\xff\xd8poster')
         self.assertEqual(response.mimetype, 'image/jpeg')
-        self.assertIn(f'/Items/{SERIES_ID}/Images/Primary', get.call_args[0][0])
+        self.assertIn(f'/Items/{SERIES_ID}/Images/Primary', get.call_args[0][1])
 
 
 if __name__ == '__main__':

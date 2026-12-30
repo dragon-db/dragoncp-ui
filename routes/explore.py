@@ -59,7 +59,7 @@ def rate_limited(f):
             retry_after = int(_WINDOW_SECONDS - (now - hits[0])) + 1
             return jsonify({
                 'status': 'error',
-                'message': 'Too many library checks. Give the media server a moment.',
+                'message': 'Too many library checks. Give the remote server a moment.',
                 'retry_after': retry_after,
             }), 429
         hits.append(now)

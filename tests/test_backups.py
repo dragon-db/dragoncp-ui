@@ -470,7 +470,7 @@ class SorterTests(BackupsTestCase):
         self.stage('transfer_9', f"{SHOW} - S01E01 - A.mkv")
         result = self.sort('transfer_9', 'tvshows', os.path.join(self.tv_root, SHOW, 'Season 01'))
 
-        self.assertEqual(result.file_count, 1)
+        self.assertEqual(sum(len(capture.files) for capture in result.captures), 1)
         self.assertFalse(any('half-a-file' in p for p in self.tree()))
 
     def test_a_transfer_that_displaced_nothing_creates_nothing(self):

@@ -2,6 +2,8 @@
 """
 The connector layer — one way to talk to an outside service.
 
+Rules, reasons and where to start: `docs/areas/integrations.md`.
+
 Anything in this application that wants to announce something writes this and
 nothing else:
 
@@ -40,7 +42,6 @@ from services.connectors.service import (
     configure,
     get_service,
     notify,
-    shutdown,
 )
 
 # Last, and after everything it depends on: importing the adapters is what
@@ -63,5 +64,4 @@ __all__ = [
     'configure',
     'get_service',
     'notify',
-    'shutdown',
 ]

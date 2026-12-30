@@ -11,9 +11,9 @@ Three properties make this safe enough to run unattended after every transfer:
 
   * it only ever touches files that are ALREADY out of the library, so a
     failure here cannot damage media,
-  * it is a rename within one filesystem — instant regardless of file size,
-    because the backup area and the library are separate devices but the
-    staging folder and the tree are not,
+  * it is a rename within one filesystem, instant regardless of file size:
+    the staging folder and the tree are both inside the Backups folder,
+    whichever disk the library is on,
   * it is idempotent. If it dies part-way the staging folder still holds
     whatever is left, and the next run finishes the job.
 
@@ -77,10 +77,6 @@ class SortResult:
     #: Files that could not be moved into the tree: {'source', 'error'}. They
     #: are still where they were.
     unmoved: List[Dict] = field(default_factory=list)
-
-    @property
-    def file_count(self) -> int:
-        return sum(len(c.files) for c in self.captures)
 
     @property
     def total_size(self) -> int:
@@ -249,7 +245,10 @@ class BackupSorter:
         manifest = {
             'version_id': capture.capture_id,
             'kind': capture.kind,
-            'captured_at': capture.captured_at.isoformat().replace('+00:00', 'Z'),
+            # Always with decimals: these are sorted as text, and "05Z" comes after
+            # "05.400Z".
+            'captured_at': capture.captured_at.isoformat(
+                timespec='microseconds').replace('+00:00', 'Z'),
             'reason': capture.reason,
             'origin': capture.origin,
             'run_id': capture.run_id,

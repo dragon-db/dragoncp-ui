@@ -173,8 +173,6 @@ export const authApi = {
 
   status: async (): Promise<{
     auth_configured: boolean;
-    account_count?: number;
-    using_fallback_account?: boolean;
   }> => {
     const response = await api.get("/auth/status");
     return response.data;

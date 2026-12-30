@@ -311,20 +311,6 @@ class LibraryListTests(RefresherCase):
         self.refresher.request(self.season())
         self.assertEqual(self.jellyfin.listed, 2)
 
-    def test_the_pairing_can_be_read_for_every_folder(self):
-        self.jellyfin.listing = (True, LIBRARIES[:2], '')
-        state = self.refresher.matches()
-        self.assertTrue(state['connected'] and state['on'])
-        self.assertEqual([(f['folder'], f['library']) for f in state['folders']],
-                         [('movies', 'Films'), ('tv_shows', None), ('anime', 'Anime')])
-        self.assertIn('tv_shows', state['folders'][1]['why_not'])
-
-    def test_the_pairing_says_when_jellyfin_is_off(self):
-        self.connected = False
-        state = self.refresher.matches()
-        self.assertFalse(state['connected'])
-        self.assertEqual(state['folders'], [])
-
 
 class AdapterTests(unittest.TestCase):
     def adapter(self, config=None):

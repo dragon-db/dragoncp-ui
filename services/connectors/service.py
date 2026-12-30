@@ -15,6 +15,7 @@ not the one after a restart.
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import urlparse
 
 from services.connectors import registry, routing
 from services.connectors.base import (
@@ -152,6 +153,37 @@ class ConnectorService:
             config=config,
             secrets=lambda name: typed[name] if name in typed else saved(name),
         )
+
+    def key_for_another_host(self, connector_id: str,
+                             draft: Optional[Dict[str, Any]]) -> str:
+        """The label of a saved key these values would send to a new host, or ''.
+
+        The key is never shown to anybody. Someone at an open browser could still
+        read it by typing an address of their own and pressing Test, so a new host
+        needs the key typed again. Another port on the same host does not.
+        """
+        adapter_class = registry.get_class(connector_id)
+        if not draft or adapter_class is None:
+            return ''
+        saved_config = (self.store.get_connector(connector_id) or {}).get('config') or {}
+
+        def host(value: Any) -> str:
+            text = str(value or '').strip()
+            return (urlparse(text if '://' in text else f'//{text}').hostname or '').lower()
+
+        moved = any(
+            field.kind == 'url' and field.required and draft.get(field.name)
+            and saved_config.get(field.name)
+            and host(draft[field.name]) != host(saved_config[field.name])
+            for field in adapter_class.config_fields)
+        if not moved:
+            return ''
+        for field in adapter_class.config_fields:
+            if (field.secret and field.required
+                    and draft.get(field.name, REDACTED) == REDACTED
+                    and self.store.secret(connector_id, field.name)):
+                return field.label
+        return ''
 
     def differs_from_saved(self, connector_id: str,
                            draft: Optional[Dict[str, Any]]) -> bool:
@@ -390,10 +422,3 @@ def announcement(event_key: str) -> Optional[List[Dict[str, Any]]]:
     except Exception:  # noqa: BLE001 - a sentence must never fail a sync
         logger.exception("Could not tell where %s would be announced", event_key)
         return None
-
-
-def shutdown() -> None:
-    global _service
-    if _service is not None:
-        _service.stop()
-        _service = None

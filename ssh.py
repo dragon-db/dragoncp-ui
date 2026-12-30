@@ -22,9 +22,12 @@ import shlex
 import logging
 import time
 import paramiko
-from typing import List, Dict, Tuple, Optional
+from typing import Tuple, Optional
 
 logger = logging.getLogger(__name__)
+
+#: How long the rest of a command's output is waited for once it has ended.
+LAST_OUTPUT_SECONDS = 5.0
 
 # ===== SSH HOST-KEY VERIFICATION (SEC-07) =====
 #
@@ -54,7 +57,6 @@ FAILED_HOST_KEY = "host_key"
 FAILED_NETWORK = "network"
 
 DEFAULT_KNOWN_HOSTS_FILENAME = "dragoncp_known_hosts"
-VALID_HOST_KEY_POLICIES = ("strict", "accept-new", "no")
 
 
 def normalize_host_key_policy(configured: Optional[str]) -> str:
@@ -138,7 +140,7 @@ class SSHManager:
         if self.client is not None:
             try:
                 self.client.close()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - already closed
                 pass
         return False
 
@@ -216,6 +218,11 @@ class SSHManager:
         except paramiko.AuthenticationException as e:
             # Before SSHException, which it is a kind of. A refused login is
             # what a server counts towards banning an address.
+            if 'timeout' in str(e).lower():
+                # paramiko's word for a server too slow to answer: no answer is
+                # not a refusal, and must not stop every sync until Connect.
+                print(f"SSH connection failed: {e}")
+                return self._failed(FAILED_NETWORK, str(e))
             logger.error("SSH: login refused by %s: %s", self.host, e)
             return self._failed(FAILED_AUTH, f"Login refused: {e}")
         except paramiko.BadHostKeyException as e:
@@ -279,30 +286,20 @@ class SSHManager:
         return shlex.quote(path)
 
     def execute_command(self, command: str) -> Tuple[int, str, str]:
-        """Execute command on remote server"""
-        if not self.connected:
-            return 1, "", "Not connected"
-        
-        try:
-            stdin, stdout, stderr = self.client.exec_command(command)
-            exit_code = stdout.channel.recv_exit_status()
-            output = stdout.read().decode('utf-8').strip()
-            error = stderr.read().decode('utf-8').strip()
-            return exit_code, output, error
-        except Exception as e:
-            return 1, "", str(e)
+        """Run a command that may take long or say much, such as listing a library."""
+        return self.run_command(command, timeout=600.0, max_bytes=64 * 1024 * 1024)
 
     def run_command(self, command: str, timeout: float = 60.0,
                     max_bytes: int = 8 * 1024 * 1024) -> Tuple[int, str, str]:
         """
         Run a command with a deadline, reading its output as it arrives.
 
-        `execute_command` waits for the exit status before reading anything, so
-        a command that writes more than the channel's window blocks forever, and
-        a link that goes quiet hangs the caller with it. This reads stdout and
-        stderr while the command runs and gives up at the deadline (exit 124,
-        the code `timeout(1)` uses). Output past `max_bytes` is dropped and the
-        command is stopped. Same session, one new channel: never a new login.
+        Waiting for the exit status before reading anything blocks for ever on a
+        command that writes more than the channel's window (about 2 MB), and on
+        a link that goes quiet. This reads stdout and stderr while the command
+        runs and gives up at the deadline (exit 124, the code `timeout(1)`
+        uses). Output past `max_bytes` is dropped and the command is stopped.
+        Same session, one new channel: never a new login.
         """
         if not self.connected or self.client is None:
             return 1, "", "Not connected"
@@ -315,10 +312,15 @@ class SSHManager:
         except Exception as e:  # noqa: BLE001
             return 1, "", str(e)
         out, err = bytearray(), bytearray()
+        ended = None
         try:
             channel.exec_command(command)
             while True:
                 busy = False
+                # Asked before reading: the last bytes and the end can arrive
+                # together, just after a read that found nothing. A connection
+                # that dropped sends no end, but nothing more either.
+                all_sent = getattr(channel, 'eof_received', True) or channel.closed
                 if channel.recv_ready():
                     out += channel.recv(65536)
                     busy = True
@@ -330,7 +332,12 @@ class SSHManager:
                 if busy:
                     continue
                 if channel.exit_status_ready():
-                    break
+                    # The status can overtake the last of the output. The end of
+                    # the output is what says all of it is here; a program left
+                    # behind in the background would never send it.
+                    ended = ended or time.monotonic()
+                    if all_sent or time.monotonic() - ended >= LAST_OUTPUT_SECONDS:
+                        break
                 if time.monotonic() >= deadline:
                     return 124, out.decode('utf-8', 'replace').strip(), \
                         f"No answer within {timeout:g} s"
@@ -343,7 +350,7 @@ class SSHManager:
         finally:
             try:
                 channel.close()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - already closed
                 pass
 
     def write_file(self, remote_path: str, content: str,
@@ -379,7 +386,7 @@ class SSHManager:
         finally:
             try:
                 sftp.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 - already closed
                 pass
 
     def read_file(self, remote_path: str, max_bytes: int = 65536) -> Optional[str]:
@@ -393,152 +400,15 @@ class SSHManager:
             return None
         try:
             sftp = self.client.open_sftp()
-        except Exception:
+        except Exception:  # noqa: BLE001 - None: "could not read"
             return None
         try:
             with sftp.open(remote_path, 'r') as handle:
                 return handle.read(max_bytes).decode('utf-8', 'replace')
-        except Exception:
+        except Exception:  # noqa: BLE001 - None: "could not read"
             return None
         finally:
             try:
                 sftp.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 - already closed
                 pass
-
-    def list_folders(self, path: str) -> List[str]:
-        """List folders in remote directory"""
-        # SECURITY: quote the path to prevent remote command injection
-        command = f'find {self._quote_remote_path(path)} -mindepth 1 -maxdepth 1 -type d -exec basename "{{}}" \\;'
-        exit_code, output, error = self.execute_command(command)
-
-        if exit_code == 0 and output:
-            folders = [f.strip() for f in output.split('\n') if f.strip()]
-            return sorted(folders, key=lambda x: (len(x), x))
-        return []
-    
-    def list_folders_with_metadata(self, path: str) -> List[Dict]:
-        """List folders in remote directory with metadata including most recent file modification time"""
-        # Get folder names with most recent file modification time within each folder
-        # SECURITY: quote the path to prevent remote command injection
-        command = f'''find {self._quote_remote_path(path)} -mindepth 1 -maxdepth 1 -type d -exec sh -c '
-            for dir; do
-                # Get the most recent file modification time within this folder (recursive)
-                latest_file_time=$(find "$dir" -type f -printf "%T@\\n" | sort -nr | head -1)
-                if [ -n "$latest_file_time" ]; then
-                    echo "$(basename "$dir")|$latest_file_time"
-                else
-                    # If no files found, use folder modification time as fallback
-                    echo "$(basename "$dir")|$(stat -c %Y "$dir")"
-                fi
-            done
-        ' _ {{}} +'''
-        
-        exit_code, output, error = self.execute_command(command)
-        
-        folders = []
-        if exit_code == 0 and output:
-            for line in output.strip().split('\n'):
-                if line.strip() and '|' in line:
-                    folder_name, mod_time = line.strip().split('|', 1)
-                    try:
-                        folders.append({
-                            'name': folder_name,
-                            'modification_time': int(float(mod_time))  # Convert from float timestamp
-                        })
-                    except ValueError:
-                        # Fallback for invalid modification time
-                        folders.append({
-                            'name': folder_name,
-                            'modification_time': 0
-                        })
-        
-        return folders
-    
-    def list_files(self, path: str) -> List[str]:
-        """List files in remote directory"""
-        # SECURITY: quote the path to prevent remote command injection
-        command = f'find {self._quote_remote_path(path)} -maxdepth 1 -type f -exec basename "{{}}" \\;'
-        exit_code, output, error = self.execute_command(command)
-        
-        if exit_code == 0 and output:
-            files = [f.strip() for f in output.split('\n') if f.strip()]
-            return sorted(files, key=lambda x: (len(x), x))
-        return []
-
-    def list_files_with_metadata(self, path: str) -> List[Dict]:
-        """List files in remote directory with metadata including modification time and size"""
-        # SECURITY: quote the path to prevent remote command injection
-        command = f'''find {self._quote_remote_path(path)} -maxdepth 1 -type f -exec sh -c '
-            for file; do
-                filename=$(basename "$file")
-                mod_time=$(stat -c %Y "$file")
-                file_size=$(stat -c %s "$file")
-                echo "$filename|$mod_time|$file_size"
-            done
-        ' _ {{}} +'''
-        
-        exit_code, output, error = self.execute_command(command)
-        
-        files = []
-        if exit_code == 0 and output:
-            for line in output.strip().split('\n'):
-                if line.strip() and '|' in line:
-                    parts = line.strip().split('|')
-                    if len(parts) >= 3:
-                        filename, mod_time, file_size = parts[0], parts[1], parts[2]
-                        try:
-                            files.append({
-                                'name': filename,
-                                'modification_time': int(mod_time),
-                                'size': int(file_size)
-                            })
-                        except ValueError:
-                            # Fallback for invalid data
-                            files.append({
-                                'name': filename,
-                                'modification_time': 0,
-                                'size': 0
-                            })
-        
-        return sorted(files, key=lambda x: x['modification_time'], reverse=True)
-
-    def get_folder_file_summary(self, path: str) -> Dict:
-        """Get summary of files in a folder including count, total size, and most recent modification"""
-        # SECURITY: quote the path to prevent remote command injection
-        command = f'''find {self._quote_remote_path(path)} -type f -exec sh -c '
-            total_size=0
-            latest_time=0
-            file_count=0
-            for file; do
-                file_count=$((file_count + 1))
-                file_size=$(stat -c %s "$file")
-                mod_time=$(stat -c %Y "$file")
-                total_size=$((total_size + file_size))
-                if [ $mod_time -gt $latest_time ]; then
-                    latest_time=$mod_time
-                fi
-            done
-            echo "$file_count|$total_size|$latest_time"
-        ' _ {{}} +'''
-        
-        exit_code, output, error = self.execute_command(command)
-        
-        if exit_code == 0 and output:
-            try:
-                parts = output.strip().split('|')
-                if len(parts) >= 3:
-                    return {
-                        'file_count': int(parts[0]),
-                        'total_size': int(parts[1]),
-                        'latest_modification': int(parts[2])
-                    }
-            except ValueError:
-                pass
-        
-        return {
-            'file_count': 0,
-            'total_size': 0,
-            'latest_modification': 0
-        }
-

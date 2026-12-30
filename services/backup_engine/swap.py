@@ -555,9 +555,35 @@ class SwapMixin:
             found.append(path)
         return found
 
+    @staticmethod
+    def _unreadable(folder: str) -> bool:
+        """
+        Whether a folder, or the nearest one above it that is there, cannot be
+        looked into. One that does not exist yet is fine: the restore makes it.
+        """
+        while True:
+            try:
+                os.listdir(folder)
+                return False
+            except FileNotFoundError:
+                parent = os.path.dirname(folder)
+                if parent == folder:
+                    return False
+                folder = parent
+            except OSError:
+                return True
+
     def _find_displaced(self, version: VersionPlan, targets: set, claimed: set) -> None:
         """The library files a version's return moves into Backups."""
         root = self.library_root((version.capture or {}).get('library') or '') or ''
+        for folder in {os.path.dirname(place.target) for place in version.places}:
+            if self._unreadable(folder):
+                # Read as empty, the restored file would land beside the one
+                # that is there now.
+                version.blocked = (f'The library folder "{os.path.basename(folder)}" cannot '
+                                   'be read right now, so what is in it is not known and '
+                                   'nothing was restored.')
+                return
 
         def add(path: str, why: str, because: str) -> None:
             path = os.path.normpath(path)
@@ -929,7 +955,7 @@ class SwapMixin:
         for capture_id, capture in captures.items():
             try:
                 manifest = file_facts.read_manifest(self.layout.absolute(capture['capture_path']))
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - undone without its note; the files matter
                 manifest = None
             out[capture_id] = {
                 'row': capture, 'manifest': manifest,
@@ -1737,7 +1763,7 @@ class SwapMixin:
             return
         try:
             path = self.layout.absolute(row['capture_path'])
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - outside Backups: not ours to touch
             return
         state = self._folder_state_of(path)
         if state == UNKNOWN:

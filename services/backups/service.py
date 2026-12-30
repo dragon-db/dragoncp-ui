@@ -12,7 +12,6 @@ one back and deleting a kept version are all the Backup Engine's
 of this class and leaves a run behind for each.
 """
 
-import os
 import shutil
 from typing import Dict, List, Optional, Tuple
 
@@ -77,23 +76,10 @@ class BackupsService:
         return any((row.get('status') or 'present') == 'present'
                    for row in self.captures.recent(limit=1))
 
-    def set_coordinator(self, coordinator) -> None:
-        self.coordinator = coordinator
-
     # ---- configuration ----------------------------------------------------
 
     def is_configured(self) -> bool:
         return self.layout.is_configured()
-
-    def require_backup_path(self) -> str:
-        """
-        The base, or an exception naming the setting.
-
-        Callers that write MUST go through this. Falling back to a temporary
-        directory is what made backups look like they worked and be
-        unrecoverable.
-        """
-        return self.layout.base()
 
     # ---- the index ----------------------------------------------------------
 
@@ -116,7 +102,8 @@ class BackupsService:
             'release_year': identity.year if identity else None,
             'slot_key': identity.slot_key if identity else None,
             'capture_path': self.layout.relative(capture.path),
-            'captured_at': capture.captured_at.isoformat().replace('+00:00', 'Z'),
+            'captured_at': capture.captured_at.isoformat(
+                timespec='microseconds').replace('+00:00', 'Z'),
             'source_transfer_id': capture.source_transfer_id,
             'source_ref': parsed[1] if parsed else '',
             'reason': capture.reason,
@@ -363,7 +350,7 @@ class BackupsService:
                     entry['files'] = describe_files(
                         self.captures.files(capture_record['capture_id']), entry['capture_dir'],
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 - a preview without the file names still previews
                     pass
             captures.append(entry)
 
@@ -388,11 +375,11 @@ class BackupsService:
         """
         try:
             files = self.captures.files(capture_record['capture_id'])
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a thinner record, never a refused delete
             files = []
         try:
             capture_dir = self.layout.absolute(capture_record.get('capture_path') or '')
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a thinner record, never a refused delete
             capture_dir = None
         return describe_capture(
             capture_record, files=files, display=self._display(capture_record), capture_dir=capture_dir,

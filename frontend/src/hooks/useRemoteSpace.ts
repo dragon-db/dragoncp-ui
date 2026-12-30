@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import type { SpaceJob, SpaceOverview, SpaceReview } from "@/lib/remote-space-types";
 
 /**
@@ -82,8 +82,8 @@ export function useSpaceDelete() {
  */
 export function useSpaceJob(jobId: string | null, initial?: SpaceJob) {
   const queryClient = useQueryClient();
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket || !jobId) return;
     const update = (job: SpaceJob) => {
       if (job?.job_id === jobId) queryClient.setQueryData(["remote-space-job", jobId], job);
@@ -92,7 +92,7 @@ export function useSpaceJob(jobId: string | null, initial?: SpaceJob) {
     return () => {
       socket.off("remote_space_job", update);
     };
-  }, [jobId, queryClient]);
+  }, [jobId, queryClient, socket]);
 
   return useQuery({
     queryKey: ["remote-space-job", jobId],

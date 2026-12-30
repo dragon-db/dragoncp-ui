@@ -1,5 +1,5 @@
 import type { WebhookEpisode, WebhookEpisodeFile, WebhookNotification } from "@/lib/api-types";
-import { toMs } from "@/lib/time";
+import { toMs } from "./time.ts";
 
 /**
  * Grouping + presentation helpers for webhook notifications.
@@ -112,9 +112,11 @@ const STATUS_PRIORITY = [
   "QUEUED_PATH",
   "QUEUED_SLOT",
   "READY_FOR_TRANSFER",
-  "pending",
+  // Before pending: what waits for a person does not move by itself.
   "MANUAL_SYNC_REQUIRED",
   "manual_sync_required",
+  "pending",
+  "cancelled",
 ] as const;
 
 /**
@@ -151,9 +153,14 @@ export function statusInfo(status: string): { label: string; tone: StatusTone } 
     case "MANUAL_SYNC_REQUIRED":
     case "manual_sync_required":
       return { label: "Manual", tone: "warn" };
+    case "cancelled":
+      return { label: "Cancelled", tone: "warn" };
     // Rename runs report "partial" when some files landed and some did not.
     case "partial":
       return { label: "Partial", tone: "warn" };
+    // …and "not_here" when this disk has no folder for the series.
+    case "not_here":
+      return { label: "Not here", tone: "warn" };
     default:
       return { label: "Pending", tone: "warn" };
   }
@@ -164,6 +171,7 @@ export function isSyncable(notification: WebhookNotification): boolean {
   return (
     notification.status === "pending" ||
     notification.status === "failed" ||
+    notification.status === "cancelled" ||
     notification.status === "MANUAL_SYNC_REQUIRED" ||
     notification.status === "manual_sync_required"
   );
@@ -179,15 +187,6 @@ export function mediaLabel(mediaType: string): string {
     default:
       return "Movie";
   }
-}
-
-/**
- * Identity of the download a notification came from. Notifications sharing a
- * release_title are the same physical grab (a season pack fans out into one
- * webhook per episode), so this is what we de-duplicate on.
- */
-function releaseKey(notification: WebhookNotification): string {
-  return notification.release_title || notification.notification_id;
 }
 
 /**
@@ -284,85 +283,6 @@ export function distinctEpisodeCount(notifications: WebhookNotification[]): numb
   return episodes.size || notifications.length;
 }
 
-/**
- * Bytes actually downloaded: each distinct release counted once. Summing every
- * notification would multiply a season pack's size by its episode count.
- */
-export function effectiveSize(notifications: WebhookNotification[]): number {
-  const perRelease = new Map<string, number>();
-  for (const notification of notifications) {
-    perRelease.set(releaseKey(notification), notification.release_size ?? 0);
-  }
-  return [...perRelease.values()].reduce((sum, size) => sum + size, 0);
-}
-
-export interface ReleaseGroup {
-  key: string;
-  releaseTitle: string;
-  /** Size of the grab as advertised by the indexer (whole pack for packs). */
-  size: number;
-  /** Bytes of the files this release actually imported. */
-  fileBytes: number;
-  /** Episode numbers this release delivered, ascending. */
-  episodes: number[];
-  /** True when the release covers more than one episode (season/multi pack). */
-  isPack: boolean;
-  releaseType: ReleaseType;
-  indexer?: string;
-  quality?: string;
-  status: string;
-  createdAt?: string;
-  notifications: WebhookNotification[];
-}
-
-/**
- * Collapse a season's notifications into the releases that produced them, so
- * a pack shows as one row ("E01–E10, 26.2 GB") instead of one row per episode.
- */
-export function releaseGroups(notifications: WebhookNotification[]): ReleaseGroup[] {
-  const releases = new Map<string, ReleaseGroup>();
-
-  for (const notification of notifications) {
-    const key = releaseKey(notification);
-    let release = releases.get(key);
-    if (!release) {
-      release = {
-        key,
-        releaseTitle: notification.release_title || notification.display_title,
-        size: notification.release_size ?? 0,
-        fileBytes: 0,
-        episodes: [],
-        isPack: false,
-        releaseType: releaseTypeOf(notification),
-        indexer: notification.release_indexer,
-        quality: episodeFileOf(notification)?.quality,
-        status: notification.status,
-        createdAt: notification.created_at,
-        notifications: [],
-      };
-      releases.set(key, release);
-    }
-    release.notifications.push(notification);
-    release.episodes.push(...episodeNumbers(notification));
-    if ((notification.created_at ?? "") > (release.createdAt ?? "")) {
-      release.createdAt = notification.created_at;
-    }
-  }
-
-  for (const release of releases.values()) {
-    release.episodes = [...new Set(release.episodes)].sort((a, b) => a - b);
-    release.status = groupStatus(release.notifications);
-    release.fileBytes = seasonBytes(release.notifications);
-    // Trust Sonarr's classification; otherwise a release spanning several
-    // episodes (one webhook each) is a pack.
-    release.isPack =
-      release.releaseType === "seasonPack" ||
-      (release.releaseType === "unknown" && release.episodes.length > 1);
-  }
-
-  return [...releases.values()].sort((a, b) => (toMs(b.createdAt) ?? 0) - (toMs(a.createdAt) ?? 0));
-}
-
 export interface EpisodeEntry {
   episodeNumber: number;
   label: string;
@@ -415,18 +335,6 @@ export function episodeEntries(
       };
     })
     .sort((a, b) => a.episodeNumber - b.episodeNumber);
-}
-
-/** "E01–E10" when contiguous, "E05" for one, else a short list. */
-export function formatEpisodeRange(numbers: number[]): string {
-  const sorted = [...new Set(numbers)].sort((a, b) => a - b);
-  if (!sorted.length) return "";
-  const label = (n: number) => `E${String(n).padStart(2, "0")}`;
-  if (sorted.length === 1) return label(sorted[0]);
-  const contiguous = sorted.every((n, i) => i === 0 || n === sorted[i - 1] + 1);
-  if (contiguous) return `${label(sorted[0])}–${label(sorted[sorted.length - 1])}`;
-  if (sorted.length <= 4) return sorted.map(label).join(", ");
-  return `${sorted.slice(0, 3).map(label).join(", ")} +${sorted.length - 3}`;
 }
 
 export function formatSize(bytes?: number): string {

@@ -83,7 +83,7 @@ export function useReleaseRoute(searchId: string, releaseId: number, sent: boole
   });
 }
 
-export async function fetchMagnet(searchId: string, releaseId: number): Promise<string> {
+async function fetchMagnet(searchId: string, releaseId: number): Promise<string> {
   const { data } = await api.get<{ magnet: string }>(
     `/prowlarr/search/${searchId}/releases/${releaseId}/magnet`
   );

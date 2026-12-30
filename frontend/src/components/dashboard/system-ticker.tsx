@@ -22,7 +22,7 @@ function Cell({
 }
 
 export function SystemTicker() {
-  const { disks, warning, critical } = useDisks();
+  const { disks, warning, critical, isError: disksFailed } = useDisks();
   const activeQuery = useActiveTransfers();
   const webhooksQuery = useWebhookNotifications({ limit: 10 });
 
@@ -39,7 +39,16 @@ export function SystemTicker() {
   const queued = activeQuery.data?.queue_status.queued_count ?? 0;
   const hooks = webhooksQuery.data?.total ?? 0;
 
-  const attention = nearFull > 0;
+  // A figure that could not be read is not a good figure.
+  const unread = [
+    disksFailed && "disks",
+    activeQuery.isError && "transfers",
+    webhooksQuery.isError && "webhooks",
+  ].filter(Boolean);
+  const attention = nearFull > 0 || unread.length > 0;
+  const reason = unread.length
+    ? `Could not read: ${unread.join(", ")}`
+    : `${nearFull} disk${nearFull > 1 ? "s" : ""} need${nearFull > 1 ? "" : "s"} a look`;
   // When the figures on this strip last arrived, not when it last drew.
   const updatedAt = Math.max(activeQuery.dataUpdatedAt, webhooksQuery.dataUpdatedAt);
   const stamp = updatedAt ? clock(updatedAt, { seconds: true }) : "—";
@@ -65,18 +74,20 @@ export function SystemTicker() {
           {attention ? "Attention" : "Operational"}
         </span>
         <span className="text-xs text-muted-foreground">
-          {attention
-            ? `${nearFull} disk${nearFull > 1 ? "s" : ""} need${nearFull > 1 ? "" : "s"} a look`
-            : "All systems nominal"}
+          {attention ? reason : "All systems nominal"}
         </span>
       </div>
 
       <span className="hidden h-4 w-px bg-border sm:block" />
 
       <Cell label="Peak disk" value={read.length ? `${peak}%` : "—"} tone={sevText[peakSev]} />
-      <Cell label="Queue" value={`${running}/${maxConcurrent}`} tone="text-brand-hover" />
-      <Cell label="Queued" value={String(queued)} />
-      <Cell label="Webhooks" value={String(hooks)} />
+      <Cell
+        label="Queue"
+        value={!activeQuery.data ? "—" : maxConcurrent ? `${running}/${maxConcurrent}` : "On hold"}
+        tone="text-brand-hover"
+      />
+      <Cell label="Queued" value={activeQuery.data ? String(queued) : "—"} />
+      <Cell label="Webhooks" value={webhooksQuery.data ? String(hooks) : "—"} />
 
       <span className="flex-1" />
       <span className="font-mono text-[11px] text-muted-foreground">updated {stamp}</span>

@@ -35,12 +35,12 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from services.local_library import VIDEO_EXTENSIONS as LIBRARY_VIDEO_EXTENSIONS
+from services.local_library import VIDEO_EXTENSIONS
 from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
 from services.media_tools.catalog import (
     EXTRA_SEARCH_DIRS, HELPERS, MATROSKA_EXTENSIONS, READERS, TOOLS, Tool,
-    parse_version, remote_tools, tool as tool_def,
+    parse_version, remote_tools,
 )
 
 log = logging.getLogger('dragoncp.media_tools')
@@ -52,9 +52,6 @@ LIBRARIES = (
 )
 SIDES = ('local', 'remote')
 SIDE_LABELS = {'local': 'Media server', 'remote': 'Remote server'}
-
-#: A file to try the readers on: what the library counts as video, and WebM.
-VIDEO_EXTENSIONS = LIBRARY_VIDEO_EXTENSIONS | {'.webm'}
 
 VERSION_TIMEOUT = 10
 READ_TIMEOUT = 60
@@ -112,9 +109,6 @@ class MediaToolsService:
         self._check_locks = {side: threading.Lock() for side in SIDES}
         self._read_locks = {side: threading.Lock() for side in SIDES}
 
-    def set_session(self, session) -> None:
-        self.session = session
-
     # ================================================================ reading
 
     def status(self) -> Dict[str, Any]:
@@ -145,7 +139,7 @@ class MediaToolsService:
             return {'connected': False, 'configured': False}
         try:
             connected = bool(self.session.alive())
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unknown reads as not connected
             connected = False
         return {'connected': connected, 'configured': True}
 
@@ -267,7 +261,7 @@ class MediaToolsService:
                     sample.update({
                         'file': os.path.relpath(path, root),
                         'size': st.st_size,
-                        # What the later edit features need; nothing writes yet.
+                        # What Edit tracks needs.
                         'writable': os.access(path, os.W_OK),
                         'links': st.st_nlink,
                     })
@@ -572,6 +566,12 @@ class MediaToolsService:
         lines = [
             f'f={shlex.quote(full)}',
             '{ [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "@@NOFILE"; exit 0; }',
+            # The text of the path says it is inside; a linked folder on the way
+            # could still lead out, and only the remote server can tell.
+            f'root=$(readlink -f -- {shlex.quote(posixpath.normpath(root))})',
+            'real=$(readlink -f -- "$f")',
+            '[ -n "$root" ] || { echo "@@NOFILE"; exit 0; }',
+            'case "$real" in "$root"/*) ;; *) echo "@@NOFILE"; exit 0;; esac',
             'printf "@@SIZE %s\\n" "$(stat -c %s -- "$f" 2>/dev/null)"',
         ] + self._remote_read_script(result['tools'], result['helpers'], (entry['name'],))
         code, out, err = manager.run_command('\n'.join(lines), timeout=REMOTE_READ_TIMEOUT + 15)

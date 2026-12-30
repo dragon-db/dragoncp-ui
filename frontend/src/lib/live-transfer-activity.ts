@@ -176,9 +176,11 @@ function resolvePhaseLabel(
     case "paused":
       return "Paused";
     case "queued":
+      if (run?.login_wait) return "Waiting for login";
       if (transfer?.queue_reason === "path") return "Waiting for folder";
       return "Queued";
     case "waiting":
+      if (run?.login_wait) return "Waiting for login";
       if (run?.current_stage === "safety") return "Waiting on viewer";
       return "Waiting";
     case "held":
@@ -413,6 +415,7 @@ export function compactNavbarReadout(summary: LiveActivitySummary): string {
   }
   if (summary.waitingCount > 0) {
     if (summary.total === 1 && summary.primaryItem?.stageId === "safety") {
+      if (summary.primaryItem.run?.login_wait) return "Login wait";
       return "Viewer wait";
     }
     return summary.total > 1 ? `${summary.total} waiting` : "Waiting";

@@ -448,6 +448,19 @@ class ScanTests(_ScanBase):
         self.assertIsNone(self.row(local['id']))
         self.assertEqual(self.row(film)['local_folder'], 'Odd Name (2011)')
 
+    def test_a_folder_two_films_could_own_is_given_to_neither(self):
+        self.folder('MOVIE_DEST_PATH', 'Remake')
+        old = self.store.upsert(SOURCE_RADARR, 61, title='Remake', year=1990)
+        new = self.store.upsert(SOURCE_RADARR, 62, title='Remake', year=2020)
+        self.assertEqual(self.service.scan_folders()['learned'], 0)
+        self.assertEqual([self.row(old)['local_folder'], self.row(new)['local_folder']],
+                         [None, None])
+        # Once one of them has a folder of its own, the other is the only one left.
+        self.folder('MOVIE_DEST_PATH', 'Remake (2020)')
+        self.assertEqual(self.service.scan_folders()['learned'], 2)
+        self.assertEqual([self.row(old)['local_folder'], self.row(new)['local_folder']],
+                         ['Remake', 'Remake (2020)'])
+
     def test_two_films_of_one_name_are_two_titles(self):
         self.folder('MOVIE_DEST_PATH', 'Remake (1990)')
         self.folder('MOVIE_DEST_PATH', 'Remake (2020)')
@@ -508,7 +521,7 @@ class ScanTests(_ScanBase):
         counts = self.service.match_tmdb(down)
         self.assertEqual((counts['failed'], counts['stopped']), (3, 'TMDB did not answer'))
         self.assertEqual(len(down.asked), 3, 'the last two are not asked')
-        self.assertEqual(len([r for r in self.service.unmatched() if r.get('tmdb_searched_at')]),
+        self.assertEqual(len([r for r in self.service.store.unmatched() if r.get('tmdb_searched_at')]),
                          0, 'nothing unanswered is marked as searched')
 
     def test_tmdb_asking_to_slow_down_stops_the_pass(self):
@@ -523,7 +536,7 @@ class ScanTests(_ScanBase):
     def test_a_person_picks_or_says_none(self):
         self.folder('MOVIE_DEST_PATH', 'Home Video (2001)')
         self.service.scan_folders()
-        title_id = self.service.unmatched()[0]['id']
+        title_id = self.service.store.unmatched()[0]['id']
         answer = self.service.pick(title_id, 99, actor='admin1')
         picked = answer['title']
         self.assertEqual((picked['tmdb']['id'], picked['tmdb']['matched_by'],
@@ -531,7 +544,7 @@ class ScanTests(_ScanBase):
         self.assertIsNone(answer['took_from'])
         none = self.service.no_match(title_id, actor='admin1')
         self.assertTrue(none['tmdb_none'])
-        self.assertEqual(self.service.unmatched(), [])
+        self.assertEqual(self.service.store.unmatched(), [])
         with self.assertRaises(MediaTitlesError):
             self.service.pick(123456, 1)
 
@@ -737,7 +750,7 @@ class PosterScanTests(_ScanBase):
     def test_a_pick_keeps_its_poster_and_the_list_shows_it(self):
         self.folder('MOVIE_DEST_PATH', 'Home Video (2001)')
         self.service.scan_folders()
-        title_id = self.service.unmatched()[0]['id']
+        title_id = self.service.store.unmatched()[0]['id']
         picked = self.service.pick(title_id, 99, actor='admin1')['title']
         self.assertEqual(picked['tmdb']['poster'], '/picked-film.jpg')
         listed = self.service.list_titles()['titles'][0]

@@ -4,7 +4,7 @@ The scheduled auto-scanner: what a webhook never delivered.
 
 A webhook is the only thing that starts an automatic sync, which makes a lost
 one a silent, total failure — DragonCP restarting, a network blip, an error
-inside Sonarr, and the episode sits on the media server until somebody looks.
+inside Sonarr, and the episode sits on the remote server until somebody looks.
 The scanner asks the service instead, on a schedule (decided 2026-10-02):
 
   * **What did you import since the last scan?** Sonarr's and Radarr's own
@@ -43,6 +43,7 @@ from activity_log import record
 from actor import AUTO_SCANNER, acting_as
 from models.media_title import SOURCE_RADARR, SOURCE_SONARR
 from models.sync_run import utc_now
+from services.library_compare import UNKNOWN
 from services.sync_engine import stages as S
 from services.sync_engine.coverage import last_copies
 from services.sync_engine.units import unit_key
@@ -155,7 +156,7 @@ class AutoScanner:
     def _adapter(self, source: str):
         try:
             return self.index._adapter(source)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - no adapter: this scan is skipped
             return None
 
     def interval_seconds(self, source: str) -> Optional[float]:
@@ -173,7 +174,7 @@ class AutoScanner:
         read = getattr(adapter, 'auto_scanner_mode', None)
         try:
             return MODE_SYNC if read is not None and read() == MODE_SYNC else MODE_ALERT
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unreadable means only tell, never sync
             return MODE_ALERT
 
     @staticmethod
@@ -181,7 +182,7 @@ class AutoScanner:
         read = getattr(adapter, 'auto_scanner_lookback_days', None)
         try:
             return int(read()) if read is not None else DEFAULT_LOOKBACK_DAYS
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the default is safe
             return DEFAULT_LOOKBACK_DAYS
 
     def jobs(self):
@@ -207,11 +208,6 @@ class AutoScanner:
             result = self._scan(source)
         self._last[source] = result
         return result
-
-    def last_scan(self, source: Optional[str] = None) -> Dict[str, Any]:
-        if source:
-            return dict(self._last.get(source) or {})
-        return {k: dict(v) for k, v in self._last.items()}
 
     def _scan(self, source: str) -> Dict[str, Any]:
         name = source.title()
@@ -453,7 +449,7 @@ class AutoScanner:
             if adapter is not None and item.get('service_item_id'):
                 try:
                     folder_name = adapter.season_folder(item['service_item_id'], season)
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 - no name: the usual one is used
                     folder_name = None
             season_name = folder_name or f"Season {int(season):02d}"
             source_path = f"{source_path}/{season_name}"
@@ -472,7 +468,7 @@ class AutoScanner:
         try:
             return ((self.config.get(keys[0]) or '').rstrip('/'),
                     (self.config.get(keys[1]) or '').rstrip('/'))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unreadable reads as not set
             return '', ''
 
     def _library_of(self, service_path: str) -> str:
@@ -524,6 +520,13 @@ class AutoScanner:
                     # ends, so the next scan reads the same history again.
                     decision['recheck'] = True
                     decision['detail'] = 'copying since before the import; checked again next scan'
+                decisions.append(decision)
+                continue
+
+            if memory is None:
+                # Without the count of tries, starting could go on for ever.
+                decision['action'] = 'held_back'
+                decision['detail'] = 'could not read how often it was tried; next scan looks again'
                 decisions.append(decision)
                 continue
 
@@ -665,6 +668,11 @@ class AutoScanner:
             return {'success': False, 'error': 'No such title is recorded'}
         if not item.get('service_has_files'):
             return {'success': False, 'error': 'The service holds no files for it yet'}
+        if item.get('sync_state') == UNKNOWN:
+            # Which folder here is its own could not be told: fetching it could
+            # fill another title's.
+            return {'success': False, 'error': item.get('state_reason')
+                    or 'It could not be compared with what is here'}
 
         adapter = self._adapter(source)
         finds: List[Find] = []
@@ -707,7 +715,7 @@ class AutoScanner:
                 row = conn.execute("SELECT value FROM app_settings WHERE key = ?",
                                    (LAST_SCAN_KEY.format(source=source.upper()),)).fetchone()
             return _parse(row['value']) if row else None
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - as if never scanned: it looks further back
             return None
 
     def _set_last_scan_at(self, source: str, moment: datetime) -> None:
@@ -719,9 +727,9 @@ class AutoScanner:
                     (LAST_SCAN_KEY.format(source=source.upper()), moment.isoformat()))
                 conn.commit()
         except Exception:  # noqa: BLE001
-            pass
+            log.exception('Could not save when %s was last scanned', source)
 
-    def _remember(self, find: Find) -> Dict[str, Any]:
+    def _remember(self, find: Find) -> Optional[Dict[str, Any]]:
         """Record that this gap exists; hand back what is known about it."""
         now = utc_now().isoformat()
         try:
@@ -752,7 +760,8 @@ class AutoScanner:
                     existing['sync_attempts'] = 0
                 return existing
         except Exception:  # noqa: BLE001
-            return {'sync_attempts': 0}
+            log.exception('Could not read how often a gap was tried')
+            return None
 
     def _stamp(self, find: Find, **fields) -> None:
         try:
@@ -764,7 +773,7 @@ class AutoScanner:
                     (*fields.values(), find.source, find.external_id, find.season_number))
                 conn.commit()
         except Exception:  # noqa: BLE001
-            pass
+            log.exception('Could not count a try of a missed sync')
 
     def _resolve_absent(self, source: str, seen: set) -> None:
         """Gaps not found this scan are closed, and their attempt count with them."""
@@ -779,4 +788,4 @@ class AutoScanner:
                                      (utc_now().isoformat(), row['id']))
                 conn.commit()
         except Exception:  # noqa: BLE001
-            pass
+            log.exception('Could not close gaps that are gone')

@@ -14,7 +14,7 @@ from services.explore.compare import compare_library
 from services.explore.inventory import StaticInventory
 from services.explore.planner import (
     FETCH, SUPERSEDE,
-    evaluate, plan_download, plan_replace, plan_season_sync, plan_seasons_sync,
+    add_warnings, evaluate, plan_download, plan_replace, plan_season_sync, plan_seasons_sync,
     plan_series_sync,
 )
 
@@ -233,6 +233,24 @@ class SharedFileTests(unittest.TestCase):
         self.assertEqual({action.action for action in plan.actions}, {SUPERSEDE})
         self.assertEqual(len(set(plan.backup_rels)), 1)
 
+    def test_replace_of_a_matching_file_checks_its_other_episodes_too(self):
+        """E01 and E02 share the file here; there, E02 has one of its own."""
+        double = ep('Show', 'Season 01', 'S01E01-E02')
+        series = diff_for(
+            [(ep('Show', 'Season 01', 'S01E01'), 4 * GB, 100),
+             (ep('Show', 'Season 01', 'S01E02'), 3 * GB, 100)],
+            [(double, 4 * GB, 100)]).find('Show')
+        season = series.seasons[0]
+        self.assertEqual(season.episodes[0].label, 'IN_SYNC')
+
+        plan = plan_replace('tvshows', series, season, REMOTE_ROOT, LOCAL_ROOT, ['S01E01'])
+        self.assertEqual([action.action for action in plan.actions], [FETCH])
+        self.assertEqual(plan.backup_rels, [])
+
+        both = plan_replace('tvshows', series, season, REMOTE_ROOT, LOCAL_ROOT,
+                            ['S01E01', 'S01E02'])
+        self.assertEqual({action.action for action in both.actions}, {SUPERSEDE})
+
 
 class FreeSpaceTests(unittest.TestCase):
     def test_free_space_check_runs_against_a_real_directory(self):
@@ -284,6 +302,66 @@ class SelectedSeasonsTests(unittest.TestCase):
             'tvshows', self.series, [self.by_name['Season 02']], REMOTE_ROOT, LOCAL_ROOT)
         self.assertEqual(len(plan.fetches), 3)
         self.assertEqual({a.season_label for a in plan.actions}, {'Season 02'})
+
+
+class SeveralCopiesTests(unittest.TestCase):
+    """More than one file here for an episode: the review names every one that stays."""
+
+    def plan(self, local, build_plan, codes=None, size=3 * GB):
+        self.arriving = ep('Show', 'Season 01', 'S01E01', 'Bluray-1080p', 'NEW')
+        series = diff_for([(self.arriving, size, 200)], local).find('Show')
+        season = series.seasons[0]
+        args = ('tvshows', series, season, REMOTE_ROOT, LOCAL_ROOT)
+        plan = build_plan(*args, codes) if codes else build_plan(*args)
+        add_warnings(plan, series, [season], codes)
+        return plan
+
+    def test_an_upgrade_names_the_copy_it_leaves(self):
+        older = ep('Show', 'Season 01', 'S01E01', 'HDTV-720p', 'OLD')
+        newer = ep('Show', 'Season 01', 'S01E01', 'WEBDL-1080p', 'MID')
+        plan = self.plan([(older, GB, 50), (newer, 2 * GB, 90)], plan_season_sync)
+
+        self.assertEqual(plan.backup_rels, [newer.rsplit('/', 1)[1]])
+        self.assertEqual(len(plan.warnings), 1)
+        self.assertIn('S01E01 will have 2 files here', plan.warnings[0])
+        self.assertIn(older.split('/', 1)[1], plan.warnings[0])
+        self.assertNotIn(newer.rsplit('/', 1)[1], plan.warnings[0])
+
+    def test_the_copy_the_new_file_would_land_on_is_the_one_replaced(self):
+        """rsync writes over a file of that name, so the plan has to name that one."""
+        same_name = ep('Show', 'Season 01', 'S01E01', 'Bluray-1080p', 'NEW')
+        newer = ep('Show', 'Season 01', 'S01E01', 'WEBDL-1080p', 'MID')
+        plan = self.plan([(same_name, GB, 50), (newer, 2 * GB, 90)], plan_season_sync)
+        self.assertEqual(plan.backup_rels, [same_name.rsplit('/', 1)[1]])
+        self.assertIn(newer.split('/', 1)[1], plan.warnings[0])
+
+    def test_a_copy_in_another_folder_stays_and_is_named(self):
+        elsewhere = ep('Show', 'Season 1', 'S01E01', 'HDTV-720p', 'OLD')
+        loose = ep('Show', 'Season 01', 'S01E01', 'HDTV-720p', 'OLD').replace('/Season 01/', '/')
+        other = ep('Show', 'Season 01', 'S01E02')
+        for here in (elsewhere, loose):
+            with self.subTest(here):
+                plan = self.plan([(here, GB, 50), (other, GB, 50)], plan_season_sync)
+                self.assertEqual([a.action for a in plan.actions], [FETCH])
+                self.assertEqual(plan.backup_rels, [])
+                self.assertTrue(plan.dest_root.endswith('/Season 01'))
+                self.assertIn(here.split('/', 1)[1], plan.warnings[0])
+
+    def test_it_is_said_when_nothing_is_copied_too(self):
+        matching = ep('Show', 'Season 01', 'S01E01', 'Bluray-1080p', 'NEW')
+        other = ep('Show', 'Season 01', 'S01E01', 'HDTV-720p', 'OLD')
+        plan = self.plan([(matching, 3 * GB, 50), (other, GB, 50)], plan_season_sync)
+        self.assertTrue(plan.is_empty)
+        self.assertIn('S01E01 has 2 files here', plan.warnings[0])
+
+    def test_one_file_replaced_by_one_says_nothing(self):
+        plan = self.plan([(ep('Show', 'Season 01', 'S01E01'), GB, 50)], plan_season_sync)
+        self.assertEqual(plan.warnings, [])
+
+    def test_only_the_picked_episodes_are_named(self):
+        twice = [(ep('Show', 'Season 01', 'S01E01', q), GB, 50) for q in ('HDTV-720p', 'SDTV')]
+        self.assertEqual(self.plan(twice, plan_replace, ['S01E02']).warnings, [])
+        self.assertEqual(len(self.plan(twice, plan_replace, ['S01E01']).warnings), 1)
 
 
 class ReplaceAnInSyncFileTests(unittest.TestCase):

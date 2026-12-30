@@ -196,28 +196,21 @@ export function useVerifyRenameNotification() {
   });
 }
 
-export function useWebhookNotificationDetails(notificationId: string) {
+/** What Sonarr or Radarr sent, for an arrival or for a rename. */
+export function useWebhookNotificationJson(
+  notificationId: string,
+  kind: "arrival" | "rename" = "arrival"
+) {
+  // Written out in full: scripts/build_docs.py finds the callers by these texts.
+  const url =
+    kind === "rename"
+      ? `/webhook/rename/notifications/${notificationId}/json`
+      : `/webhook/notifications/${notificationId}/json`;
   return useQuery({
-    queryKey: ["webhooks", "notification", notificationId],
-    queryFn: async () => {
-      const response = await api.get<{
-        status: string;
-        notification: WebhookNotification;
-      }>(`/webhook/notifications/${notificationId}`);
-      return response.data;
-    },
+    queryKey: ["webhooks", kind, notificationId, "json"],
+    queryFn: async () => (await api.get(url)).data,
     enabled: !!notificationId,
-  });
-}
-
-export function useWebhookNotificationJson(notificationId: string) {
-  return useQuery({
-    queryKey: ["webhooks", "notification", notificationId, "json"],
-    queryFn: async () => {
-      const response = await api.get(`/webhook/notifications/${notificationId}/json`);
-      return response.data;
-    },
-    enabled: !!notificationId,
+    retry: false,
   });
 }
 

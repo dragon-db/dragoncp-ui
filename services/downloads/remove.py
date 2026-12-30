@@ -13,15 +13,17 @@ make sure that path can only be what the admin reviewed:
     never a library folder, inside one, or above one;
   * the same command first checks that it is still there, is not a link to
     somewhere else, and that nothing in it changed in the last day;
-  * `rm` stays on the one disk and never follows a link.
+  * `rm` stays on the one disk and never follows a link;
+  * a test instance gets no command at all: it reads the real remote server.
 
 Removing a download folder cannot remove a library file: a library file that
 shares its bytes is another name for them, and keeps them.
 """
 
 import shlex
-from typing import Iterable, List
+from typing import Iterable
 
+from env_flags import test_mode_enabled
 from services.downloads.measure import MIN_DEPTH, clean, depth, inside
 
 DONE = 'DONE'
@@ -59,7 +61,13 @@ def check_target(path: str, download_roots: Iterable[str],
 
 
 def delete_command(path: str) -> str:
-    """One command that deletes one checked path and says what happened."""
+    """One command that deletes one checked path and says what happened.
+
+    Raises `Unsafe` on a test instance. The callers ask first as well; this is for
+    the caller somebody adds and forgets.
+    """
+    if test_mode_enabled():
+        raise Unsafe('This is the test instance, and the remote server is the real one.')
     quoted = shlex.quote(path)
     return (
         f"P={quoted}; "
@@ -70,7 +78,3 @@ def delete_command(path: str) -> str:
         f"else rm -rf --one-file-system -- \"$P\" 2>/dev/null; "
         f"if [ -e \"$P\" ]; then printf {LEFT}; else printf {DONE}; fi; fi"
     )
-
-
-def answers() -> List[str]:
-    return [DONE, GONE, LINK, RECENT, LEFT]

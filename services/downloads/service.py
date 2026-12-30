@@ -66,7 +66,6 @@ TELL_AFTER = timedelta(minutes=30)
 #: A summary older than this no longer stands in for the disk.
 SUMMARY_FOR = timedelta(hours=24)
 
-STEPS = ('Checking it again', 'Removing', 'Confirming it is gone')
 MAX_ITEMS = 100
 LIST_TTL_SECONDS = 120
 RUN_READ_SECONDS = 15
@@ -221,7 +220,7 @@ class Downloads:
             return None
         try:
             return self.index._adapter(connector_id)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - no adapter reads as not connected
             return None
 
     def _library_roots(self) -> Dict[str, str]:
@@ -229,7 +228,7 @@ class Downloads:
         for media_type, key in _ROOT_KEYS:
             try:
                 value = str(self.config.get_all_config().get(key) or '').strip()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - unreadable reads as not set
                 value = ''
             if value:
                 roots[media_type] = value.rstrip('/')
@@ -249,13 +248,13 @@ class Downloads:
             return
         try:
             self.socketio.emit(event, payload)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     def _alerts_on(self) -> bool:
         try:
             return bool(self.settings.get_bool('STORAGE_ALERTS_ENABLED', True))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unreadable keeps the alerts on
             return True
 
     def _now_seconds(self) -> float:
@@ -286,7 +285,7 @@ class Downloads:
             name = source.title()
             try:
                 ok, rows = adapter.queue_all()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - not ok: nothing is decided from it
                 ok, rows = False, []
             if not ok:
                 unread.append(name)
@@ -379,7 +378,7 @@ class Downloads:
         if self._tracker_map is None:
             try:
                 stored = self.store.trackers()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - asked again from the client
                 stored = {}
             sites = stored.get('sites')
             self._tracker_map = sites if isinstance(sites, dict) else {}
@@ -429,7 +428,7 @@ class Downloads:
             asked += 1
             try:
                 answer = adapter.trackers(torrent['id'])
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - asked again at the next look
                 continue
             if not answer.ok:
                 continue
@@ -466,7 +465,7 @@ class Downloads:
             asked += 1
             try:
                 answer = adapter.is_private(torrent['id'])
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - unknown: handled as private
                 answer = None
             if answer is not None:
                 self.store.set_privacy(torrent['id'], answer)
@@ -515,30 +514,35 @@ class Downloads:
                     timeout=MEASURE_TIMEOUT_SECONDS, max_bytes=MEASURE_MAX_BYTES)
             except Exception as error:  # noqa: BLE001
                 return self._measure_failed(f"Could not read the remote server ({error}).")
-            files, complete = m.parse(out)
+            files, complete, states = m.parse(out)
             if not complete:
                 return self._measure_failed(
                     'Reading the remote folders did not finish '
                     f"({err or f'exit {code}'}). The last measurement is kept.")
             taken = m.Measure(at=self.clock().isoformat(), roots=roots, files=files,
-                              skipped=skipped)
+                              skipped=skipped, unread=m.unread_roots(roots, states))
             self.store.set_measure(taken.as_dict())
             self._measure, self._measure_loaded = taken, True
             self._measure_error = ''
             self._built = None
             count = sum(len(rows) for rows in files.values())
-            try:
-                self.jobs.set_links({'at': taken.at, 'folders': taken.link_folders(),
-                                     'files': count})
-            except Exception:  # noqa: BLE001
-                log.exception('Could not store what is still seeding')
+            library = {root['path'] for root in taken.library_roots()}
+            if not library.intersection(taken.unread):
+                try:
+                    self.jobs.set_links({'at': taken.at, 'folders': taken.link_folders(),
+                                         'files': count})
+                except Exception:  # noqa: BLE001
+                    log.exception('Could not store what is still seeding')
             if self.on_measured is not None:
                 try:
                     self.on_measured()
                 except Exception:  # noqa: BLE001
-                    pass
-            return {'ok': True, 'message': f"Measured {count} files on the remote server.",
-                    'files': count}
+                    log.exception('Could not pass a new measurement on')
+            message = f"Measured {count} files on the remote server."
+            if taken.unread:
+                message += (f" Part of {', '.join(taken.unread)} could not be read, so "
+                            f"nothing is offered for removal.")
+            return {'ok': True, 'message': message, 'files': count}
         finally:
             self._measure_lock.release()
 
@@ -596,8 +600,10 @@ class Downloads:
             tried is None or self.clock() - tried >= MEASURE_RETRY
             or not self._measure_error)
         if due or self._measure_wanted:
-            self._measure_wanted = False
-            result = self.measure(reads)
+            try:
+                result = self.measure(reads)
+            finally:
+                self._measure_wanted = False
             parts.append(result['message'])
         try:
             self._forget_gone(reads.get(c.QBITTORRENT))
@@ -649,7 +655,7 @@ class Downloads:
             return ''
         try:
             answer = adapter.warnings()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - no warning to show
             return ''
         if not answer.ok or not answer.data:
             return ''
@@ -747,7 +753,7 @@ class Downloads:
     def _send(self, key: str, severity: str, title: str, summary: str,
               fields: List[Tuple[str, str]], topic: str, detail: str) -> None:
         try:
-            from services.connectors.events import Event, Field, headline
+            from services.connectors.events import ALERTS_PAGE, Event, Field, headline
             notify = self._notify
             if notify is None:
                 from services.connectors import notify as default_notify
@@ -758,7 +764,9 @@ class Downloads:
                 key=key, severity=severity, title=title, summary=summary,
                 fields=tuple(Field(name, value, inline=len(value) <= 40)
                              for name, value in fields if value),
-                author=headline(topic, detail)))
+                author=headline(topic, detail),
+                # Good news closes an alert; anything else opened one.
+                link_path='' if severity == 'success' else ALERTS_PAGE))
         except Exception:  # noqa: BLE001 - a message must never break a check or a run
             log.exception('Could not announce %s', key)
 
@@ -807,9 +815,13 @@ class Downloads:
             'health': self.health(),
             'measured_at': taken.at if taken else None,
             'measure_age_seconds': int(age.total_seconds()) if age is not None else None,
-            'measuring': self._measure_lock.locked(),
+            # From the press on: the clients are asked first, which takes seconds,
+            # and a page told "no" here stops looking.
+            'measuring': self._measure_wanted or self._measure_lock.locked(),
             'measure_error': self._measure_error,
             'skipped_folders': list(taken.skipped) if taken else [],
+            # Folders the measurement could not read whole: nothing is offered.
+            'unread_folders': list(taken.unread) if taken else [],
             'rehearsal': self.rehearsing,
             'max_items': MAX_ITEMS,
             'running_job': running['job_id'] if running else None,
@@ -919,7 +931,7 @@ class Downloads:
             try:
                 latest = self.monitor.store.latest('remote', ok_only=True) or {}
                 used = latest.get('used_bytes')
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the page shows a dash
                 used = None
         if used is not None:
             buckets.append({
@@ -969,9 +981,12 @@ class Downloads:
                                                       max_bytes=64 * 1024 * 1024)
             except Exception as error:  # noqa: BLE001
                 return None, f"Could not read the remote server ({error})"
-            files, complete = m.parse(out)
+            files, complete, states = m.parse(out)
             if not complete:
                 return None, f"Could not read the remote server ({err or 'no answer'})"
+            partly = [path for path, state in states.items() if state == m.PARTLY]
+            if partly:
+                return None, f"Not all of {partly[0]} could be read"
             found.update(files)
         return found, ''
 
@@ -1364,13 +1379,14 @@ class Downloads:
         try:
             remove.check_target(path, [root['path'] for root in taken.download_roots()],
                                 list(self._library_roots().values()))
+            command = remove.delete_command(path)
         except remove.Unsafe as unsafe:
             return False, f"DragonCP will not delete it. {unsafe}"
         manager, why = self._manager()
         if manager is None:
             return False, f"The remote server could not be reached. {why}"
         try:
-            code, out, err = manager.run_command(remove.delete_command(path), timeout=300)
+            code, out, err = manager.run_command(command, timeout=300)
         except Exception as error:  # noqa: BLE001
             return False, f"The remote server did not answer ({error})."
         answer = (out or '').strip()
@@ -1460,7 +1476,7 @@ class Downloads:
         hosts = [t.host(raw.get('tracker')), entry.get('tracker') or '']
         try:
             answer = adapter.trackers(entry['_id'])
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - what it already told us decides
             answer = None
         if answer is not None and answer.ok:
             hosts += [t.host(row.get('url')) for row in answer.data
@@ -1475,12 +1491,25 @@ class Downloads:
                 return f"Prowlarr lists its tracker, {listed_as['name']}, as private."
         return ''
 
+    def _private_now(self, entry: Dict[str, Any], raw: Dict[str, Any], adapter) -> str:
+        """Why this torrent counts as private at this moment, or ''."""
+        if adapter.is_private(entry['_id'], raw) is not False:
+            return 'Its tracker is private, or could not be confirmed as public.'
+        return self._prowlarr_locks(entry, raw, adapter)
+
+    def _in_library(self, paths: List[str]) -> bool:
+        roots = list(self._library_roots().values())
+        return any(m.inside(path, root) or m.inside(root, path)
+                   for path in paths if path for root in roots)
+
     @staticmethod
     def _kept_words(entry: Dict[str, Any]) -> str:
         """Why a removed torrent's files were left, in words."""
         if entry.get('_kept_why') == 'unknown':
             return ('Taken off qBittorrent. DragonCP could not tell which files are its '
                     'own, so none were deleted.')
+        if entry.get('_kept_why') == 'library':
+            return 'Taken off qBittorrent. Its files stay: they are inside a library folder.'
         return 'Taken off qBittorrent. Its files stay: another torrent still seeds them.'
 
     def _remove(self, entry: Dict[str, Any], with_files: bool = True
@@ -1509,20 +1538,18 @@ class Downloads:
             # Asked again here, whatever the list said a moment ago.
             # Only qBittorrent's answer of this moment counts: what was kept from
             # an earlier ask is not used to delete by.
-            private = adapter.is_private(entry['_id'], raw)
-            if private is not False:
-                return (False, 'Its tracker is private, or could not be confirmed as '
-                               'public.', False)
             # Prowlarr's list is looked at again too. It can only stop a removal.
-            locked = self._prowlarr_locks(entry, raw, adapter)
-            if locked:
-                return False, locked, False
+            private = self._private_now(entry, raw, adapter)
+            if private:
+                return False, private, False
             entry['_kept_why'] = ''
             if with_files:
                 mine = self._own_paths(entry, raw, adapter)
                 if not mine:
                     # Nothing says which files are its own: none are deleted.
                     entry['_kept_why'] = 'unknown'
+                elif self._in_library(mine):
+                    entry['_kept_why'] = 'library'
                 elif self._others_seeding(entry, rows, adapter, mine) > 0:
                     entry['_kept_why'] = 'shared'
             keep = not with_files or bool(entry['_kept_why'])
@@ -1570,7 +1597,8 @@ class Downloads:
         """(what is left, words). None when neither the client nor the disk could say.
 
         With `files_kept` only the client is asked: the files were left for
-        another torrent on purpose.
+        another torrent on purpose. With no file to look for, only the client
+        can say that a torrent went.
         """
         paths = [] if files_kept else [path for path in entry['_paths'] if path]
         left, why = None, ''
@@ -1582,7 +1610,9 @@ class Downloads:
                 if answer is not None and answer.ok:
                     listed = len([row for row in answer.data if isinstance(row, dict)])
             on_disk = self._still_there(paths)
-            if on_disk is None and listed is None:
+            if entry['kind'] == e.TORRENT and listed is None and not paths:
+                left, why = None, 'qBittorrent did not answer'
+            elif on_disk is None and listed is None:
                 left, why = None, 'neither qBittorrent nor the remote server could be read'
             elif listed:
                 left, why = listed, 'qBittorrent still lists it'
@@ -1611,7 +1641,7 @@ class Downloads:
         for command in links.stat_commands(paths):
             try:
                 code, out, _err = manager.run_command(command, timeout=45)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - None: "could not look", nothing is freed
                 return None
             if code != 0:
                 return None
@@ -1619,6 +1649,53 @@ class Downloads:
         return found
 
     # -------------------------------------------- downloads of a library item
+
+    def seeding_in_place(self, paths: List[str]) -> Tuple[List[Dict[str, Any]], str]:
+        """The torrents whose own files are among these library files.
+
+        Not a hard link to them: the very files, so deleting one takes it from
+        the torrent. The measurement leaves library folders out of the
+        downloads, so qBittorrent is asked, now. (torrents, why it could not be
+        told); each torrent carries `private`, which is only False when it is
+        public beyond doubt. With no qBittorrent connected there is nothing to
+        ask, and the answer is none.
+        """
+        wanted = {m.clean(path): path for path in paths if m.clean(path)}
+        adapter = self._adapter(c.QBITTORRENT)
+        if adapter is None or not wanted:
+            return [], ''
+        listed = adapter.torrents()
+        if not listed.ok:
+            return [], f"qBittorrent did not answer ({listed.error or 'no reason given'})"
+        found = []
+        asked = 0
+        for row in listed.data:
+            if not isinstance(row, dict):
+                continue
+            torrent_id = str(row.get('hash') or '').strip().lower()
+            saved = m.clean(row.get('save_path'))
+            content = m.clean(row.get('content_path')) or saved
+            mine = {path for path in wanted if content and m.inside(path, content)}
+            if not torrent_id or not mine:
+                continue
+            if content not in mine:
+                # A folder: only its file list says which files are its own, and
+                # it is read again, since files can be renamed in qBittorrent.
+                # One that cannot be read counts as holding them.
+                self._file_names.pop(torrent_id, None)
+                asked += 1
+                theirs = self._files_of(adapter if asked <= FILE_LISTS_PER_REMOVAL else None,
+                                        torrent_id, saved)
+                if theirs and m.inside(content, saved):
+                    mine &= set(theirs)
+            if not mine:
+                continue
+            why = self._private_now({'_id': torrent_id,
+                                     'tracker': self._tracker_hosts.get(torrent_id, '')},
+                                    row, adapter)
+            found.append({'name': str(row.get('name') or torrent_id),
+                          'paths': {wanted[path] for path in mine}, 'private': bool(why)})
+        return found, ''
 
     def holders(self, plans: List[Dict[str, Any]],
                 file_ids: Dict[str, str]) -> Dict[str, Any]:
@@ -1860,8 +1937,16 @@ class Downloads:
             return {'status': 'failed', 'freed': 0, 'name': name, 'words': words}
         left, why = self._confirm_gone(entry, files_kept=kept)
         if left is None or left:
+            record_failure('storage.download_remove',
+                           f"Could not confirm removing the download {name} with its season",
+                           target_type='downloads', target_id=key, target_label=name,
+                           detail={'kind': entry['kind'], 'client': entry['client'],
+                                   'with_library': True, 'unconfirmed': left is None,
+                                   'error': why})
             return {'status': 'failed', 'freed': 0, 'name': name,
-                    'words': f"The removal was accepted, but {why}."}
+                    'words': (f"The removal was accepted, but it could not be confirmed "
+                              f"({why}). Check it by hand." if left is None else
+                              f"The removal was accepted, but {why}.")}
         if kept:
             freed = 0
         self._tidy(entry)

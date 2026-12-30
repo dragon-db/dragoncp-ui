@@ -138,13 +138,6 @@ REBUILD = 'rebuild'
 CHECK = 'check'
 LEFTOVERS = 'leftovers'
 
-#: Kinds that take a file out of a library and keep it.
-KEEP_KINDS = (SYNC, EXPLORE, REPAIR, TRACK_EDIT, FILE_DELETE)
-#: Kinds that put a kept file back into a library.
-SWAP_KINDS = (RESTORE, UNDO)
-#: Kinds that remove kept versions for good.
-DELETE_KINDS = (AUTO_DELETE, MANUAL_DELETE)
-
 RUN = 'run'
 DIFFERENT = 'diff'
 SKIP = 'skip'
@@ -220,8 +213,9 @@ KINDS: Dict[str, KindPolicy] = {
         'Renaming a track changes a few words inside the file. No copy is kept: '
         'the old and new names are stored with the edit and in the file history.',
         stages={
-            GUARD: (DIFFERENT, 'Refused when the file shares its data with a kept '
-                               'version, because the edit would change both.'),
+            GUARD: (DIFFERENT, 'Only for a file that shares its data with no other '
+                               'file. One that does is rewritten instead, and its '
+                               'original kept.'),
             MOVE: (SKIP, 'Skipped: nothing leaves the library. Undo writes the old '
                          'names back from the edit record.'),
             FILE: (SKIP, 'Skipped: the edit table and the file history already hold '

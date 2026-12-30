@@ -41,18 +41,13 @@ def get_store():
 
 
 def _request_ip() -> Optional[str]:
-    """The caller's address, honouring a single proxy hop, if there is one."""
+    """The caller's address, or None outside a request."""
     try:
-        from flask import has_request_context, request
+        from client_address import client_address
+        from flask import has_request_context
 
-        if not has_request_context():
-            return None
-
-        forwarded = request.headers.get('X-Forwarded-For', '')
-        if forwarded:
-            return forwarded.split(',')[0].strip()
-        return request.remote_addr
-    except Exception:
+        return client_address() if has_request_context() else None
+    except Exception:  # noqa: BLE001 - no address is better than no row
         return None
 
 

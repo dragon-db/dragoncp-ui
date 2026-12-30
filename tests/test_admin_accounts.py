@@ -33,7 +33,7 @@ import login_guard
 from actor import (
     ACTOR_ADMIN,
     ACTOR_AUTOMATED,
-    AUTO_SYNC_SCHEDULER,
+    AUTO_SCANNER,
     SYSTEM_ACTOR,
     admin_actor,
     automated_actor,
@@ -652,7 +652,7 @@ class ActorTests(unittest.TestCase):
         self.assertFalse(actor.is_human)
 
     def test_the_scheduler_and_webhooks_have_named_identities(self):
-        self.assertEqual(AUTO_SYNC_SCHEDULER.label, 'AUTO / auto-sync')
+        self.assertEqual(AUTO_SCANNER.label, 'AUTO / auto-scanner')
         self.assertEqual(webhook_actor('movies').label, 'AUTO / webhook-movies')
         self.assertEqual(webhook_actor('series').label, 'AUTO / webhook-series')
 
@@ -661,7 +661,7 @@ class ActorTests(unittest.TestCase):
         self.assertFalse(SYSTEM_ACTOR.is_human)
 
     def test_no_account_id_is_ever_attached_to_automation(self):
-        for actor in (AUTO_SYNC_SCHEDULER, SYSTEM_ACTOR, webhook_actor('anime')):
+        for actor in (AUTO_SCANNER, SYSTEM_ACTOR, webhook_actor('anime')):
             self.assertIsNone(actor.to_dict()['actor_account_id'])
 
 if __name__ == '__main__':

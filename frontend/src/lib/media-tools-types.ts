@@ -235,6 +235,8 @@ export interface EditPreview {
   blocker: string | null;
   test_mode: boolean;
   tools: { mkvmerge: string | null; mkvpropedit: string | null };
+  /** The newest edit any of these files had, however old. Null when none was edited. */
+  last_edit: EditJob | null;
 }
 
 export type EditFileStatus = "waiting" | "running" | "done" | "failed" | "skipped" | "rehearsed";

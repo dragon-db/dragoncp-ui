@@ -19,10 +19,10 @@ settings appeared editable in the UI and were ignored by the machinery that
 used them. That store is gone; this registry replaces it.
 
 Adding a setting means adding one row here. Nothing else needs to know where a
-value lives — `SettingsResolver.get()` answers that from this table.
+value lives — `SettingsService.get()` answers that from this table.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 ENV = 'env'
@@ -45,7 +45,6 @@ class Setting:
     #: ENV settings that are secrets are never sent to the client at all, not
     #: even redacted, because there is nothing a reader could do with them.
     hidden: bool = False
-    aliases: Tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def editable(self) -> bool:
@@ -72,7 +71,7 @@ _ENV_SETTINGS: List[Setting] = [
             'How long a login lasts before it has to be refreshed.',
             kind='number', default='24'),
     Setting('DRAGONCP_USERNAME', ENV, 'security', 'Operator username',
-            'The single admin login.'),
+            'Works only while no account in the database is enabled.'),
     Setting('DRAGONCP_PASSWORD', ENV, 'security', 'Operator password',
             'Plain-text password, used when no hash is set.',
             kind='password', sensitive=True, hidden=True),
@@ -94,7 +93,7 @@ _ENV_SETTINGS: List[Setting] = [
 
     # ---- the remote ------------------------------------------------------
     Setting('REMOTE_IP', ENV, 'remote', 'Remote host',
-            'The media server this pulls from.'),
+            'The remote server this pulls from.'),
     Setting('REMOTE_USER', ENV, 'remote', 'Remote user', 'SSH username.'),
     Setting('REMOTE_PASSWORD', ENV, 'remote', 'Remote password',
             'Used when no SSH key is configured.', kind='password', sensitive=True, hidden=True),
@@ -116,11 +115,10 @@ _ENV_SETTINGS: List[Setting] = [
             sensitive=True, hidden=True),
 
     # ---- where the media lives -------------------------------------------
-    # These are the security boundary: `get_all_allowed_paths()` returns
-    # exactly this set, and every traversal check validates against it. They
-    # are read-only in the UI on purpose — widening the only boundary that
-    # stops a crafted webhook writing outside the media directories should not
-    # be possible from a browser.
+    # These are the security boundary: every path that is written is checked
+    # against the library it belongs to. They are read-only in the UI on
+    # purpose: widening the boundary that stops a crafted webhook writing
+    # outside the media directories should not be possible from a browser.
     Setting('MOVIE_PATH', ENV, 'library', 'Movies (remote)',
             'Source directory on the remote host.', kind='path'),
     Setting('TVSHOW_PATH', ENV, 'library', 'TV Shows (remote)',
@@ -154,7 +152,7 @@ _ENV_SETTINGS: List[Setting] = [
 
     # ---- runtime ---------------------------------------------------------
     Setting('TEST_MODE', ENV, 'runtime', 'Test mode',
-            'Every write becomes a dry run. Read from the process environment at startup.',
+            'Rehearses syncs and file changes instead of making them.',
             kind='boolean', default='0'),
 ]
 
@@ -293,13 +291,6 @@ _DB_SETTINGS: List[Setting] = [
 
 SETTINGS: Tuple[Setting, ...] = tuple(_ENV_SETTINGS + _DB_SETTINGS)
 BY_KEY: Dict[str, Setting] = {s.key: s for s in SETTINGS}
-
-#: Keys an operator may write. Everything else is refused, by key, at the route.
-EDITABLE_KEYS: Tuple[str, ...] = tuple(s.key for s in SETTINGS if s.editable)
-
-#: Keys that used to be settable through the removed session store and are now
-#: read-only. Named so the API can say *why* rather than just refusing.
-ENV_ONLY_KEYS: Tuple[str, ...] = tuple(s.key for s in SETTINGS if not s.editable)
 
 GROUPS: Tuple[Tuple[str, str], ...] = (
     ('remote', 'Remote host'),

@@ -19,6 +19,8 @@ import os
 from pathlib import Path
 from typing import Dict, List
 
+import env_file
+
 
 #: The release this build is. Read from the `VERSION` file at the repository
 #: root, which is the single place the number is written.
@@ -85,7 +87,6 @@ class DragonCPConfig:
     """Configuration manager for DragonCP"""
     
     def __init__(self, env_file: str = "dragoncp_env.env"):
-        # Look for environment file in the same directory as this script
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.env_file = os.path.join(script_dir, env_file)
         
@@ -100,30 +101,14 @@ class DragonCPConfig:
     
     def load_env_config(self) -> Dict[str, str]:
         """Load configuration from environment file (read-only)"""
-        config = {}
-        if self.env_file and os.path.exists(self.env_file):
-            try:
-                with open(self.env_file, 'r') as f:
-                    for line_num, line in enumerate(f, 1):
-                        line = line.strip()
-                        if line and not line.startswith('#') and '=' in line:
-                            key, value = line.split('=', 1)
-                            key = key.strip()
-                            value = value.strip().strip('"').strip("'")
-                            config[key] = value
-                            print(f"  {key}: {_for_logging(key, value)}")
-            except Exception as e:
-                print(f"❌ Error loading env file: {e}")
-        else:
-            print(f"❌ Environment file not found: {self.env_file}")
+        config = env_file.read(self.env_file)
+        for key, value in config.items():
+            print(f"  {key}: {_for_logging(key, value)}")
         return config
     
     def get(self, key: str, default: str = "") -> str:
         """The env file's value for a key, or the default."""
-        value = self.env_config.get(key, default)
-        if not value:
-            print(f"⚠️  Configuration key '{key}' not found, using default: '{default}'")
-        return value
+        return self.env_config.get(key, default)
 
     def get_all_config(self) -> Dict[str, str]:
         """Everything the env file holds."""
@@ -132,12 +117,11 @@ class DragonCPConfig:
     
     def get_all_allowed_paths(self) -> List[str]:
         """
-        Get all configured directory paths that define filesystem security boundaries.
+        Every library folder, on both servers, and the Backups folder.
 
-        SECURITY: These paths are the ONLY directories DragonCP is allowed to
-        operate in. All file operations (read, write, rename, delete, rsync,
-        backup/restore) MUST validate that constructed paths resolve within
-        one of these directories. See security.py for enforcement functions.
+        Only Explore's Repair checks against this list. Everything else that
+        changes a file uses `get_destination_paths` or the one library's own
+        path, which is narrower. New code should do the same.
 
         Returns:
             List of configured directory paths (empty strings filtered out)

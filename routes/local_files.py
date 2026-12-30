@@ -5,8 +5,9 @@ rename, move, merge, new folder or delete, and the run.
 
 Everything here reads and changes the media server's own disks; nothing asks
 the remote server. A delete asks for the signed-in admin's password again
-before it starts, the same as a delete on the remote server: production is
-reachable from outside, and a delete here cannot be undone.
+before it starts, the same as a delete on the remote server: the app is
+built as if a stranger can reach it. The default delete moves files to Backups;
+"Delete for good" cannot be undone.
 
 An upload is the one request in DragonCP whose body is not JSON: it is the
 file itself, read off the connection as it arrives. That keeps a film out of

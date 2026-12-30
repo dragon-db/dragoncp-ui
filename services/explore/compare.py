@@ -16,12 +16,16 @@ Two rules that are easy to get wrong and matter a lot:
 *   Seasons are paired by NUMBER, not by folder name. The library contains both
     "Season 01" and "Season 1", and "Specials" is season 0. Pairing on the
     string leaves those seasons permanently unmatched, which would read as
-    "everything is missing".
+    "everything is missing". A season is every file here that belongs to it:
+    both folders when it has two, and its episodes directly in the show's
+    folder.
 
 *   A local file whose episode matches but whose NAME differs is only an upgrade
     when the size differs too. Sonarr renames files without changing content; if
     we called a rename an upgrade we would re-download the whole library, and if
-    we called it "missing" we would download a second copy alongside it.
+    we called it "missing" we would download a second copy alongside it. A film
+    Radarr renamed is told the same way: the folder says which film, the size
+    that it is the same file.
 
 Status roll-up:
 
@@ -70,6 +74,8 @@ class EpisodeDiff:
     remote: Optional[FileEntry] = None
     local: Optional[FileEntry] = None
     renamed: bool = False  # same content, different filename — left alone
+    #: More files here for this same episode, beside `local`.
+    also_here: List[FileEntry] = field(default_factory=list)
 
     @property
     def code(self) -> str:
@@ -102,7 +108,7 @@ class EpisodeDiff:
             'local_edited': bool(self.local and self.local.edited_from is not None),
             # Whatever the label: an upgrade or a local-only file can be
             # stranded in a nested folder too.
-            'local_nested': bool(self.local and self.local.misplaced),
+            'local_nested': bool(self.local and self.local.nested),
             # Still named TBA here: Rename can give it its real title.
             'local_placeholder': bool(self.local and is_placeholder(self.local.name)),
             'absolute_number': (self.remote or self.local).absolute_number if (self.remote or self.local) else None,
@@ -186,6 +192,8 @@ class SeasonDiff:
     remote_mtime: int = 0
     #: Media files here still named TBA, read from names already listed.
     placeholders: int = 0
+    #: Every folder here for this season. New files go into `local_folder`.
+    local_folders: List[str] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -221,7 +229,8 @@ class SeasonDiff:
         expected = self.standard_name
         if expected is None:
             return []
-        return sorted({folder for folder in (self.remote_folder, self.local_folder)
+        return sorted({folder for folder in (self.remote_folder, self.local_folder,
+                                             *self.local_folders)
                        if folder and folder != expected})
 
     def to_dict(self, include_episodes: bool = False) -> Dict:
@@ -254,6 +263,8 @@ class SeriesDiff:
     media_type: str
     seasons: List[SeasonDiff] = field(default_factory=list)
     exists_locally: bool = False
+    #: The title's folder here. Not always spelled like the remote one (`series`).
+    local_name: str = ''
     remote_bytes: int = 0
     local_bytes: int = 0
     remote_mtime: int = 0
@@ -292,6 +303,7 @@ class SeriesDiff:
             'counts': self.counts.to_dict(),
             'season_count': len(self.seasons),
             'exists_locally': self.exists_locally,
+            'local_name': self.local_name,
             'remote_bytes': self.remote_bytes,
             'local_bytes': self.local_bytes,
             'remote_mtime': self.remote_mtime,
@@ -346,7 +358,13 @@ def _unkeyed(entries: List[FileEntry]) -> List[FileEntry]:
     return [e for e in entries if e.is_media and not e.keys]
 
 
-def _pick_match(remote: FileEntry, candidates: List[FileEntry]) -> Tuple[FileEntry, bool]:
+def _place(entry: FileEntry, local_folder: Optional[str]) -> Tuple[bool, bool]:
+    """Sorts the best placed copy first: not nested, then in the folder new files go into."""
+    return entry.nested, entry.season_folder != local_folder
+
+
+def _pick_match(remote: FileEntry, candidates: List[FileEntry],
+                local_folder: Optional[str]) -> Tuple[FileEntry, bool]:
     """
     Choose the local file that corresponds to a remote episode.
 
@@ -356,22 +374,31 @@ def _pick_match(remote: FileEntry, candidates: List[FileEntry]) -> Tuple[FileEnt
 
     A copy in its proper place beats one stranded in a nested folder: that is
     the one the media server plays. The stranded one is still reported (the
-    season's `misplaced` list), and Repair asks which of the two to keep.
+    season's `misplaced` list), and Repair asks which of the two to keep. Then
+    a copy in the folder new files go into beats one elsewhere: it is the only
+    one an arriving file can take the place of.
     """
-    ordered = sorted(candidates, key=lambda c: c.misplaced)
+    ordered = sorted(candidates, key=lambda c: _place(c, local_folder))
     for candidate in ordered:
         # A file whose tracks DragonCP edited here is compared at its size
         # before the edit: it is still the remote server's copy.
         if candidate.match_size == remote.size:
             return candidate, True
-    return max(ordered, key=lambda c: (not c.misplaced, c.mtime)), False
+    best = _place(ordered[0], local_folder)
+    return max((c for c in ordered if _place(c, local_folder) == best),
+               key=lambda c: c.mtime), False
 
 
 def compare_season(media_type: str, series: str, season: Optional[int],
                    remote_entries: List[FileEntry], local_entries: List[FileEntry],
                    remote_folder: Optional[str],
                    local_folder: Optional[str]) -> SeasonDiff:
-    """Compare one season (or, for movies, one movie folder)."""
+    """
+    Compare one season (or, for movies, one movie folder).
+
+    `local_folder` is where new files would go; `local_entries` may hold files
+    from another folder of the same season, or from none.
+    """
     diff = SeasonDiff(
         series=series, season=season,
         remote_folder=remote_folder, local_folder=local_folder,
@@ -383,7 +410,7 @@ def compare_season(media_type: str, series: str, season: Optional[int],
     diff.remote_bytes = sum(e.size for e in remote_media)
     diff.local_bytes = sum(e.size for e in local_media)
     diff.remote_mtime = max((e.mtime for e in remote_entries), default=0)
-    diff.misplaced = sorted(e.relative_path for e in local_media if e.misplaced)
+    diff.misplaced = sorted(e.relative_path for e in local_media if e.nested)
     diff.counts.nested_files = len(diff.misplaced)
     diff.placeholders = sum(1 for e in local_media if not e.misplaced and is_placeholder(e.name))
 
@@ -395,25 +422,27 @@ def compare_season(media_type: str, series: str, season: Optional[int],
         remote_file = remote_keys[key][0]
         candidates = local_keys.get(key, [])
         if candidates:
-            local_file, same_size = _pick_match(remote_file, candidates)
+            local_file, same_size = _pick_match(remote_file, candidates, local_folder)
             matched_local.add(local_file.relative_path)
-            if same_size and local_file.misplaced:
+            also_here = [c for c in candidates if c is not local_file]
+            if same_size and local_file.nested:
                 # The content is here, but not where the media server looks.
                 # Not in sync, and nothing to download either: Repair moves it.
                 diff.episodes.append(EpisodeDiff(
                     label=NESTED, key=key, remote=remote_file, local=local_file,
-                    renamed=local_file.name != remote_file.name,
+                    renamed=local_file.name != remote_file.name, also_here=also_here,
                 ))
                 diff.counts.nested += 1
             elif same_size:
                 diff.episodes.append(EpisodeDiff(
                     label=IN_SYNC, key=key, remote=remote_file, local=local_file,
-                    renamed=local_file.name != remote_file.name,
+                    renamed=local_file.name != remote_file.name, also_here=also_here,
                 ))
                 diff.counts.in_sync += 1
             else:
                 diff.episodes.append(EpisodeDiff(
                     label=UPGRADED, key=key, remote=remote_file, local=local_file,
+                    also_here=also_here,
                 ))
                 diff.counts.upgraded += 1
                 diff.counts.incoming_bytes += remote_file.size
@@ -435,14 +464,35 @@ def compare_season(media_type: str, series: str, season: Optional[int],
             diff.counts.local_only_bytes += entry.size
 
     # Media files carrying no episode number (movies, extras). Matched by name;
-    # for movies the "main file" rule turns a name change into an upgrade rather
-    # than a download-plus-leftover.
+    # for movies a new name at the same size is the same file renamed, and the
+    # "main file" rule turns any other name change into an upgrade rather than
+    # a download-plus-leftover.
     remote_plain = {e.name: e for e in _unkeyed(remote_media)}
-    local_plain = {e.name: e for e in _unkeyed(local_media)
+    # Of two copies with one name, the best placed is written last and stands.
+    local_plain = {e.name: e for e in sorted(_unkeyed(local_media), reverse=True,
+                                             key=lambda e: _place(e, local_folder))
                    if e.relative_path not in matched_local}
 
     remote_only_names = [n for n in remote_plain if n not in local_plain]
     local_only_names = [n for n in local_plain if n not in remote_plain]
+
+    if media_type == 'movies':
+        for name in list(remote_only_names):
+            remote_file = remote_plain[name]
+            same = [n for n in local_only_names
+                    if local_plain[n].match_size == remote_file.size]
+            if len(same) != 1:
+                continue
+            local_file = local_plain[same[0]]
+            diff.episodes.append(EpisodeDiff(
+                label=NESTED if local_file.nested else IN_SYNC,
+                remote=remote_file, local=local_file, renamed=True))
+            if local_file.nested:
+                diff.counts.nested += 1
+            else:
+                diff.counts.in_sync += 1
+            remote_only_names.remove(name)
+            local_only_names.remove(same[0])
 
     treated_as_upgrade = False
     if media_type == 'movies' and len(remote_only_names) == 1 and len(local_only_names) == 1:
@@ -473,7 +523,7 @@ def compare_season(media_type: str, series: str, season: Optional[int],
         if name not in local_plain:
             continue
         local_file = local_plain[name]
-        if local_file.match_size == remote_file.size and local_file.misplaced:
+        if local_file.match_size == remote_file.size and local_file.nested:
             diff.episodes.append(EpisodeDiff(
                 label=NESTED, remote=remote_file, local=local_file))
             diff.counts.nested += 1
@@ -496,72 +546,89 @@ def compare_season(media_type: str, series: str, season: Optional[int],
     return diff
 
 
-def _season_pairs(media_type: str, remote: Inventory, local: Inventory,
-                  series: str) -> List[Tuple[Optional[int], Optional[str], Optional[str]]]:
+def _season_pairs(media_type: str, remote: Inventory, local: Inventory, series: str,
+                  local_series: str) -> List[Tuple[Optional[int], Optional[str], List[str]]]:
     """
     Pair remote and local season folders by season NUMBER.
 
     "Season 01" on one side and "Season 1" on the other are the same season; so
     are "Specials" and "Season 00". Folders whose name yields no number are
-    paired by their literal name so nothing silently disappears.
+    paired by their literal name so nothing silently disappears. The local side
+    is a list, the folder new files go into first: the one spelled like the
+    remote's when there is one.
     """
     if media_type == 'movies':
-        return [(None, None, None)]
-
-    remote_folders = remote.season_folders(series)
-    local_folders = local.season_folders(series)
+        return [(None, None, [])]
 
     from .identity import season_number_from_folder
 
     remote_by_number: Dict[int, str] = {}
     remote_unnumbered: List[str] = []
-    for folder in remote_folders:
+    for folder in remote.season_folders(series):
         number = season_number_from_folder(folder)
         if number is None:
             remote_unnumbered.append(folder)
         else:
             remote_by_number.setdefault(number, folder)
 
-    local_by_number: Dict[int, str] = {}
+    local_by_number: Dict[int, List[str]] = {}
     local_unnumbered: List[str] = []
-    for folder in local_folders:
+    for folder in local.season_folders(local_series):
         number = season_number_from_folder(folder)
         if number is None:
             local_unnumbered.append(folder)
         else:
-            local_by_number.setdefault(number, folder)
+            local_by_number.setdefault(number, []).append(folder)
 
-    pairs: List[Tuple[Optional[int], Optional[str], Optional[str]]] = []
+    pairs: List[Tuple[Optional[int], Optional[str], List[str]]] = []
     for number in sorted(set(remote_by_number) | set(local_by_number)):
-        pairs.append((number, remote_by_number.get(number), local_by_number.get(number)))
+        remote_folder = remote_by_number.get(number)
+        pairs.append((number, remote_folder,
+                      sorted(local_by_number.get(number, []),
+                             key=lambda folder: folder != remote_folder)))
 
     for folder in sorted(set(remote_unnumbered) | set(local_unnumbered)):
         pairs.append((
             None,
             folder if folder in remote_unnumbered else None,
-            folder if folder in local_unnumbered else None,
+            [folder] if folder in local_unnumbered else [],
         ))
 
     return pairs
 
 
 def compare_series(media_type: str, remote: Inventory, local: Inventory,
-                   series: str) -> SeriesDiff:
-    """Compare one series (or one movie folder) across all its seasons."""
-    result = SeriesDiff(series=series, media_type=media_type)
-    result.exists_locally = series in set(local.series_names())
+                   series: str, local_series: Optional[str] = None) -> SeriesDiff:
+    """
+    Compare one series (or one movie folder) across all its seasons.
 
-    for season, remote_folder, local_folder in _season_pairs(media_type, remote, local, series):
-        remote_entries = remote.in_season(series, remote_folder) if remote_folder is not None or media_type == 'movies' else []
-        local_entries = local.in_season(series, local_folder) if local_folder is not None or media_type == 'movies' else []
+    `local_series` is its folder here, when that is spelled differently.
+    """
+    local_series = local_series or series
+    result = SeriesDiff(series=series, media_type=media_type, local_name=local_series)
+    result.exists_locally = local_series in set(local.series_names())
 
-        # For movies the season slot is None; in_season(None) returns files
-        # sitting directly in the movie folder, which is what we want.
+    # Files directly in the title's folder. For a movie that is all of them; for
+    # a show, episodes that belong to the season their own code names.
+    loose = local.in_season(local_series, None)
+
+    for season, remote_folder, local_folders in _season_pairs(
+            media_type, remote, local, series, local_series):
+        if media_type == 'movies':
+            remote_entries, local_entries = remote.in_season(series, None), loose
+        else:
+            remote_entries = remote.in_season(series, remote_folder) if remote_folder else []
+            local_entries = [entry for folder in local_folders
+                             for entry in local.in_season(local_series, folder)]
+            local_entries += [entry for entry in loose
+                              if entry.keys and entry.keys[0].season == season]
+
         season_diff = compare_season(
             media_type, series, season,
             remote_entries, local_entries,
-            remote_folder, local_folder,
+            remote_folder, local_folders[0] if local_folders else None,
         )
+        season_diff.local_folders = local_folders
         # Skip season folders that hold nothing at all on either side.
         if season_diff.counts.remote_total or season_diff.counts.local_only or season_diff.misplaced:
             result.seasons.append(season_diff)
@@ -572,15 +639,25 @@ def compare_series(media_type: str, remote: Inventory, local: Inventory,
     return result
 
 
-def compare_library(media_type: str, remote: Inventory, local: Inventory) -> LibraryDiff:
-    """Compare a whole library."""
+def compare_library(media_type: str, remote: Inventory, local: Inventory,
+                    folders_here: Optional[Dict[str, str]] = None) -> LibraryDiff:
+    """
+    Compare a whole library.
+
+    `folders_here` gives the local folder of each remote title that is spelled
+    differently here. Without it such a title reads as missing, and a sync
+    would start a second folder for it.
+    """
     diff = LibraryDiff(
         media_type=media_type,
         remote_ok=remote.exists, local_ok=local.exists,
         remote_error=remote.error, local_error=local.error,
     )
 
-    names = sorted(set(remote.series_names()) | set(local.series_names()))
+    folders_here = folders_here or {}
+    names = sorted(set(remote.series_names())
+                   | (set(local.series_names()) - set(folders_here.values())))
     for name in names:
-        diff.series.append(compare_series(media_type, remote, local, name))
+        diff.series.append(compare_series(media_type, remote, local, name,
+                                          folders_here.get(name)))
     return diff

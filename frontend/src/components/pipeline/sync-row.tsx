@@ -8,7 +8,12 @@ import {
   RunStateBadge,
   StageStrip,
 } from "@/components/pipeline/pipeline-bits";
-import { IconChevronRight, IconDeviceTv, IconPlayerPlay } from "@tabler/icons-react";
+import {
+  IconChevronRight,
+  IconDeviceTv,
+  IconPlayerPlay,
+  IconPlugConnectedX,
+} from "@tabler/icons-react";
 import { formatDuration } from "@/lib/transfer-progress";
 import { ago, toMs } from "@/lib/time";
 
@@ -50,10 +55,15 @@ export function SyncRow({
     : run.outcome_message || run.current_summary;
   const sentence = rawSentence ? cleanDashes(rawSentence) : null;
   const heldAtLaunch = run.state === "queued" && run.playback_wait === true;
+  // Nothing to press here: it goes on once someone connects in Settings.
+  const waitingForLogin = run.login_wait === true;
   const canGo =
-    Boolean(onGoNow) && (run.state === "held" || run.state === "waiting" || heldAtLaunch);
+    Boolean(onGoNow) &&
+    !waitingForLogin &&
+    (run.state === "held" || run.state === "waiting" || heldAtLaunch);
   const waitingOnViewer =
-    (run.state === "waiting" && run.current_stage === "safety") || heldAtLaunch;
+    !waitingForLogin &&
+    ((run.state === "waiting" && run.current_stage === "safety") || heldAtLaunch);
 
   const nextCheckMs = run.state === "waiting" || heldAtLaunch ? toMs(run.next_check_at) : null;
   const countdown =
@@ -86,6 +96,12 @@ export function SyncRow({
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-amber-300 uppercase">
                 <IconDeviceTv className="size-3" />
                 Viewer watching
+              </span>
+            )}
+            {waitingForLogin && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-amber-300 uppercase">
+                <IconPlugConnectedX className="size-3" />
+                Waiting for login
               </span>
             )}
             <RunStateBadge state={run.state} label={run.state_label} className="sm:hidden" />

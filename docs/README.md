@@ -1,179 +1,111 @@
 # DragonCP Documentation
 
-The front desk. Two jobs: tell you **where to start reading**, and tell you
-**how to add a doc** so the next reader can find it.
+The map of every page. They are written for coding agents: short, and checked against
+the code.
 
-[`INDEX.md`](INDEX.md) is the full listing of every document. This file is the
-map; `INDEX.md` is the catalogue.
+## Start here
 
----
+1. [`architecture/purpose.md`](architecture/purpose.md): what the app is for and
+   the rules for all of it.
+2. The page for the part you are changing, below. It has the rules, the reasons,
+   what was tried and dropped, and where to start reading.
+3. [`STANDARD.md`](STANDARD.md): what to update when you change something.
 
-## 1. How to explore
+**Moving media**
 
-### What each folder is for
-
-| Folder | Contains |
+| Part of the app | Page |
 |---|---|
-| `getting-started/` | Getting the app running for the first time: install, configuration, environment, the launcher and `TEST_MODE`, the frontend dev server, and the test suite. |
-| `features/<area>/README.md` | One folder per user-visible capability. What it does, where the code is, how it behaves, its endpoints and its data. This is where most answers live. Screens count as capabilities: `dashboard/` and `settings/` describe pages rather than backend flows. |
-| `reference/` | Contracts and lookups: API endpoints, database schema, frontend structure, socket events, path rules, configuration keys, design system. Things you check rather than read. `openapi.yaml` — the machine-readable API spec — lives here too, alongside its prose version `reference/api.md`. |
-| `architecture/` | System-wide shape: how the pieces fit, how the codebase got decomposed. Nothing feature-specific. |
-| `operations/` | Running it in production: runtime, deployment, systemd, websocket stability, backend logging, and the hand-run maintenance scripts. |
-| `plans/` | Designs for work that is **not built yet**, or only half built. Never describes current behaviour without saying so. |
-| `archive/` | Superseded material kept for history. Do not trust it as current. |
+| Any sync: webhook to finished copy, waiting for downloads, the safety check | [`areas/sync-engine.md`](areas/sync-engine.md) |
+| What arrives from Sonarr and Radarr, arrival statuses, the Webhooks page | [`areas/webhooks.md`](areas/webhooks.md) |
+| Why a copy waits, how many run at once, folder locks | [`areas/queue.md`](areas/queue.md) |
+| The copy itself: rsync, progress, pause, resume, cancel, restart | [`areas/transfers.md`](areas/transfers.md) |
+| The fast transfer server on the remote server | [`areas/fast-route.md`](areas/fast-route.md) |
+| SSH, going easy on the remote server, paths and path safety | [`areas/remote-connection.md`](areas/remote-connection.md) |
+| Keeping an old version, restoring, undoing, auto-delete, deleting kept versions | [`areas/backup-engine.md`](areas/backup-engine.md) |
 
-### If you are working on X, read Y first
+**The library on the media server**
 
-| You are working on | Read first | Then |
-|---|---|---|
-| A specific feature (transfers, backups, renames, webhooks, auth, notifications, integrations, explore, queue, auto-sync, simulation) | `features/<area>/README.md` | The `Related` links at the bottom of that doc |
-| Why a sync did what it did — any webhook, transfer, restart or scan, stage by stage — or the alerts, the scheduler and the auto-scanner | `features/sync-engine/README.md` | `features/queue/README.md` |
-| Anything that keeps a file, restores one, undoes a restore or deletes a kept version: the one flow, its seven stages, its records, the auto-delete rule, the handshake with the Sync Engine | `features/backup-engine/README.md` | `features/backups/README.md` |
-| Anything touching rsync, progress, pause/resume | `features/transfers/README.md` | `features/queue/README.md` |
-| Why a transfer was fast or slow, or the transfer server on the media host | `features/fast-transfers/README.md` | `plans/fast-transport.md` |
-| Browsing the library, comparing it with the remote, or planning a sync | `features/explore/README.md` | `features/transfers/README.md` |
-| Why a transfer is stuck, queued, or not starting | `features/queue/README.md` | `features/transfers/README.md` |
-| Radarr/Sonarr webhook payloads and what they trigger | `features/webhooks/README.md` | `features/sync-engine/README.md` |
-| Which media tools (MKVToolNix, ffprobe, MediaInfo) each machine has, or reading a file's tracks | `features/media-tools/README.md` | `features/settings/README.md` |
-| Every show and film on the media server, local-only ones too, and their TMDB ids (Library → Media index → Titles, table `media_title`) | `features/media-index/README.md` | `reference/database-schema.md` |
-| Every video file on the media server and its history: the master media table (Library → Media index → Files, tables `media_file`, `media_file_event`, `media_file_metadata`; written by the sync, Explore, Edit tracks, renames and Restore) | `features/media-index/README.md` | `reference/database-schema.md`, `reference/api.md` |
-| Searching indexers from a phone, sending a release on, or which Prowlarr indexers work | `features/prowlarr/README.md` | `features/integrations/README.md` |
-| How full a disk is, the remote disk reading, storage alerts and reminder times | `features/storage/README.md` | `features/dashboard/README.md` |
-| Deleting from the remote server: the Remote space page, its checks, the review and the run | `features/storage/remote-space.md` | `features/integrations/README.md` |
-| Leftover downloads: qBittorrent and SABnzbd, what they still hold on the remote server, removing it, where the remote space went | `features/storage/leftover-downloads.md` | `features/storage/remote-space.md` |
-| The download clients, round two: SABnzbd's live queue, history, orphaned jobs and warnings; qBittorrent's Torrents tab (private or public, cross-seeds, stop, start, force start, reannounce, delete); a torrent's tracker, seeding and health; Prowlarr as a second check on private torrents; a tick per download in the reviews; usenet jobs cleaned up with their season | `features/storage/download-clients.md` | `features/storage/leftover-downloads.md` |
-| Uploading subtitles, video, artwork, `.nfo` or `.strm` files from a phone or computer into a library folder; which files are allowed and how they are checked | `features/storage/uploads.md` | `features/storage/file-manager.md` |
-| Cutting, copying, pasting, renaming, merging and deleting files on the media server: Explore's Local view (the Remote / Local switch), its checks, the review and the run | `features/storage/file-manager.md` | `reference/api.md` (File manager) |
-| Adding or changing an HTTP endpoint | `reference/api.md` | `reference/openapi.yaml`, then the owning feature doc |
-| Showing, reading or storing a date or time anywhere (the IST 12-hour rule) | `reference/time.md` | `reference/api.md` |
-| Adding or changing a database column | `reference/database-schema.md` | The owning feature doc's `Data` section |
-| Adding or changing a Socket.IO event | `reference/realtime.md` | The owning feature doc's `API` section |
-| React UI work | `reference/frontend.md` | `reference/design-system.md` |
-| The landing page — what the panels show, poll, and hide | `features/dashboard/README.md` | `features/queue/README.md` |
-| SSH credentials, media paths, auto-sync toggles, and where a setting is stored | `features/settings/README.md` | `reference/configuration.md` |
-| A configuration key: what reads it, what it defaults to, what wins | `reference/configuration.md` | `getting-started/installation.md` |
-| Where files land on disk, destination paths, name normalization | `reference/path-handling.md` | `features/transfers/README.md` |
-| Deployment, systemd, gunicorn, socket drops in production | `operations/runtime-and-deployment.md` | `architecture/system-overview.md` |
-| Putting the fast transfer route into production | `operations/fast-transfers-deployment.md` | `features/fast-transfers/README.md` |
-| Why the old HTML UI was removed, how React is served, or how to roll the cutover back | `operations/legacy-ui-retirement.md` | `operations/frontend-deployment.md` |
-| Reading the backend log, or working out why a sync went quiet | `operations/logging.md` | `features/queue/README.md` |
-| Something behaves oddly — check whether it is already known | `operations/known-issues.md` | `operations/logging.md` |
-| Picking up work, or leaving it for the next session | Nexus Projects (`DCP`) | `plans/task-manager.md` (superseded) |
-| Compacting the database by hand | `operations/maintenance-scripts.md` | `reference/database-schema.md` |
-| Adding an administrator, resetting a password, removing someone's access | `operations/admin-accounts.md` | `features/auth/README.md` |
-| Who did something — a deleted backup, a sync nobody admits to starting | `features/activity/README.md` | `operations/admin-accounts.md` |
-| First time in the codebase | `architecture/system-overview.md` | `architecture/service-decomposition.md` |
-| Setting the app up locally | `getting-started/installation.md` | `getting-started/running.md` |
-| Starting the backend and the frontend dev server, or using `TEST_MODE` | `getting-started/running.md` | `getting-started/installation.md` |
-| Running or adding automated tests | `getting-started/testing.md` | The owning feature doc |
-| Testing a transfer end to end without touching real media | `features/simulation/README.md` | `reference/test-mode.md` |
-| Whether a test instance can touch real media, and which paths are gated | `reference/test-mode.md` | `getting-started/running.md` |
-| Something that does not exist yet | `plans/` | — |
-
-Operator conventions and runtime rules that are not documentation (single
-gunicorn worker, TEST_MODE, attribution policy) live in `../AGENTS.md`, not here.
-
----
-
-## 2. How to document
-
-### Where a new doc goes
-
-| Kind of material | Location |
+| Part of the app | Page |
 |---|---|
-| A user-visible capability | `features/<area>/README.md` — new folder if the area is new |
-| A contract someone looks up: endpoints, schema, frontend structure, path rules | `reference/<topic>.md` |
-| Running or deploying the app | `operations/<topic>.md` |
-| How the whole system fits together | `architecture/<topic>.md` |
-| Work that is not built yet | `plans/<topic>.md` |
-| Material replaced by something newer | move it to `archive/`, do not delete |
+| Comparing the two servers, reviewing and running a plan, Repair | [`areas/explore.md`](areas/explore.md) |
+| Cut, copy, paste, rename, merge, delete and upload | [`areas/file-manager.md`](areas/file-manager.md) |
+| Renames from Sonarr, and episode titles applied from Explore | [`areas/renames.md`](areas/renames.md) |
+| Reading and editing a file's tracks | [`areas/media-tools.md`](areas/media-tools.md) |
+| Which show or film a folder is, and the Library tab | [`areas/media-index.md`](areas/media-index.md) |
+| The history of every video file | [`areas/file-history.md`](areas/file-history.md) |
 
-If a doc could plausibly go in two places, put it in `features/` and link to it
-from the others. Feature docs are the default home.
+**Disk space**
 
-### The feature doc template
-
-Every `features/<area>/README.md` uses these sections, in this order. Skip a
-section only when it genuinely does not apply.
-
-```
-# <Feature name>
-
-<One paragraph: what this does for the operator, in plain terms. No file names.>
-
-## Where it lives
-| Concern | File |    <- one row per responsibility, pointing at the real file
-
-## How it works
-### 1. <Step>            <- numbered stages in the order they happen
-### 2. <Step>
-
-## Behaviour worth knowing
-- Bullets. Surprises, edge cases, known gaps and bugs. Say what the
-  operator sees, not what the code does.
-
-## Data
-<Which tables/columns/files this feature writes, and what writes them.>
-
-## API
-| Method | Path | Purpose |    <- plus any socket events emitted
-
-## Related
-- Links to neighbouring docs, relative paths.
-```
-
-`features/transfers/README.md` is the reference implementation of this shape.
-`features/simulation/` predates it and does not match — bring it into line
-when you next touch it.
-
-Docs outside `features/` are free-form, but still lead with a paragraph saying
-what the doc is for.
-
-### Naming
-
-- Filenames are `lowercase-kebab-case.md`. No spaces, no underscores, no dates
-  in the name.
-- A folder's entry point is always `README.md`. A folder with one doc still uses
-  `README.md`.
-- Folder names are lowercase-kebab-case, singular or plural by what reads
-  naturally (`backups`, `auth`).
-- Link between docs with relative paths, so links survive being read outside the
-  repo.
-
-### Every doc must be in INDEX.md
-
-A doc that is not listed in [`INDEX.md`](INDEX.md) does not exist — nobody will
-find it. Adding a file and updating `INDEX.md` are one change, not two. If you
-move or delete a doc, fix `INDEX.md` in the same commit.
-
-### Claims must be checkable
-
-- Every statement must be verifiable against the code as it is now. If you
-  cannot point at the file that makes it true, do not write it.
-- Do not guess. If you believe something is true but did not confirm it, write
-  the claim and mark it **`Not verified:`** — an honest gap is useful, a
-  confident wrong answer is not.
-- Document what actually happens, including bugs and gaps. "A single-file
-  transfer lands in a folder named after the file" belongs in `Behaviour worth
-  knowing`; it does not belong in `plans/` just because it is unwelcome.
-- Aspirational behaviour goes in `plans/`, clearly labelled as unbuilt. Never
-  describe planned behaviour in a feature doc's present tense.
-- Prefer describing what the operator sees over narrating code paths. Name files
-  in `Where it lives` and where a reader needs to go next — not as a substitute
-  for explaining the behaviour.
-
-### When to update
-
-| You changed | Update |
+| Part of the app | Page |
 |---|---|
-| An HTTP endpoint (added, removed, path, request or response shape) | `reference/api.md`, `reference/openapi.yaml`, and the owning `features/<area>/README.md` `API` section |
-| A database column or table | `reference/database-schema.md` and the owning feature doc's `Data` section |
-| A feature's behaviour | That feature's `README.md` — `How it works` if the flow changed, `Behaviour worth knowing` if the visible outcome did |
-| A socket event | `reference/realtime.md`, the owning feature doc's `API` section, and `reference/frontend.md` |
-| Where a responsibility lives (moved or renamed a file) | The `Where it lives` table in every feature doc that names it |
-| Config, env vars, install steps | `getting-started/installation.md`, and `operations/runtime-and-deployment.md` if it affects production |
-| Something a `plans/` doc described, now built | Move the content into the feature doc; leave the plan only if part of it is still unbuilt |
-| Added, moved, renamed or deleted any doc | `INDEX.md` |
+| How full each disk is, and deleting from the remote server | [`areas/storage.md`](areas/storage.md) |
+| qBittorrent, SABnzbd, leftover downloads, private torrents | [`areas/downloads.md`](areas/downloads.md) |
 
-Doc updates ship in the same commit as the code change. A doc that describes
-last week's behaviour is worse than no doc.
+**Outside services**
+
+| Part of the app | Page |
+|---|---|
+| The shared connector layer, Sonarr, Radarr, the auto-scanner | [`areas/integrations.md`](areas/integrations.md) |
+| Who is watching, library scans, play history, posters | [`areas/jellyfin.md`](areas/jellyfin.md) |
+| Requests and issues, searching indexers | [`areas/seerr-and-prowlarr.md`](areas/seerr-and-prowlarr.md) |
+| Alerts and Discord messages | [`areas/notifications.md`](areas/notifications.md) |
+
+**The app itself**
+
+| Part of the app | Page |
+|---|---|
+| The React app, the Dashboard, live updates, how to add an endpoint and its button | [`areas/frontend.md`](areas/frontend.md) |
+| Accounts, sign-in, limits, who did what | [`areas/sign-in-and-activity.md`](areas/sign-in-and-activity.md) |
+| Where a setting is kept and what wins | [`areas/settings.md`](areas/settings.md) |
+| Start-up, scheduled jobs, the database, logging, one worker | [`areas/runtime.md`](areas/runtime.md) |
+| Test mode, the simulation, the tests, everything that can write | [`areas/testing.md`](areas/testing.md) |
+| Storing, sending and showing dates and times | [`areas/time-and-dates.md`](areas/time-and-dates.md) |
+
+**Running it**
+
+| Work | Page |
+|---|---|
+| Release a version, deploy, roll back, run the beta, make a throwaway copy | [`operations/deploy.md`](operations/deploy.md) |
+| Check that the pages are still true, before each release | [`operations/check-docs.md`](operations/check-docs.md) |
+| Add, reset or switch off an admin; nobody can sign in | [`operations/accounts.md`](operations/accounts.md) |
+| A public address, and checking what a stranger can reach | [`operations/public-address.md`](operations/public-address.md) |
+| Install, update or remove anything on the remote server | [`operations/remote-server.md`](operations/remote-server.md) |
+
+Looked up, never edited by hand:
+[endpoints](generated/endpoints.md), [database tables](generated/tables.md),
+[live events](generated/events.md).
+
+## Which page owns a file
+
+The longest match wins. `F/` stands for `frontend/src/`, and a start of a name covers every
+file that begins with it. Ask with `venv/bin/python scripts/doc_pages.py <file>`. A new file
+that no line covers fails the tests, so add it here.
+
+| Page | Code |
+|---|---|
+| `areas/sync-engine.md` | `services/sync_engine/` `services/sync_logger.py` `models/sync_run.py` `routes/sync_engine.py` `F/components/pipeline/` `F/components/dry-run/` `F/routes/_authenticated/pipeline/` `F/hooks/useSync.ts` `F/lib/pipeline.ts` `F/lib/sync-types.ts` `F/lib/dry-run.ts` |
+| `areas/webhooks.md` | `services/webhook_service.py` `models/webhook.py` `routes/webhooks.py` `webhook_auth.py` `F/components/webhooks/` `F/components/pages/webhooks.tsx` `F/hooks/useWebhooks.ts` `F/lib/webhook-grouping` |
+| `areas/queue.md` | `services/queue_manager.py` |
+| `areas/transfers.md` | `services/transfer_` `models/transfer.py` `routes/transfers.py` `F/components/transfers/` `F/components/pages/transfers.tsx` `F/hooks/useTransfer` `F/hooks/useLiveTransferActivity.ts` `F/lib/live-transfer-activity` `F/lib/transfer-progress.ts` |
+| `areas/fast-route.md` | `services/remote_daemon/` `routes/remote_daemon.py` `F/components/settings/remote-transfer-panel.tsx` `F/hooks/useRemoteTransfer.ts` |
+| `areas/remote-connection.md` | `ssh.py` `security.py` `services/path_service.py` `services/remote_session.py` `F/components/settings/remote-server-tab.tsx` |
+| `areas/backup-engine.md` | `services/backup_engine/` `services/backups/` `services/records.py` `models/backup_` `routes/backups.py` `F/components/backups/` `F/components/pages/backups.tsx` `F/hooks/useBackups.ts` `F/lib/backup-` `F/lib/kept-versions` |
+| `areas/explore.md` | `services/explore/` `services/title_folders.py` `routes/explore.py` `F/components/explore/` `F/components/pages/explore.tsx` `F/routes/_authenticated/media/` `F/hooks/useExplore.ts` `F/lib/explore-` |
+| `areas/file-manager.md` | `services/local_files/` `models/local_files.py` `routes/local_files.py` `F/components/local-files/` `F/components/explore/local-view.tsx` `F/hooks/useLocalFiles.ts` `F/lib/local-files-types.ts` `F/lib/upload-names` `F/stores/file-clipboard.ts` |
+| `areas/renames.md` | `services/renames/` `services/rename_service.py` `models/title_store.py` `routes/renames.py` `F/components/explore/rename-` `F/components/webhooks/rename-verify-report.tsx` `F/components/webhooks/filename-diff.tsx` `F/components/explore/tmdb-link-dialog.tsx` `F/components/explore/use-title-renames.tsx` `F/hooks/useRenames.ts` `F/lib/rename-` |
+| `areas/media-tools.md` | `services/media_tools/` `routes/media_tools.py` `F/components/settings/media-tools-tab.tsx` `F/components/explore/track-edit` `F/components/explore/file-details` `F/components/explore/use-local-tools.tsx` `F/hooks/useMediaTools.ts` `F/lib/media-tools-types.ts` `F/lib/media-details.ts` |
+| `areas/media-index.md` | `services/media_index.py` `services/media_titles.py` `services/library_compare.py` `services/local_library.py` `services/edited_ledger.py` `models/media_title.py` `routes/media_library.py` `routes/media_titles.py` `F/components/media-index/` `F/components/pages/media-index.tsx` `F/components/integrations/library-` `F/components/integrations/title-dialog.tsx` `F/hooks/useMediaLibrary.ts` `F/hooks/useMediaTitles.ts` `F/lib/media-index-` `F/lib/media-title-types.ts` |
+| `areas/file-history.md` | `services/media_files/` `models/media_file.py` `routes/media_files.py` `F/components/media-index/glance.tsx` `F/hooks/useMediaFiles.ts` `F/lib/media-file-types.ts` |
+| `areas/storage.md` | `services/storage/` `services/remote_space/` `models/storage.py` `models/remote_space.py` `routes/storage.py` `routes/remote_space.py` `F/components/remote-space/` `F/components/pages/remote-space.tsx` `F/components/dashboard/storage-` `F/components/dashboard/remote-breakdown.tsx` `F/components/dashboard/disk-utils.ts` `F/hooks/useStorage.ts` `F/hooks/useRemoteSpace.ts` `F/lib/storage-types.ts` `F/lib/remote-space-types.ts` |
+| `areas/downloads.md` | `services/downloads/` `services/connectors/adapters/qbittorrent.py` `services/connectors/adapters/sabnzbd.py` `models/downloads.py` `routes/downloads.py` `routes/qbittorrent.py` `routes/sabnzbd.py` `F/components/remote-space/download` `F/components/remote-space/leftover-downloads.tsx` `F/components/integrations/qbittorrent-` `F/components/integrations/sabnzbd-` `F/components/integrations/download-client-panel.tsx` `F/hooks/useDownloads.ts` `F/hooks/useQbittorrent.ts` `F/hooks/useSabnzbd.ts` `F/lib/downloads-types.ts` `F/lib/qbittorrent-types.ts` `F/lib/sabnzbd-types.ts` |
+| `areas/integrations.md` | `services/connectors/` `services/auto_scanner.py` `models/connector.py` `routes/connectors.py` `F/components/integrations/` `F/components/pages/integrations.tsx` `F/hooks/useConnectors.ts` |
+| `areas/jellyfin.md` | `services/jellyfin/` `services/connectors/adapters/jellyfin.py` `routes/jellyfin.py` `F/components/integrations/jellyfin-` `F/components/integrations/now-playing-panel.tsx` `F/components/integrations/plays-panel.tsx` `F/hooks/useJellyfin.ts` `F/lib/jellyfin-types.ts` |
+| `areas/seerr-and-prowlarr.md` | `services/seerr/` `services/prowlarr/` `services/connectors/adapters/seerr.py` `services/connectors/adapters/prowlarr.py` `routes/seerr.py` `routes/prowlarr.py` `F/components/integrations/seerr-` `F/components/integrations/prowlarr-` `F/hooks/useSeerr.ts` `F/hooks/useProwlarr.ts` `F/lib/seerr-types.ts` `F/lib/prowlarr-types.ts` `F/stores/prowlarr-search.ts` |
+| `areas/notifications.md` | `services/alert_service.py` `services/notification_service.py` `services/connectors/adapters/discord.py` `services/connectors/dispatch.py` `services/connectors/events.py` `services/connectors/routing.py` `models/alert.py` `F/components/pages/notifications.tsx` `F/components/pipeline/alert-card.tsx` `F/components/integrations/routing-panel.tsx` `F/components/integrations/targets-panel.tsx` `F/components/integrations/mention` `F/components/integrations/delivery-log.tsx` |
+| `areas/frontend.md` | `F/main.tsx` `F/components/ui/` `F/components/layout/` `F/components/dashboard/` `F/components/pages/dashboard.tsx` `F/components/settings/websocket-panel.tsx` `F/routes/` `F/services/` `F/hooks/use-` `F/hooks/useDebouncedValue.ts` `F/hooks/useRuntime.ts` `F/hooks/useSocket.ts` `F/lib/api` `F/lib/media-filename.ts` `F/lib/poll-interval.ts` `F/lib/query-client.ts` `F/lib/units.ts` `F/lib/utils.ts` `F/lib/version.ts` `F/stores/runtime.ts` `F/stores/socket-diagnostics.ts` `frontend_serving.py` `websocket.py` `services/sizes.py` |
+| `areas/sign-in-and-activity.md` | `auth.py` `login_guard.py` `client_address.py` `security_headers.py` `actor.py` `activity_log.py` `models/admin_account.py` `models/activity.py` `routes/auth.py` `routes/activity.py` `scripts/manage_admins.py` `F/components/auth/` `F/components/settings/account-tab.tsx` `F/components/activity/` `F/components/pages/activity.tsx` `F/hooks/useAuth.ts` `F/hooks/useActivity.ts` `F/stores/auth.ts` `F/routes/login.tsx` |
+| `areas/settings.md` | `config.py` `env_file.py` `settings_registry.py` `services/settings_service.py` `models/settings.py` `F/components/settings/` `F/components/pages/settings.tsx` `F/hooks/useConfig.ts` |
+| `areas/runtime.md` | `app.py` `start.py` `logging_setup.py` `deploy/` `models/database.py` `routes/debug.py` `routes/logs.py` `services/scheduler.py` `scripts/compact_transfer_logs.py` `F/components/settings/logs-tab.tsx` `F/components/settings/backend-log-panel.tsx` |
+| `areas/testing.md` | `env_flags.py` `services/simulation_service.py` `routes/simulation.py` `scripts/check.py` `F/components/transfers/simulation-panel.tsx` `F/hooks/useSimulation.ts` |
+| `areas/time-and-dates.md` | `timeutil.py` `F/lib/time` |
+| `STANDARD.md` | `scripts/build_docs.py` `scripts/doc_pages.py` |

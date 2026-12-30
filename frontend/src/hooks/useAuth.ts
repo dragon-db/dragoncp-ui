@@ -103,25 +103,6 @@ export function useChangePassword() {
   });
 }
 
-export function useVerifyAuth() {
-  const { token, isAuthenticated } = useAuthStore();
-  const setMustChangePassword = useAuthStore((state) => state.setMustChangePassword);
-
-  return useQuery({
-    queryKey: ["auth", "verify"],
-    queryFn: async () => {
-      const response = await authApi.verify();
-      if (response.valid) {
-        setMustChangePassword(response.must_change_password ?? false);
-      }
-      return response;
-    },
-    enabled: !!token && isAuthenticated,
-    staleTime: 1000 * 60 * 5, // 5 minutes
-    refetchInterval: 1000 * 60 * 5, // Check every 5 minutes
-  });
-}
-
 export function useAuthStatus() {
   return useQuery({
     queryKey: ["auth", "status"],

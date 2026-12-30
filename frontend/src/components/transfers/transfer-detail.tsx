@@ -129,6 +129,7 @@ export function TransferDetailPanel({
       : null;
 
   const title = transfer.parsed_title || transfer.folder_name;
+  const waitsForLogin = useSyncRun(transfer.sync_run_id ?? undefined).data?.login_wait === true;
 
   return (
     <div className="flex flex-col gap-4">
@@ -151,9 +152,11 @@ export function TransferDetailPanel({
                 clears itself, a path conflict needs the other copy to finish. */}
             {queued && (
               <Chip>
-                {transfer.queue_reason === "path"
-                  ? "waiting for the destination to be free"
-                  : "waiting for a free slot"}
+                {waitsForLogin
+                  ? "waiting for a login to the remote server"
+                  : transfer.queue_reason === "path"
+                    ? "waiting for the destination to be free"
+                    : "waiting for a free slot"}
               </Chip>
             )}
           </div>

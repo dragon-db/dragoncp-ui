@@ -39,11 +39,12 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-# Files that count as media. Every safety threshold and every episode count is
-# based on these alone — the library holds roughly twice as many .nfo/.jpg
-# files as episodes, so mixing them in would make the numbers meaningless.
+# Files that count as media, for the whole app: every other module takes this
+# list, so no two parts can disagree about what is here. Artwork, subtitles and
+# .nfo files outnumber the episodes and are never counted.
 MEDIA_EXTENSIONS = frozenset({
     '.mkv', '.mp4', '.avi', '.m4v', '.mov', '.wmv', '.flv', '.webm', '.ts', '.m2ts',
+    '.mpg', '.mpeg',
 })
 
 # Files that travel with the media but never drive a decision.

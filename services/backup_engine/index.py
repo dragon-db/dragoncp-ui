@@ -26,7 +26,6 @@ delete changed the library. It is worked out when it is asked for.
 import os
 import stat
 import shutil
-import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -39,11 +38,13 @@ from services.backups import files as file_facts
 from services.backups.identity import (
     LIBRARIES, episodes_of_version, media_type_for_library, parse_capture_id,
 )
-from services.backups.indexer import GONE, HOLDS, UNKNOWN
+from services.backups.indexer import GONE
 from services.backups.layout import (
-    EXTRAS_DIR, PLANS_DIR, STAGING_DIR, UNSORTED_DIR, recently_touched, utc_now,
+    PLANS_DIR, STAGING_DIR, TRACK_EDITS_DIR, UNSORTED_DIR, recently_touched,
+    utc_now,
 )
 from services.media_files import fingerprint
+from services.sizes import size_words
 
 from . import stages as S
 
@@ -353,7 +354,7 @@ class IndexMixin:
     def _path_of(self, row: Dict[str, Any]) -> str:
         try:
             return self.layout.absolute(row.get('capture_path') or '')
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - outside Backups: no path to show
             return ''
 
     @staticmethod
@@ -554,7 +555,7 @@ class IndexMixin:
         for row in self.captures.recent(limit=1_000_000):
             try:
                 path = self.layout.absolute(row['capture_path'])
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - outside Backups: not ours to touch
                 continue
             if not os.path.isdir(path) or os.path.exists(file_facts.manifest_path(path)):
                 continue
@@ -1054,7 +1055,8 @@ class IndexMixin:
         for name in names:
             path = os.path.join(base, name)
             what = self._what(path)
-            if name in (*LIBRARIES, UNSORTED_DIR, STAGING_DIR, PLANS_DIR) and what != 'folder':
+            if name in (*LIBRARIES, UNSORTED_DIR, STAGING_DIR, PLANS_DIR,
+                        TRACK_EDITS_DIR) and what != 'folder':
                 # One of the Backups folder's own names, and not a folder that
                 # can be looked at. Named, never offered: behind it may be
                 # every kept version of a library.
@@ -1072,6 +1074,16 @@ class IndexMixin:
                 found.extend(self._trays(base, path))
             elif name == PLANS_DIR:
                 found.extend(self._plans(base, path))
+            elif name == TRACK_EDITS_DIR:
+                # Either DragonCP may have an edit in it, and an edit can be quiet
+                # for longer than any age test here waits. Never offered; the
+                # start of the live DragonCP empties it. An empty one is kept
+                # for the next edit.
+                if file_facts.folder_has_files(path) is not False:
+                    found.append(self._leftover(
+                        base, path, LEFT_LOOSE, removable=False,
+                        why_not='Edit tracks writes its new files here. What a stopped '
+                                'edit left is cleared when DragonCP starts.'))
             elif name in OLD_PIECE_DIRS:
                 found.append(self._leftover(base, path, LEFT_OLD_PIECES))
             else:
@@ -1406,7 +1418,7 @@ class IndexMixin:
                  else S.PARTIAL if out['errors'] else S.COMPLETED)
         self._close(handle, state,
                     f"Removed {self._plural(len(out['removed']), 'leftover')}, freeing "
-                    f"{out['reclaimed'] / 1e6:.1f} MB"
+                    f"{size_words(out['reclaimed'])}"
                     + (f"; {len(out['errors'])} could not be removed" if out['errors'] else '')
                     + '.', out['reclaimed'])
         return out

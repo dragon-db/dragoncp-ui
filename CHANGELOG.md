@@ -5,9 +5,46 @@ What changed in each release, in terms of what an operator would notice.
 The version lives in [`VERSION`](VERSION), which is the file you edit; package
 metadata is synchronized to it rather than read from it. How to choose the next
 number, and when to bump it, is in
-[`docs/reference/versioning.md`](docs/reference/versioning.md).
+[`docs/operations/deploy.md`](docs/operations/deploy.md).
 
 Newest first.
+
+---
+
+## 2.4.7
+
+A clean-up release. No new features: old faults fixed, sign-in made stricter, and
+the documentation rewritten.
+
+- **Stricter sign-in and live updates.** Signing out ends the session on the server. The
+  sign-in limit counts each real visitor, and changing a password uses the same limit.
+  Live updates need a sign-in before they connect. Sessions from before the update
+  stay valid for up to 8 days.
+- **A saved key never goes to another address by itself.** Changing a service to a new
+  host asks for its key again, for Test and for Save.
+- **One refused login stops them all.** When the remote server refuses the login, new
+  syncs wait instead of each trying again, so the server has no reason to block this
+  address. One alert says so. Press Connect in Settings → Remote server and they go on
+  by themselves. After a restart they try the login again, one after another.
+- **Test mode holds back in more places.** The test server no longer removes anything
+  over SSH, and refuses to install, stop, restart or remove the shared transfer server
+  or to restart the disk API.
+- **Screens say what is true.** The dashboard no longer reads "No active transfers" when
+  it could not ask. "Measuring" shows until the measurement ends. A page opened before
+  live updates were switched on now updates too, and live updates that were left off no
+  longer switch themselves on. A sync's details name the right server. Numbers that are
+  still loading show a dash, and sizes in messages match the page.
+- **Explore, titles and track edits:** some 20 small faults, among them two files left
+  for one episode, a title matched to the wrong show, and "Sync again" forgetting
+  which old files to replace. A plan reviewed just before this update has to be made
+  again; DragonCP says so and starts nothing.
+- **The fast transfer server is stopped after the last copy,** also when the fast route
+  was switched off or DragonCP restarted in the middle of it.
+- **Discord:** after a retry the message shows the last try's size and speed, and it no
+  longer arrives twice after a timeout.
+- **About 2,500 lines of code nothing used are gone,** thirteen addresses of the API with
+  them.
+- **Libraries updated,** with every known security fix at release time.
 
 ---
 
@@ -839,7 +876,7 @@ Fast transfers work again, and can no longer fail a copy on their own.
 - The fast-transfer server was removed from the remote server on 2026-08-22.
   After deploying: Settings → Connections → Fast transfers → **Install**, then
   switch **Use it for transfers** on. See
-  [`docs/operations/fast-transfers-deployment.md`](docs/operations/fast-transfers-deployment.md).
+  [`docs/operations/remote-server.md`](docs/operations/remote-server.md).
 - No database migration.
 
 ---
@@ -1076,4 +1113,4 @@ The release that put the version number back in service — it had been stuck at
 ## 2.1.4 and earlier
 
 Not recorded here. This file starts at 2.2.0; earlier history is in the git log
-and in the per-feature documents under [`docs/`](docs/INDEX.md).
+and on the pages under [`docs/`](docs/README.md).

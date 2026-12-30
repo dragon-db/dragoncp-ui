@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """
-Sonarr.
+Sonarr: what is specific to it. What it shares with Radarr is in `_arr.py`.
 
-Phase 1: stores an address and an API key, and proves they work. Nothing in
-the application uses it yet, and the connector's page says so rather than
-implying a feature that is not there.
-
-Phase 2 (TASK-020) is where this earns its place: asking whether a season is
-still downloading, so an automatic sync starts when the season is actually
-complete instead of when `SERIES_ANIME_SYNC_WAIT_TIME` runs out.
+The sync engine asks it whether a season is still downloading, the auto-scanner
+what it imported, the Library tab what it holds, and Remote space deletes a
+season's files through it. Rules: `docs/areas/integrations.md`.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -253,17 +249,3 @@ class SonarrConnector(ArrConnector):
         done, _, words = self.write('DELETE', '/api/v3/episodefile/bulk',
                                     {'episodeFileIds': ids}, timeout=180.0)
         return done, words
-
-    def season_files(self, series_id: Any, season_number: int):
-        """How much of one season the service already holds a file for."""
-        ok, episodes = self._get('/api/v3/episode',
-                                 {'seriesId': series_id,
-                                  'seasonNumber': season_number})
-        if not ok or not isinstance(episodes, list):
-            return None
-        episodes = [e for e in episodes if isinstance(e, dict)]
-        return {
-            'episodes_total': len(episodes),
-            'episodes_with_file': sum(1 for e in episodes if e.get('hasFile')),
-            'episodes_monitored': sum(1 for e in episodes if e.get('monitored')),
-        }

@@ -21,7 +21,7 @@ import subprocess
 import re
 import hashlib
 from pathlib import Path
-from typing import Optional, Tuple, List, Dict, Set
+from typing import Optional, Tuple, List, Dict
 
 
 # ============================================================================
@@ -316,7 +316,6 @@ def check_requirements(python_exe: Path) -> Tuple[bool, List[str], List[str]]:
     
     # Report status
     total_packages = len(required)
-    installed_count = total_packages - len(missing)
     
     if missing:
         print_warning(f"Missing packages ({len(missing)}/{total_packages}):")

@@ -16,9 +16,7 @@ What every job gets without asking (decided 2026-10-02):
   * it can run once shortly after start-up, because a restart is exactly when
     webhooks get lost.
 
-Registered jobs: the Sonarr and Radarr auto-scanners, the title check,
-Jellyfin's play recorder, Seerr's 5-minute check and the storage check.
-Backup cleanup is meant to move in later as one more entry.
+The jobs, how often each runs and who registers them: `docs/areas/runtime.md`.
 """
 
 import json
@@ -157,6 +155,7 @@ class SchedulerService:
         try:
             interval = job.interval() or 0
         except Exception:  # noqa: BLE001
+            log.exception('Could not read the interval for %s', name)
             interval = 0
         self._launch(job, interval)
         return True
@@ -209,7 +208,7 @@ class SchedulerService:
             state = self._state[name]
             try:
                 interval = job.interval()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the tick logs it; here it reads as off
                 interval = None
             result = {k: v for k, v in (state.last_result or {}).items() if k != 'trace'}
             out.append({

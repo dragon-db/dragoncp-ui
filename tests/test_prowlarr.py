@@ -663,7 +663,11 @@ class ServiceTests(unittest.TestCase):
         self.test_mode[0] = False
         sid = self.start()
         self.clock[0] += 26 * 60
-        self.assertEqual(self.service.grab(sid, 0)['status'], 410)
+        for ask in (self.service.grab, self.service.release_file, self.service.magnet):
+            with self.subTest(ask=ask.__name__):
+                answer = ask(sid, 0)
+                self.assertEqual(answer['status'], 410)
+                self.assertIn('Search again', answer['error'])
 
     def test_a_magnet_comes_from_the_redirect(self):
         self.assertEqual(self.service.magnet(self.start(), 0)['magnet'], 'magnet:?xt=urn:btih:abc')

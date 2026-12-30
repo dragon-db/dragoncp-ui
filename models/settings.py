@@ -52,8 +52,3 @@ class AppSettings:
         if val is None:
             return default
         return str(val).lower() in ('1', 'true', 'yes', 'on')
-
-    def set_bool(self, key: str, value: bool) -> None:
-        """Set boolean setting value"""
-        self.set(key, 'true' if value else 'false')
-

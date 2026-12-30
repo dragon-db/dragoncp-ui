@@ -443,20 +443,6 @@ def _is_descriptive(segment: str) -> bool:
     return True
 
 
-def junk_candidates(name: Optional[str]) -> Set[str]:
-    """Pieces of a name that describe nothing about the track: likely a group or a credit."""
-    return {word for word, _ in _candidates(name)}
-
-
-def credits_in(name: Optional[str]) -> Set[str]:
-    """
-    The candidates a release marks as credits: in brackets (`[GROUP]`,
-    `(GROUP)`) or after an at sign (`Signs@GROUP`). A subtitle often credits
-    the group whose subtitles it is, which is not the file's own group.
-    """
-    return {word for word, credit in _candidates(name) if credit}
-
-
 def _candidates(name: Optional[str]) -> Set[Tuple[str, bool]]:
     if not name:
         return set()

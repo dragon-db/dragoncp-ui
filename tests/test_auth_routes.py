@@ -102,6 +102,15 @@ class AuthRouteTests(unittest.TestCase):
         body = self.login(username, password).get_json()
         return {'Authorization': f"Bearer {body['token']}"}
 
+    def test_a_token_in_the_address_is_refused(self):
+        self.make_account()
+        token = self.login().get_json()['token']
+        for headers in ({}, {'Connection': 'Upgrade', 'Upgrade': 'websocket'}):
+            with self.subTest(headers=headers):
+                answer = self.client.get(f'/api/guarded?token={token}', headers=headers)
+                # Flask itself answers 400 to an upgrade of an ordinary page.
+                self.assertIn(answer.status_code, (400, 401))
+
     # ---- signing in ----
 
     def test_a_named_account_can_sign_in(self):
@@ -309,7 +318,8 @@ class AuthRouteTests(unittest.TestCase):
             headers=self.signed_in_headers(),
         )
 
-        self.assertEqual(response.status_code, 401)
+        # 401 would make the app sign the admin out for a typing mistake.
+        self.assertEqual(response.status_code, 403)
         self.assertEqual(response.get_json()['code'], 'INVALID_CREDENTIALS')
 
     def test_a_short_new_password_is_refused(self):
@@ -409,17 +419,15 @@ class AuthRouteTests(unittest.TestCase):
 
     # ---- status ----
 
-    def test_status_reports_how_sign_in_is_configured(self):
-        empty = self.client.get('/api/auth/status').get_json()
-        self.assertTrue(empty['auth_configured'])
-        self.assertEqual(empty['account_count'], 0)
-        self.assertTrue(empty['using_fallback_account'])
+    def test_status_reports_whether_anybody_can_sign_in(self):
+        self.assertTrue(self.client.get('/api/auth/status').get_json()['auth_configured'])
 
-        self.make_account('alice')
+        nobody = {**TEST_AUTH_CONFIG, 'password_plain': ''}
+        with patch.object(auth, 'get_auth_config', return_value=nobody):
+            self.assertFalse(self.client.get('/api/auth/status').get_json()['auth_configured'])
+            self.make_account('alice')
+            self.assertTrue(self.client.get('/api/auth/status').get_json()['auth_configured'])
 
-        configured = self.client.get('/api/auth/status').get_json()
-        self.assertEqual(configured['account_count'], 1)
-        self.assertFalse(configured['using_fallback_account'])
 
 if __name__ == '__main__':
     unittest.main()

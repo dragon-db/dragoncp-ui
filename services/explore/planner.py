@@ -24,9 +24,9 @@ Why an explicit plan instead of `rsync --delete`:
 Every action's `rel` is relative to the plan's source/destination roots, so the
 executor can hand rsync a --files-from list and nothing has to be re-derived.
 
-New files land in the LOCAL season folder when one already exists, even if it is
-spelled differently from the remote ("Season 1" vs "Season 01"). Creating the
-remote spelling alongside it would split the season in two.
+New files land in the LOCAL title and season folder when one already exists, even
+if it is spelled differently from the remote ("Season 1" vs "Season 01"). Creating
+the remote spelling alongside it would split the title or the season in two.
 """
 
 import os
@@ -34,10 +34,13 @@ import shutil
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
 
+from services.sizes import size_words
+
 from .compare import (
     IN_SYNC, MISSING, NESTED, UPGRADED,
-    SeasonDiff, SeriesDiff,
+    EpisodeDiff, SeasonDiff, SeriesDiff,
 )
+from .inventory import FileEntry
 
 # Operations
 SYNC_SERIES = 'sync_series'
@@ -49,6 +52,9 @@ REPLACE = 'replace'
 # Actions
 FETCH = 'fetch'      # copy a file that is not there
 SUPERSEDE = 'supersede'  # back up the local file, then copy the new one
+
+#: Episodes with several files here that a review names one by one.
+_MOST_WARNINGS = 8
 
 
 @dataclass
@@ -62,6 +68,7 @@ class PlanAction:
     local_rel: Optional[str] = None   # the file being backed up, when there is one
     local_size: int = 0
     reason: str = ''
+    local_path: Optional[str] = None  # the same file, from the library root
 
     def to_dict(self) -> Dict:
         return {
@@ -107,6 +114,7 @@ class PlanUnit:
     season_name: Optional[str]
     source_root: str
     dest_root: str
+    folder_name: str              # the title's folder here
     actions: List[PlanAction] = field(default_factory=list)
 
     @property
@@ -161,7 +169,7 @@ class Plan:
 
     @property
     def backup_rels(self) -> List[str]:
-        """Local files that move to backup before anything is written."""
+        """Local files that move to Backups once their replacement has arrived."""
         return [a.local_rel for a in self.actions
                 if a.action == SUPERSEDE and a.local_rel]
 
@@ -292,65 +300,58 @@ def _episode_actions(season: SeasonDiff, prefix: str,
     for episode in season.episodes:
         if only_codes is not None and episode.code not in only_codes:
             continue
-
-        if episode.label == UPGRADED and UPGRADED in labels \
-                and not set(episode.local.keys) <= arriving:
-            actions.append(PlanAction(
-                action=FETCH,
-                rel=_join(prefix, episode.remote.name),
-                size=episode.remote.size,
-                code=episode.code,
-                season=season.season,
-                season_label=label_name,
-                reason='The local file also holds an episode that is not arriving, so it stays',
-            ))
+        # A matching or nested file is only in `labels` for a replacement that
+        # was asked for: "my copy is damaged, fetch it again". A sync has
+        # nothing to do with a matching file and leaves a nested one to Repair.
+        if episode.label not in labels or not episode.remote:
             continue
 
-        if episode.label == MISSING and MISSING in labels:
-            actions.append(PlanAction(
-                action=FETCH,
-                rel=_join(prefix, episode.remote.name),
-                size=episode.remote.size,
-                code=episode.code,
-                season=season.season,
-                season_label=label_name,
-                reason='Not in the local library',
-            ))
-        elif episode.label == UPGRADED and UPGRADED in labels:
-            actions.append(PlanAction(
-                action=SUPERSEDE,
-                rel=_join(prefix, episode.remote.name),
-                size=episode.remote.size,
-                code=episode.code,
-                season=season.season,
-                season_label=label_name,
-                local_rel=_local_rel(prefix, dest_folder, episode.local),
-                local_size=episode.local.size,
-                reason='A different file for this episode is on the remote',
-            ))
-        elif episode.label in (IN_SYNC, NESTED) and episode.label in labels and episode.remote:
-            # Only reachable by ticking a file that already matches and asking
-            # for a replacement — "my copy is damaged, fetch it again". Never
-            # produced by a sync, which has nothing to do with a matching file.
-            # A NESTED file is the same content in the wrong folder: a sync
-            # leaves it to Repair, but replacing it is allowed — the stranded
-            # copy goes to backup and the remote one lands where it belongs.
-            actions.append(PlanAction(
-                action=SUPERSEDE,
-                rel=_join(prefix, episode.remote.name),
-                size=episode.remote.size,
-                code=episode.code,
-                season=season.season,
-                season_label=label_name,
-                local_rel=(_local_rel(prefix, dest_folder, episode.local)
-                           if episode.local else None),
-                local_size=episode.local.size if episode.local else 0,
-                reason=('Asked for again; the local copy sits in a nested folder'
-                        if episode.label == NESTED
-                        else 'Asked for again, though the local copy already matches'),
-            ))
+        action = PlanAction(
+            action=FETCH,
+            rel=_join(prefix, episode.remote.name),
+            size=episode.remote.size,
+            code=episode.code,
+            season=season.season,
+            season_label=label_name,
+            reason='Not in the local library',
+        )
+        actions.append(action)
+        if episode.label == MISSING:
+            continue
+
+        old = _taken_place_of(episode, dest_folder)
+        if old is None:
+            action.reason = 'The local file is not in this season folder, so it stays'
+        elif not set(old.keys) <= arriving:
+            action.reason = 'The local file also holds an episode that is not arriving, so it stays'
+        else:
+            action.action = SUPERSEDE
+            action.local_rel = _local_rel(prefix, dest_folder, old)
+            action.local_size = old.size
+            action.local_path = old.relative_path
+            action.reason = {
+                NESTED: 'Asked for again; the local copy sits in a nested folder',
+                IN_SYNC: 'Asked for again, though the local copy already matches',
+            }.get(episode.label, 'A different file for this episode is on the remote')
 
     return actions
+
+
+def _taken_place_of(episode: EpisodeDiff, dest_folder: str) -> Optional[FileEntry]:
+    """
+    The local file an arriving one replaces, or None when it replaces none.
+
+    A transfer writes into one folder, so only a file in that folder can be
+    replaced. Of two copies, the one standing where the new file lands goes:
+    rsync would write over it whatever the plan said, and a plan must name
+    every file that leaves.
+    """
+    here = [entry for entry in (episode.local, *episode.also_here)
+            if entry.season_folder == (dest_folder or None)]
+    for entry in here:
+        if _local_rel('', dest_folder, entry).split('/')[0] == episode.remote.name:
+            return entry
+    return episode.local if episode.local in here else None
 
 
 def _join(prefix: str, name: str) -> str:
@@ -380,7 +381,7 @@ def _local_rel(prefix: str, dest_folder: str, entry) -> str:
 # builders
 # --------------------------------------------------------------------------
 
-def _build_unit(series: str, season: SeasonDiff, remote_root: str, local_root: str,
+def _build_unit(series: SeriesDiff, season: SeasonDiff, remote_root: str, local_root: str,
                 only_codes: Optional[Sequence[str]] = None,
                 labels: Sequence[str] = (MISSING, UPGRADED)) -> PlanUnit:
     """
@@ -389,7 +390,7 @@ def _build_unit(series: str, season: SeasonDiff, remote_root: str, local_root: s
     The roots are the two season folders, so the file list is bare filenames.
     That is what lets the remote and local spellings differ — rsync reads from
     one folder and writes into the other, and no path in the list can recreate
-    a folder on the way.
+    a folder on the way. The title's folder may be spelled differently too.
     """
     remote_folder = season.remote_folder or season.local_folder or ''
     dest_folder = _season_dest_folder(season)
@@ -397,10 +398,11 @@ def _build_unit(series: str, season: SeasonDiff, remote_root: str, local_root: s
     return PlanUnit(
         season_label=season.display_name,
         season_name=dest_folder or None,
-        source_root=os.path.join(remote_root, series, remote_folder) if remote_folder
-        else os.path.join(remote_root, series),
-        dest_root=os.path.join(local_root, series, dest_folder) if dest_folder
-        else os.path.join(local_root, series),
+        source_root=os.path.join(remote_root, series.series, remote_folder) if remote_folder
+        else os.path.join(remote_root, series.series),
+        dest_root=os.path.join(local_root, series.local_name, dest_folder) if dest_folder
+        else os.path.join(local_root, series.local_name),
+        folder_name=series.local_name,
         actions=_episode_actions(season, '', only_codes=only_codes, labels=labels),
     )
 
@@ -426,7 +428,7 @@ def _single_unit_plan(operation: str, media_type: str, series_diff: SeriesDiff,
 def plan_season_sync(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
                      remote_root: str, local_root: str) -> Plan:
     """Bring one season up to date: download what is missing, replace what changed."""
-    unit = _build_unit(series_diff.series, season, remote_root, local_root)
+    unit = _build_unit(series_diff, season, remote_root, local_root)
     return _single_unit_plan(SYNC_SEASON, media_type, series_diff, unit,
                              season.display_name, season.counts.nested_files,
                              season.counts.local_only)
@@ -446,8 +448,7 @@ def plan_seasons_sync(media_type: str, series_diff: SeriesDiff,
     Bring the seasons that were ticked up to date, as ONE plan.
 
     Identical in shape to a series sync — the only difference is which seasons
-    are in it. One plan means one transfer and one review, however many seasons
-    were picked.
+    are in it. One plan means one review, and one transfer per season picked.
     """
     return _multi_season_plan(SYNC_SEASONS, media_type, series_diff, seasons,
                               remote_root, local_root)
@@ -475,13 +476,13 @@ def _multi_season_plan(operation: str, media_type: str, series_diff: SeriesDiff,
         # The series roots describe the plan's scope for display. The work is
         # carried out against each unit's own pair of season folders.
         source_root=os.path.join(remote_root, series_diff.series),
-        dest_root=os.path.join(local_root, series_diff.series),
+        dest_root=os.path.join(local_root, series_diff.local_name),
         nested_files=sum(season.counts.nested_files for season in seasons),
         kept_here=sum(season.counts.local_only for season in seasons),
     )
 
     for season in seasons:
-        unit = _build_unit(series_diff.series, season, remote_root, local_root)
+        unit = _build_unit(series_diff, season, remote_root, local_root)
         if not unit.actions:
             continue
         plan.units.append(unit)
@@ -497,7 +498,8 @@ def plan_movie_sync(media_type: str, series_diff: SeriesDiff,
         season_label='Files',
         season_name=None,
         source_root=os.path.join(remote_root, series_diff.series),
-        dest_root=os.path.join(local_root, series_diff.series),
+        dest_root=os.path.join(local_root, series_diff.local_name),
+        folder_name=series_diff.local_name,
     )
     for season in series_diff.seasons:
         unit.actions.extend(_episode_actions(season, ''))
@@ -515,7 +517,7 @@ def plan_download(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
     """
     # Only MISSING episodes are fetchable here: an UPGRADED one would need its
     # local counterpart moved aside first, which is the replace operation.
-    unit = _build_unit(series_diff.series, season, remote_root, local_root,
+    unit = _build_unit(series_diff, season, remote_root, local_root,
                        only_codes=codes, labels=(MISSING,))
     # A download's scope is the episodes asked for, so only those count.
     nested = sum(1 for episode in season.episodes
@@ -531,7 +533,7 @@ def plan_replace(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
     Swap the selected episodes: back up the local file, bring the remote one.
     Nothing else in the season is touched.
     """
-    unit = _build_unit(series_diff.series, season, remote_root, local_root,
+    unit = _build_unit(series_diff, season, remote_root, local_root,
                        only_codes=codes, labels=(MISSING, UPGRADED, IN_SYNC, NESTED))
     return _single_unit_plan(REPLACE, media_type, series_diff, unit,
                              season.display_name)
@@ -541,22 +543,56 @@ def plan_replace(media_type: str, series_diff: SeriesDiff, season: SeasonDiff,
 # safety
 # --------------------------------------------------------------------------
 
-def evaluate(plan: Plan, duplicate_codes: Optional[Sequence[str]] = None) -> Plan:
+def add_warnings(plan: Plan, series: SeriesDiff, seasons: Sequence[SeasonDiff],
+                 codes: Optional[Sequence[str]] = None) -> None:
+    """
+    Say what the list of files does not show.
+
+    An episode with more than one file here is named with every file the plan
+    leaves behind: a plan replaces at most the copy it lists, and which of the
+    others to keep is for a person. `codes` narrows it to the picked episodes.
+    """
+    if not plan.is_empty and series.local_name != series.series:
+        plan.warnings.append(
+            f"This goes into “{series.local_name}”, the folder this title has here. "
+            f"The remote server calls it “{series.series}”.")
+
+    here: Dict[str, Dict[str, FileEntry]] = {}
+    for season in seasons:
+        for episode in season.episodes:
+            if episode.remote and episode.local and (codes is None or episode.code in codes):
+                files = here.setdefault(episode.code, {})
+                files.update((f.relative_path, f) for f in (episode.local, *episode.also_here))
+
+    arriving = {action.code for action in plan.actions}
+    leaving = {action.local_path for action in plan.actions if action.local_path}
+    lines = []
+    for code in sorted(here):
+        stays = sorted(path for path in here[code] if path not in leaving)
+        total = len(stays) + (code in arriving)
+        if total < 2 or not stays:
+            continue
+        # The title's own folder says nothing here; the season folder may.
+        names = ' and '.join(f"“{path.split('/', 1)[-1]}”" for path in stays)
+        if code in arriving:
+            lines.append(f"{code} will have {total} files here: the one arriving, and "
+                         f"{names}, which {'stays' if len(stays) == 1 else 'stay'}.")
+        else:
+            lines.append(f"{code} has {total} files here: {names}. This changes none of them.")
+    plan.warnings.extend(lines[:_MOST_WARNINGS])
+    if len(lines) > _MOST_WARNINGS:
+        plan.warnings.append(f"{len(lines) - _MOST_WARNINGS} more episodes have more than "
+                             'one file here.')
+
+
+def evaluate(plan: Plan) -> Plan:
     """
     Run the safety checks over a built plan.
 
     A plan removes nothing, so there is nothing to weigh removals against. What
-    is left to check is that a replacement is unambiguous and that there is room.
+    is left to check is that there is room.
     """
     checks: List[SafetyCheck] = []
-
-    if duplicate_codes:
-        checks.append(SafetyCheck(
-            id='duplicate_identity',
-            label='No episode matches more than one local file',
-            passed=False,
-            detail='Ambiguous: ' + ', '.join(sorted(duplicate_codes)[:8]),
-        ))
 
     free = _free_bytes(plan.dest_root)
     if free is not None:
@@ -564,7 +600,7 @@ def evaluate(plan: Plan, duplicate_codes: Optional[Sequence[str]] = None) -> Pla
             id='free_space',
             label='The destination has room',
             passed=free >= plan.incoming_bytes,
-            detail=f"{_gb(plan.incoming_bytes)} incoming, {_gb(free)} free",
+            detail=f"{size_words(plan.incoming_bytes)} incoming, {size_words(free)} free",
         ))
 
     plan.checks = checks
@@ -585,7 +621,3 @@ def _free_bytes(path: str) -> Optional[int]:
             return None
         probe = parent
     return None
-
-
-def _gb(value: int) -> str:
-    return f"{value / (1024 ** 3):.1f} GB"

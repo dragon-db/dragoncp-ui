@@ -327,7 +327,7 @@ function SyncDetail({ run, onOpenRun }: { run: RunDetail; onOpenRun: (runId: str
         open={confirm === "sync-anyway"}
         onOpenChange={(value) => !value && setConfirm(null)}
         title="Sync despite the safety check?"
-        description="The dry run said this sync could lose files. Going ahead copies it anyway; anything rsync replaces or removes is kept in the backup area."
+        description="The dry run did not finish, so nothing says what this sync would change. Going ahead copies the folder anyway; a file a new one replaces is kept in Backups."
         confirmLabel="Sync anyway"
         pending={act.isPending}
         onConfirm={() => perform("sync-anyway")}

@@ -34,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 import auth
+import login_guard
 import routes.seerr as seerr_routes
 from models.connector import ConnectorStore
 from models.database import DatabaseManager
@@ -692,6 +693,21 @@ class RouteTests(unittest.TestCase):
                                     headers={'Authorization': WEBHOOK_SECRET})
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(WEBHOOK_SECRET, response.get_data(as_text=True))
+
+    def test_guesses_at_the_webhook_password_are_stopped(self):
+        login_guard.reset()
+        self.addCleanup(login_guard.reset)
+
+        def send(password, visitor='203.0.113.7'):
+            return self.client.post('/api/webhook/seerr', json={}, headers={
+                'Authorization': password, 'Cf-Connecting-Ip': visitor}).status_code
+
+        limit = login_guard.current_config()['max_attempts']
+        self.assertEqual([send(f'guess{n}') for n in range(limit)], [401] * limit)
+        self.assertEqual(send(WEBHOOK_SECRET), 429)
+        # Another caller is not affected, and nobody is locked out of signing in.
+        self.assertEqual(send(WEBHOOK_SECRET, visitor='203.0.113.8'), 200)
+        self.assertIsNone(login_guard.retry_after('alice', '203.0.113.7'))
 
 
 if __name__ == '__main__':

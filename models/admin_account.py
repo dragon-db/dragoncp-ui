@@ -301,6 +301,29 @@ class AdminAccount:
 
         return self.find_by_id(account_id)
 
+    # ----- signed-out sessions ----------------------------------------------
+
+    def end_session(self, session_id: str, days: int) -> None:
+        """
+        Refuse this session from now on. Kept in the database, so a restart does
+        not bring it back, for as long as one of its tokens could still be valid.
+        """
+        with self.db.get_connection() as conn:
+            conn.execute("DELETE FROM ended_session WHERE expires_at < datetime('now')")
+            conn.execute(
+                "INSERT OR IGNORE INTO ended_session (session_id, expires_at) "
+                "VALUES (?, datetime('now', ?))",
+                (session_id, f'+{int(days) + 1} days'),
+            )
+            conn.commit()
+
+    def session_ended(self, session_id: str) -> bool:
+        """Whether somebody signed out of this session."""
+        with self.db.get_connection() as conn:
+            return conn.execute(
+                'SELECT 1 FROM ended_session WHERE session_id = ?', (session_id,)
+            ).fetchone() is not None
+
     def record_login(self, account_id: int) -> None:
         """Stamp a successful sign-in."""
         with self.db.get_connection() as conn:

@@ -3,7 +3,7 @@ import { hostname } from "node:os"
 import path from "path"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { TanStackRouterVite } from "@tanstack/router-vite-plugin"
+import { tanstackRouter } from "@tanstack/router-plugin/vite"
 import { defineConfig } from "vite"
 
 // Named backends for the dev proxy. Pick one with DRAGONCP_BACKEND=dev|prod
@@ -70,7 +70,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    TanStackRouterVite(),
+    tanstackRouter(),
   ],
   resolve: {
     alias: {

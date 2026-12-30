@@ -25,6 +25,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatSizePair, formatSpeed, formatEta, transferPercent } from "@/lib/transfer-progress";
 import {
+  IconAlertTriangle,
   IconTransfer,
   IconPlus,
   IconRefresh,
@@ -209,7 +210,7 @@ function SectionLabel({ children }: { children: ReactNode }) {
 }
 
 export function TransfersPanel() {
-  const { data, isLoading, refetch } = useActiveTransfers();
+  const { data, isLoading, isError, refetch } = useActiveTransfers();
   const cancelTransfer = useCancelTransfer();
   const pauseTransfer = usePauseTransfer();
   const resumeTransfer = useResumeTransfer();
@@ -367,6 +368,11 @@ export function TransfersPanel() {
               ))}
             </>
           )}
+        </div>
+      ) : isError ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-muted-foreground">
+          <IconAlertTriangle className="size-5 text-amber-400" />
+          <span className="text-sm">Could not read the transfers. Trying again by itself.</span>
         </div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-muted-foreground">

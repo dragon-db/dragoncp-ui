@@ -25,8 +25,9 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from services.explore.executor import WAITING, ExploreExecutor  # noqa: E402
 from services.jellyfin.playback import PlaybackGuard  # noqa: E402
-from services.sync_engine import stages as S  # noqa: E402
-from services.sync_engine.engine import PLAYBACK_MODE, PLAYBACK_RECHECK_SECONDS  # noqa: E402
+from services.sync_engine import recovery, stages as S  # noqa: E402
+from services.sync_engine.engine import (  # noqa: E402
+    LOGIN_MODE, PLAYBACK_MODE, PLAYBACK_RECHECK_SECONDS, SyncRequest)
 from tests.test_playback_guard import (  # noqa: E402
     E11, IN_JELLYFIN, NEW_E01, NEW_E02, OLD_E01, OLD_E02, SHOW, FakeJellyfin, playing, write)
 from tests.test_backup_engine import Stack  # noqa: E402
@@ -86,7 +87,7 @@ class ExploreCase(EngineTestCase):
         return {
             'plan_id': 'plan-1', 'media_type': 'tvshows', 'series': SHOW, 'safe': True,
             'exec': {'units': [{
-                'season_label': 'Season 01', 'season_name': 'Season 01',
+                'season_label': 'Season 01', 'season_name': 'Season 01', 'folder_name': SHOW,
                 'source_root': f"{REMOTE_TV}/{SHOW}/Season 01", 'dest_root': self.dest,
                 'mode': mode, 'transfers': rels,
                 'backups': [{'action': 'supersede', 'rel': new, 'local_rel': old,
@@ -193,6 +194,23 @@ class WatchedTests(ExploreCase):
         self.assertEqual(self.coordinator.started, [])
         self.assertEqual(self.files.recorded, {})
         self.assertEqual(len(self.runs()), 1)
+
+    def test_sync_again_still_replaces_the_old_files(self):
+        # Without the approved list the new files would arrive and the old ones
+        # stay beside them.
+        self.watch()
+        self.executor.execute(self.plan())
+        first = self.only_run()
+        self.assertTrue(self.engine.cancel_run(first['run_id']).ok)
+        self.stop_watching()
+        again = self.engine.sync_again(first['run_id'])
+        self.assertTrue(again.ok, again.message)
+        self.tick()
+        run = self.engine.store.get(again.run_id)
+        self.assertEqual(run['options']['playback_files'], [self.here(OLD_E01)])
+        self.assertEqual(self.expected(run['transfer_id'])['state'], 'waiting')
+        self.copy_ends(run['transfer_id'], arrived=(NEW_E01,))
+        self.assertEqual(self.backup.kept_files(), [f"{SHOW}/Season 01/{OLD_E01}"])
 
     def test_go_now_starts_the_copy_and_tells_backups_what_it_replaces(self):
         self.watch()
@@ -345,6 +363,271 @@ class NobodyWatchingTests(ExploreCase):
         self.assertTrue(os.path.isfile(self.here(OLD_E01)))
         self.assertFalse(os.path.exists(self.staged(transfer_id, OLD_E01)))
         self.assertEqual(self.backup.versions(), [])
+
+class Logins:
+    """The app's RemoteSession, as far as the sync engine asks it."""
+
+    def __init__(self):
+        self.refused = ''
+
+    def logins_on_hold(self):
+        return self.refused
+
+
+def each_way(test):
+    """The test once with Connect and once with a restart, each from a clean start."""
+    def both(self):
+        for way in ('connect', 'restart'):
+            with self.subTest(way):
+                test(self, getattr(self, way))
+            self.doCleanups()
+            self.setUp()
+    return both
+
+
+class LoginHoldCase(ExploreCase):
+
+    def setUp(self):
+        super().setUp()
+        self.engine.remote_logins = self.logins = Logins()
+
+    def refuse_logins(self):
+        self.logins.refused = 'The remote server refused the login (Permission denied).'
+
+    def connect(self):
+        self.logins.refused = ''
+        self.engine.on_logins_work()
+        self.tick()
+
+    def restart(self):
+        """A new process forgets the hold, and knows only what the sync has stored."""
+        self.logins.refused = ''
+        self.engine.explore_moves = None
+        ExploreExecutor(self.config, self.coordinator, self.files)
+        recovery.recover_after_restart(self.engine)
+        self.assertEqual(self.coordinator.started, [])
+        self.clock.advance(recovery.RESTART_LOGIN_SECONDS + 1)
+        self.tick()
+
+    def assert_waits_for_login(self, run_id):
+        run = self.get_run(run_id)
+        self.assertEqual((run['state'], run['ready_mode']), (S.WAITING_STATE, LOGIN_MODE))
+        self.assertEqual(self.coordinator.started, [])
+        self.assertTrue(os.path.isfile(self.here(OLD_E01)))
+        return run
+
+    def assert_ran_once_as_approved(self, run_id, arrivals=(NEW_E01,), kept=(OLD_E01,)):
+        run = self.get_run(run_id)
+        self.assertEqual(run['state'], S.TRANSFERRING)
+        transfer_id = run['transfer_id']
+        row = self.coordinator.transfer_model.get(transfer_id)
+        with open(row['explore_files_from'], encoding='utf-8') as handle:
+            self.assertEqual(handle.read().splitlines(), list(arrivals))
+        self.assertEqual(self.expected(transfer_id)['state'], 'waiting')
+        self.later()
+        self.engine.on_logins_work()
+        self.later()
+        self.assertEqual(self.coordinator.started, [transfer_id])
+        self.assertEqual(self.coordinator.transfer_service.calls, [], 'no folder dry run')
+        self.copy_ends(transfer_id, arrived=arrivals)
+        self.assertEqual(self.backup.kept_files(), [f"{SHOW}/Season 01/{old}" for old in kept])
+
+
+class LoginHoldTests(LoginHoldCase):
+    """The remote server refused a login: an approved plan waits, whole, and runs once."""
+
+    @each_way
+    def test_an_approved_plan_goes_on_and_replaces_what_was_approved(self, go_on):
+        self.refuse_logins()
+        ok, message, runs = self.executor.execute(self.plan(also=(NEW_E02,)))
+        self.assertTrue(ok, message)
+        self.assertEqual(runs[0]['state'], WAITING)
+        run = self.assert_waits_for_login(self.only_run()['run_id'])
+        self.assertEqual(run['transfer_id'], runs[0]['transfer_id'])
+        go_on()
+        self.assert_ran_once_as_approved(run['run_id'], (NEW_E01, NEW_E02))
+
+    @each_way
+    def test_a_viewer_first_and_then_a_refused_login(self, go_on):
+        self.watch()
+        self.executor.execute(self.plan())
+        run_id = self.only_run()['run_id']
+        self.assertEqual(self.get_run(run_id)['ready_mode'], PLAYBACK_MODE)
+        self.refuse_logins()
+        self.stop_watching()
+        self.later()
+        self.assert_waits_for_login(run_id)
+        go_on()
+        self.assert_ran_once_as_approved(run_id)
+
+    @each_way
+    def test_sync_again_during_the_hold(self, go_on):
+        self.watch()
+        self.executor.execute(self.plan())
+        first = self.only_run()
+        self.assertTrue(self.engine.cancel_run(first['run_id']).ok)
+        self.stop_watching()
+        self.refuse_logins()
+        again = self.engine.sync_again(first['run_id'])
+        self.assertTrue(again.ok, again.message)
+        run = self.assert_waits_for_login(again.run_id)
+        self.assertEqual(run['transfer_id'], first['transfer_id'])
+        go_on()
+        self.assert_ran_once_as_approved(again.run_id)
+
+    def test_the_answer_says_it_waits_for_a_login_and_not_for_a_viewer(self):
+        self.refuse_logins()
+        _ok, message, _runs = self.executor.execute(self.plan())
+        self.assertIn('Accepted 1 transfer; 1 waiting for a login', message)
+        self.assertIn('Press Connect in Settings', message)
+        self.assertIn('Nothing has moved yet', message)
+        self.assertNotIn('playback', message)
+        self.assertNotIn('Go now', message)
+
+    def seasons(self):
+        """An approved plan of three seasons; a file is replaced in the first two."""
+        record = self.plan()
+        [first] = record['exec']['units']
+        for number in (2, 3):
+            label = f"Season {number:02d}"
+            record['exec']['units'].append(dict(
+                first, season_label=label, season_name=label, backups=[],
+                source_root=f"{REMOTE_TV}/{SHOW}/{label}",
+                dest_root=os.path.join(os.path.dirname(self.dest), label)))
+        return record
+
+    def test_seasons_that_wait_for_different_things_are_told_apart(self):
+        self.watch()
+        ask, seen = self.executor._execute_unit, []
+
+        def refused_after_the_second(*args):
+            seen.append(args)
+            if len(seen) == 3:
+                self.refuse_logins()
+            return ask(*args)
+        with patch.object(self.executor, '_execute_unit', refused_after_the_second):
+            ok, message, _runs = self.executor.execute(self.seasons())
+        self.assertTrue(ok, message)
+        self.assertIn('Accepted 3 transfers', message)
+        self.assertIn('; 1 started; 1 waiting for playback to end', message)
+        self.assertIn('; 1 waiting for a login', message)
+        self.assertNotIn('queued behind', message)
+        self.assertNotIn('Nothing has moved', message, 'one of them is copying')
+        self.assertEqual(len(self.coordinator.started), 1)
+
+    def test_two_seasons_that_both_wait_say_once_that_nothing_moved(self):
+        self.watch()
+        record = self.seasons()
+        record['exec']['units'].pop()
+        ask, seen = self.executor._execute_unit, []
+
+        def refused_after_the_first(*args):
+            seen.append(args)
+            if len(seen) == 2:
+                self.refuse_logins()
+            return ask(*args)
+        with patch.object(self.executor, '_execute_unit', refused_after_the_first):
+            _ok, message, _runs = self.executor.execute(record)
+        self.assertIn('Accepted 2 transfers', message)
+        self.assertNotIn(' started', message)
+        self.assertEqual(message.count('Nothing has moved yet'), 1)
+        self.assertEqual(self.coordinator.started, [])
+
+    def test_a_plan_that_runs_at_once_says_started_and_one_in_the_queue_does_not(self):
+        _ok, message, _runs = self.executor.execute(self.plan())
+        self.assertEqual(message, 'Started 1 transfer')
+        self.coordinator.queue_state = 'QUEUED_SLOT'
+        _ok, message, _runs = self.executor.execute(self.plan(pairs=((NEW_E02, None),)))
+        self.assertEqual(message, 'Accepted 1 transfer; 1 queued behind the running ones')
+
+    def test_a_season_queued_during_the_hold_waits_for_the_login_too(self):
+        self.coordinator.queue_state = 'QUEUED_SLOT'
+        ask = self.engine._to_queue
+
+        def refused_meanwhile(run, files=None):
+            self.refuse_logins()
+            return ask(run, files)
+        with patch.object(self.engine, '_to_queue', refused_meanwhile):
+            _ok, message, _runs = self.executor.execute(self.plan())
+        self.assertIn('1 waiting for a login', message)
+        self.assertNotIn('queued behind', message)
+
+
+class DeletedRetryTests(LoginHoldCase):
+    """A Retry repeats one record. When that is deleted while it waits, it closes."""
+
+    def failed_copy(self):
+        ok, message, runs = self.executor.execute(self.plan())
+        self.assertTrue(ok, message)
+        transfer_id = runs[0]['transfer_id']
+        self.copy_ends(transfer_id, status='failed')
+        self.coordinator.finish(transfer_id, 'failed')
+        self.coordinator.started.clear()
+        return transfer_id
+
+    def retry(self, transfer_id):
+        result = self.engine.restart_transfer(transfer_id)
+        self.assertTrue(result.ok, result.message)
+        self.tick()
+        return result.run_id
+
+    def assert_closed(self, run_id, transfer_id):
+        run = self.get_run(run_id)
+        self.assertEqual((run['state'], run['outcome']), (S.CANCELLED, 'cancelled'))
+        self.assertIn('deleted', run['outcome_message'])
+        self.assertIsNone(self.coordinator.transfer_model.get(transfer_id))
+        self.assertEqual((self.coordinator.started, self.coordinator.requeued), ([], []))
+        self.assertTrue(os.path.isfile(self.here(OLD_E01)))
+
+    @each_way
+    def test_while_it_waits_for_a_login(self, go_on):
+        transfer_id = self.failed_copy()
+        self.refuse_logins()
+        run_id = self.retry(transfer_id)
+        self.assert_waits_for_login(run_id)
+        self.coordinator.transfer_model.delete(transfer_id)
+        go_on()
+        self.assert_closed(run_id, transfer_id)
+        self.assertEqual(self.coordinator.transfer_service.calls, [])
+
+    def test_while_it_waits_for_a_viewer_after_the_login(self):
+        transfer_id = self.failed_copy()
+        self.watch()
+        self.refuse_logins()
+        run_id = self.retry(transfer_id)
+        self.connect()
+        self.assertEqual(self.get_run(run_id)['ready_mode'], PLAYBACK_MODE)
+        self.coordinator.transfer_model.delete(transfer_id)
+        self.stop_watching()
+        self.later()
+        self.assert_closed(run_id, transfer_id)
+        self.assertEqual(self.coordinator.transfer_service.calls, [])
+
+    def test_during_the_dry_run_of_a_folder(self):
+        started = self.engine.submit(SyncRequest(
+            kind=S.MANUAL, source='manual', media_type='tvshows',
+            source_path=f"{REMOTE_TV}/{SHOW}/Season 01", dest_path=self.dest,
+            folder_name=SHOW, season_name='Season 01', title='Example Show',
+            operation_type='folder'), wait=True)
+        transfer_id = started.transfer_id
+        self.coordinator.finish(transfer_id, 'failed')
+        self.coordinator.started.clear()
+        self.coordinator.transfer_service.during = \
+            lambda: self.coordinator.transfer_model.delete(transfer_id)
+        run_id = self.retry(transfer_id)
+        self.assert_closed(run_id, transfer_id)
+
+    @each_way
+    def test_a_retry_that_keeps_its_record_goes_on_once(self, go_on):
+        transfer_id = self.failed_copy()
+        self.refuse_logins()
+        run_id = self.retry(transfer_id)
+        go_on()
+        self.later()
+        self.assertEqual(self.get_run(run_id)['state'], S.QUEUED)
+        self.assertEqual(self.coordinator.requeued, [transfer_id])
+        self.assertEqual(self.coordinator.started, [])
+
 
 class RetryTests(ExploreCase):
     """A download blocked by a same-named folder, tried again after it failed."""

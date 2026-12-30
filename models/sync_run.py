@@ -18,10 +18,8 @@ from services.sync_engine.stages import (
     ACTIVE_STATES,
     OPEN_STATES,
     PENDING,
-    RUNNING,
     STAGE_DONE,
     STAGE_IDS,
-    WAITING,
 )
 
 #: The two webhook tables, by the media they carry.
@@ -395,16 +393,10 @@ class SyncRunStore:
         return {'id': event_id, 'run_id': run_id, 'stage': stage, 'level': level,
                 'message': message, 'data': data, 'created_at': now}
 
-    def events(self, run_id: str, after_id: int = 0,
-               limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        query = ("SELECT * FROM sync_run_event WHERE run_id = ? AND id > ? "
-                 "ORDER BY id ASC")
-        params: List[Any] = [run_id, int(after_id or 0)]
-        if limit:
-            query += " LIMIT ?"
-            params.append(int(limit))
+    def events(self, run_id: str) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:
-            rows = conn.execute(query, params).fetchall()
+            rows = conn.execute("SELECT * FROM sync_run_event WHERE run_id = ? "
+                                "ORDER BY id ASC", (run_id,)).fetchall()
         out = []
         for row in rows:
             data = dict(row)
@@ -502,9 +494,8 @@ class SyncRunStore:
                         exclude_status: Optional[Sequence[str]] = None) -> int:
         """Set fields on every webhook of a run, optionally narrowed by status.
 
-        The two webhook tables are not the same shape — the manual-sync flag and
-        the dry-run result exist only for series — so each table is given only
-        the fields it has.
+        The two webhook tables are not the same shape (the dry-run result
+        exists only for series), so each table is given only the fields it has.
         """
         if not updates:
             return 0

@@ -4,9 +4,8 @@ File manager: reading the paths and names a browser sends.
 
 Every path arrives as a library and a path inside it, never as an absolute
 path. This module turns that text into folder names, and refuses anything that
-could step outside the library. `security.validate_path_component` is not
-used here because it refuses every name containing "..", and real titles end
-in "..." often enough.
+could step outside the library. Its rules for a new name are stricter than
+`security.validate_path_component`, which is not used here.
 """
 
 import os

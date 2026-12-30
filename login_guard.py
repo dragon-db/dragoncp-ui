@@ -22,12 +22,18 @@ configurable.
 State is in memory. The application runs as one process, so that is sufficient,
 and a restart clearing the counters is acceptable — it takes a deliberate
 restart, which an attacker cannot cause.
+
+Strangers choose the names and addresses, so nothing here may grow with them:
+the counters are swept, and `worth_recording` limits how many activity entries
+failed sign-ins can write.
 """
 
 import threading
 import time
 from collections import defaultdict, deque
 from typing import Dict, Optional, Tuple
+
+from client_address import network_of
 
 
 DEFAULT_MAX_ATTEMPTS = 5
@@ -41,9 +47,18 @@ _config = {
     'enabled': True,
 }
 
+#: Counters kept before old ones are swept, and the most ever kept.
+SWEEP_ABOVE = 500
+MOST_KEPT = 5000
+
+#: Activity entries that refused sign-ins may write in one hour. The rest are in
+#: the log only: the trail is kept for ever and is read by people.
+RECORDS_PER_HOUR = 40
+
 _lock = threading.RLock()
 _failures: Dict[str, deque] = defaultdict(deque)
 _locked_until: Dict[str, float] = {}
+_recorded: deque = deque()
 
 
 def configure(
@@ -81,7 +96,7 @@ def _keys(username: str, address: str) -> Tuple[str, ...]:
     if username:
         keys.append(f'user:{username.strip().lower()}')
     if address:
-        keys.append(f'addr:{address}')
+        keys.append(f'addr:{network_of(address)}')
     return tuple(keys)
 
 
@@ -92,6 +107,36 @@ def _prune(key: str, now: float) -> deque:
     while hits and now - hits[0] > window:
         hits.popleft()
     return hits
+
+
+def _sweep(now: float) -> None:
+    """Forget counters that no longer matter, once there are many of them."""
+    if len(_failures) < SWEEP_ABOVE:
+        return
+    for key in [k for k, until in _locked_until.items() if until <= now]:
+        _locked_until.pop(key, None)
+        _failures.pop(key, None)
+    for key in list(_failures):
+        if key not in _locked_until and not _prune(key, now):
+            _failures.pop(key, None)
+    # Still too many inside one window: the longest quiet go first.
+    extra = len(_failures) - MOST_KEPT
+    if extra > 0:
+        for key in sorted(_failures, key=lambda k: _failures[k][-1] if _failures[k] else 0)[:extra]:
+            _failures.pop(key, None)
+            _locked_until.pop(key, None)
+
+
+def worth_recording() -> bool:
+    """Whether one more refused sign-in may go into the activity trail now."""
+    with _lock:
+        now = time.monotonic()
+        while _recorded and now - _recorded[0] > 3600:
+            _recorded.popleft()
+        if len(_recorded) >= RECORDS_PER_HOUR:
+            return False
+        _recorded.append(now)
+        return True
 
 
 def retry_after(username: str, address: str) -> Optional[int]:
@@ -136,6 +181,7 @@ def record_failure(username: str, address: str) -> Optional[int]:
         now = time.monotonic()
         locked_for = None
 
+        _sweep(now)
         for key in _keys(username, address):
             hits = _prune(key, now)
             hits.append(now)
@@ -171,3 +217,4 @@ def reset() -> None:
     with _lock:
         _failures.clear()
         _locked_until.clear()
+        _recorded.clear()

@@ -25,8 +25,8 @@ Four passes, run together from one button and never twice at once:
      picture itself from TMDB's image host, a row at a time as it scrolls in.
 
 Nothing here touches the remote server. TMDB is asked at the client's own
-pace (four requests a second), so a first pass over ~200 folders takes about
-a minute.
+pace (four requests a second), so a first pass over a few hundred folders
+takes a minute or two.
 """
 
 import logging
@@ -41,7 +41,7 @@ from models.media_title import (
     MATCH_ADMIN, MATCH_AUTO, MEDIA_TYPES_FOR, SOURCE_LOCAL, SOURCE_SONARR,
     SOURCES, TMDB_MOVIE, TMDB_TAKEN, TMDB_TV, MediaTitleStore, tmdb_kind_for,
 )
-from services.local_library import LocalLibrary, normalise, year_of
+from services.local_library import LocalLibrary, Titles, normalise, year_of
 from services.renames.tmdb import SLOW_DOWN, TmdbClient
 
 log = logging.getLogger('dragoncp.media_titles')
@@ -151,9 +151,6 @@ class MediaTitlesService:
             'tmdb_key': self.tmdb() is not None,
         }
 
-    def unmatched(self) -> List[Dict[str, Any]]:
-        return [_public(row) for row in self.store.unmatched()]
-
     def list_titles(self, *, q: Optional[str] = None, media_type: Optional[str] = None,
                     state: Optional[str] = None, sort: Optional[str] = None, limit: int = 50,
                     offset: int = 0) -> Dict[str, Any]:
@@ -179,7 +176,7 @@ class MediaTitlesService:
     # -- the scan ----------------------------------------------------------------
 
     def start_scan(self, actor: Optional[str] = None) -> Tuple[bool, Dict[str, Any]]:
-        """Start both passes in the background. False while one is running."""
+        """Start the four passes in the background. False while one is running."""
         with self._lock:
             if self._status.get('running'):
                 return False, dict(self._status)
@@ -270,9 +267,10 @@ class MediaTitlesService:
                 row['media_type'] = places[0]
                 counts['typed'] += 1
 
-        # Service titles with no folder yet: by name, then year. A folder a
-        # local-only row holds is still free for this: it is the same title,
-        # and the local row is merged in.
+        # Service titles with no folder yet: by name, then year, and none when
+        # it could be another title's too. A folder a local-only row holds is
+        # still free for this: it is the same title, and the local row is
+        # merged in.
         by_service = {(r['media_type'], r['local_folder']) for r in rows
                       if r['source'] in SOURCES and r.get('media_type') and r.get('local_folder')}
         free: Dict[str, Dict[str, List[str]]] = {}
@@ -280,26 +278,30 @@ class MediaTitlesService:
             for name in names:
                 if (media_type, name) not in by_service:
                     free.setdefault(media_type, {}).setdefault(normalise(name), []).append(name)
+        local_rows = [row for row in rows if row['source'] == SOURCE_LOCAL]
+        titles = {source: Titles([row for row in rows if row['source'] == source], local_rows)
+                  for source in SOURCES}
+        places = {(media_type, name) for media_type, names in on_disk.items() for name in names}
+        places |= {('', name) for _media_type, name in places}
         for row in rows:
             if row['source'] not in SOURCES or row.get('local_folder'):
                 continue
             wanted = normalise(row.get('title') or '')
             if not wanted:
                 continue
-            found = []
-            for media_type in MEDIA_TYPES_FOR[row['source']]:
-                for name in free.get(media_type, {}).get(wanted, []):
-                    folder_year = year_of(name)
-                    if row.get('year') and folder_year and int(row['year']) != folder_year:
-                        continue
-                    found.append((media_type, name))
-            if len(found) != 1:
+            found, in_doubt = titles[row['source']].match(
+                row['title'], row.get('year'),
+                [{'media_type': media_type, 'folder': name, 'year': year_of(name)}
+                 for media_type in MEDIA_TYPES_FOR[row['source']]
+                 for name in free.get(media_type, {}).get(wanted, [])], row, places)
+            if in_doubt or len(found) != 1:
                 continue
-            media_type, name = found[0]
+            media_type, name = found[0]['media_type'], found[0]['folder']
             if self.store.set_folder(row['id'], media_type, name):
                 claimed.add((media_type, name))
                 free[media_type][wanted].remove(name)
                 row['local_folder'], row['media_type'] = name, media_type
+                titles[row['source']].learned(row)
                 counts['learned'] += 1
 
         # Folders nobody lists: local-only titles.

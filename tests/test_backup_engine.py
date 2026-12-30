@@ -35,7 +35,7 @@ from services.backup_engine.engine import BackupEngine  # noqa: E402
 from services.backup_engine.intake import NOT_ARRIVED, WATCHED  # noqa: E402
 from services.backups import files as file_facts  # noqa: E402
 from services.backups.files import MANIFEST_NAME  # noqa: E402
-from services.backups.identity import episodes_in_name  # noqa: E402
+from services.backups.identity import episodes_in_name, new_capture_id  # noqa: E402
 from services.backups.layout import BackupPathNotConfigured  # noqa: E402
 from services.backups.service import BackupsService  # noqa: E402
 from services.jellyfin.playback import Verdict  # noqa: E402
@@ -3186,6 +3186,21 @@ class CompareTests(RestoreCase):
         self.assertEqual(self.readers.library, [])
         self.assertEqual(len(self.readers.kept), 1)
 
+    def test_a_kept_double_episode_says_which_library_file_it_was_read_against(self):
+        both = f"{SHOW} - S01E01E02 - old.mkv"
+        version = self.engine.displace([self.lib(both)], S.FILE_DELETE,
+                                       label=SHOW)['versions'][0]
+        first = episode(1, 'new')
+        self.lib(first)
+        self.assertIsNone(self.engine.compare(version)['note'])
+        second = episode(2, 'new')
+        self.lib(second)
+        result = self.engine.compare(version)
+        self.assertEqual(result['current_file'], first)
+        self.assertIn('compared with only one of them', result['note'])
+        self.assertIn(first, result['note'])
+        self.assertIn(second, result['note'])
+
     def test_a_file_the_version_does_not_hold_is_refused(self):
         row, _old, _new = self.kept()
         with self.assertRaises(LookupError):
@@ -3989,6 +4004,23 @@ class DeleteByHandGuardTests(EngineCase):
                             'library cannot be read')
 
 
+    def test_a_caller_that_showed_no_list_gets_the_same_check(self):
+        version = self.kept()
+        os.rename(self.tv_root, self.tv_root + '.offline')
+        self.assertHeldBack(version, self.engine.delete([version]), 'library cannot be read')
+        os.rename(self.tv_root + '.offline', self.tv_root)
+        self.assertEqual(self.engine.delete([version])['deleted'], [version])
+
+    def test_the_rule_removes_nothing_while_the_library_cannot_be_read(self):
+        version = self.kept()
+        self.age(version, self.days_ago(40))
+        os.rename(self.tv_root, self.tv_root + '.offline')
+        self.assertHeldBack(version, self.engine.auto_delete(max_age_days=30),
+                            'library cannot be read')
+        os.rename(self.tv_root + '.offline', self.tv_root)
+        self.assertEqual(self.engine.auto_delete(max_age_days=30)['deleted'], [version])
+
+
 class ExploreRangeTests(EngineCase):
     """One file that holds three episodes, replaced by three single files."""
 
@@ -4109,6 +4141,22 @@ class OfflineLibraryRestoreTests(EngineCase):
         self.assertTrue(self.engine.plan_restore([version])['blocked'])
         self.assertNothingRestored(version, self.engine.restore([version]))
         self.assertFalse(os.path.exists(self.tv_root))
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read every folder')
+    def test_a_season_or_title_folder_that_cannot_be_read_is_not_empty(self):
+        """The restored file would land beside the one that is there."""
+        version = self.kept()
+        season = os.path.dirname(self.lib(episode(1, 'newer')))
+        for folder in (season, os.path.dirname(season)):
+            with self.subTest(folder=os.path.basename(folder)):
+                before = sorted(os.listdir(season))
+                os.chmod(folder, 0)
+                try:
+                    outcome = self.engine.restore([version])
+                finally:
+                    os.chmod(folder, 0o755)
+                self.assertNothingRestored(version, outcome)
+                self.assertEqual(sorted(os.listdir(season)), before)
 
     def test_an_empty_library_folder_is_left_empty(self):
         """What a disk that is not mounted leaves behind."""
@@ -4597,6 +4645,17 @@ class BackupListPagingTests(RoundTwoCase):
         self.assertEqual(self.titles(rest), ['Alpha Show (2020)'])
         self.assertEqual(len(rest['versions']), 2)
         self.assertEqual(self.page(titles_limit=2, titles_offset=4)['versions'], [])
+
+    def test_newest_first_holds_for_a_file_kept_on_the_whole_second(self):
+        second = datetime(2040, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        moments = iter([second, second + timedelta(milliseconds=400)])
+        with patch('services.backups.sorter.new_capture_id',
+                   lambda ref, moment=None: new_capture_id(ref, moment or next(moments))):
+            earlier, later = [self.engine.displace(
+                [touch(os.path.join(self.tv_root, SHOW, SEASON, episode(1, name)))],
+                S.FILE_DELETE, label=SHOW)['versions'][0] for name in ('x', 'y')]
+        self.assertEqual([entry['capture_id'] for entry in self.page(limit=2)['versions']],
+                         [later, earlier])
 
     def test_largest_first_is_sorted_over_everything_not_over_one_page(self):
         answer = self.page(titles_limit=1, sort='size')

@@ -145,7 +145,7 @@ def is_valid_app_url(url: str) -> bool:
     """Whether a URL is one Discord will accept as an embed link."""
     try:
         return bool(_APP_URL_PATTERN.match(url or ''))
-    except Exception:
+    except Exception:  # noqa: BLE001 - not an address
         return False
 
 
@@ -179,7 +179,7 @@ class DiscordConnector(NotifyingConnector):
         ),
         ConfigField(
             'manual_sync_thumbnail_url', 'Default thumbnail',
-            'Used for transfers started by hand, which have no poster.',
+            'Used for every message that has no poster of its own.',
             kind='url',
         ),
     )
@@ -221,7 +221,7 @@ class DiscordConnector(NotifyingConnector):
             return 'Paste the webhook URL from Discord'
         try:
             parsed = urlparse(url)
-        except Exception:
+        except Exception:  # noqa: BLE001 - not an address
             return 'That does not look like a URL'
         if parsed.scheme != 'https':
             return 'A Discord webhook URL starts with https://'
@@ -278,7 +278,8 @@ class DiscordConnector(NotifyingConnector):
         if thumbnail:
             embed['thumbnail'] = {'url': thumbnail}
 
-        link = event.link_url or self.setting('app_url')
+        app_url = self.setting('app_url')
+        link = f"{app_url.rstrip('/')}{event.link_path}" if app_url and event.link_path else app_url
         # Discord validates embed URLs strictly and rejects the whole message
         # for a malformed one, so a bad app URL must cost the link and nothing
         # else.
@@ -324,6 +325,8 @@ class DiscordConnector(NotifyingConnector):
             # A Discord webhook answers 204 and nothing else on success. A 200
             # would mean the URL is not the endpoint it claims to be.
             expect=(204,),
+            # It may have been posted all the same, and would show twice.
+            retry_unanswered=False,
         )
         return DeliveryResult(
             ok=result.ok,

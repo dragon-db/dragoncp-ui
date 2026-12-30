@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -98,8 +99,11 @@ class SchedulerTests(unittest.TestCase):
     def test_three_failures_in_a_row_open_one_alert_and_success_closes_it(self):
         self.job(first=0)
         self.fail = True
-        for _ in range(FAILURES_BEFORE_ALERT + 1):
-            self.scheduler.run_now('scan')
+        with mock.patch('services.connectors.notify') as notify:
+            for _ in range(FAILURES_BEFORE_ALERT + 1):
+                self.scheduler.run_now('scan')
+        self.assertEqual([call.args[0].link_path for call in notify.call_args_list],
+                         ['/notifications'])
         open_alerts = self.alerts.store.list(states=['open'])
         self.assertEqual(len(open_alerts), 1)
         self.assertEqual(open_alerts[0]['kind'], 'job_failing')

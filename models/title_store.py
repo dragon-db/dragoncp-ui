@@ -80,12 +80,6 @@ class TitleStore:
             conn.commit()
             return cursor.rowcount
 
-    def forget_check(self, media_type: str, folder: str) -> None:
-        with self.db.get_connection() as conn:
-            conn.execute('DELETE FROM title_check WHERE media_type = ? AND folder = ?',
-                         (media_type, folder))
-            conn.commit()
-
     def mark_notified(self, media_type: str, folder: str, ready: int) -> None:
         with self.db.get_connection() as conn:
             conn.execute('UPDATE title_check SET notified_ready = ? '

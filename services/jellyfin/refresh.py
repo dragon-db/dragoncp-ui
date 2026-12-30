@@ -136,28 +136,6 @@ class LibraryRefresher:
         self._schedule(library['id'], name, on_result)
         return Answer(True, f'Jellyfin will be asked to scan "{name}" in a moment.', name)
 
-    def matches(self) -> Dict[str, Any]:
-        """Each DragonCP library folder and the Jellyfin library it is paired with."""
-        adapter = self._adapter()
-        state = {'connected': adapter is not None,
-                 'on': bool(adapter is not None and adapter.refresh_after_sync()),
-                 'test_mode': bool(self._test_mode()), 'folders': [], 'message': ''}
-        if adapter is None:
-            state['message'] = 'Jellyfin is switched off or not set up.'
-            return state
-        libraries, error = self._list(adapter, fresh=True)
-        if libraries is None:
-            state['message'] = error
-            return state
-        for root in self._all_roots():
-            library, why = match_library(root, libraries)
-            state['folders'].append({
-                'folder': os.path.basename(root),
-                'library': (library or {}).get('name'),
-                'why_not': why,
-            })
-        return state
-
     # ---------------------------------------------------------- matching
 
     def _all_roots(self) -> List[str]:

@@ -171,7 +171,7 @@ class LocalFiles:
     def _configured(self, library: str) -> str:
         try:
             return (self.config.get(CONFIG_KEYS[library]) or '').strip()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - unreadable reads as not set
             return ''
 
     def _root(self, library: Any) -> str:

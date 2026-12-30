@@ -38,9 +38,9 @@ account switched off and turn it on at the moment of handover:
 
 Until `enable` runs, the password does nothing. That reduces the window in which
 a password seen in passing could be used from however long the account sits
-unclaimed to the handover itself. Afterwards, `show priya` reports when she
-first signed in; a time you did not expect means somebody got there first, and
-`reset` fixes it.
+unclaimed to the handover itself. Afterwards, `show priya` reports the
+latest sign-in; a time you did not expect means somebody else used the password,
+and `reset` fixes it.
 
 What each command does
 ----------------------
@@ -66,7 +66,7 @@ reset     Set a new password for someone who is locked out. The account must
           Signs the account out everywhere.
 
 disable   Stop an account signing in. Their next request is refused at once;
-          a live updates connection drops within about a minute. This is what to do
+          a live updates connection drops within about 5 seconds. This is what to do
           when an administrator leaves. It is reversible with `enable`.
 
 enable    Let a disabled account sign in again. It keeps its old password; use
@@ -317,7 +317,7 @@ def cmd_reset(args) -> int:
     )
 
     print(f"\n✅ Password reset for '{updated['username']}'.")
-    print("   Their sessions are refused at once; live connections drop within a minute.")
+    print("   Their sessions are refused at once; live connections drop within seconds.")
     if updated['must_change_password']:
         print("   They will be asked to choose their own password when they sign in.")
 
@@ -345,7 +345,7 @@ def cmd_disable(args) -> int:
     updated = store.set_active(account['id'], False)
 
     print(f"\n✅ Disabled '{updated['username']}'.")
-    print("   Their next request is refused; any live connection drops within a minute.")
+    print("   Their next request is refused; any live connection drops within seconds.")
     print("   Their recorded history is kept. Re-enable with:")
     print(f"   venv/bin/python scripts/manage_admins.py enable {updated['username']}")
 

@@ -155,7 +155,7 @@ export function TickCell({
 // A nested local copy can have the same name, time and size as its remote copy.
 function comparisonReason(row: ExploreEpisode | ExploreSeason) {
   if ("local_folder" in row) {
-    if (!row.local_folder) return "remote only";
+    if (!row.local_folder) return localItems(row) ? "loose in the show folder" : "remote only";
     if (!row.remote_folder) return "local only";
     if (row.status === "NEEDS_REPAIR") return "with nested files";
     if (row.local_folder !== row.remote_folder) return "folder name change";
@@ -513,7 +513,9 @@ function localItems({ counts }: ExploreSeason) {
 }
 
 function SeasonComparison({ season }: { season: ExploreSeason }) {
-  const { counts, local_folder: local, remote_folder: remote } = season;
+  const { counts, remote_folder: remote } = season;
+  // Loose episodes are here without a season folder.
+  const local = season.local_folder !== null || localItems(season) > 0;
   return (
     <>
       <Td>

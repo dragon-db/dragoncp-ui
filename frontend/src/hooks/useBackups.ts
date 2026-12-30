@@ -14,7 +14,6 @@ import type {
   BackupCatalogue,
   BackupCoverage,
   BackupIndex,
-  BackupLibrary,
   BackupReview,
   BackupRunDetail,
   BackupRunList,
@@ -34,16 +33,13 @@ import type {
   RetentionPreview,
   RetentionRule,
   RetentionRunResult,
-  SeasonSummary,
   SlotDetail,
   SlotSort,
-  SlotSummary,
-  TitleSummary,
   UndoAnswer,
   WatchingStream,
   VersionComparison,
 } from "@/lib/backup-types";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import { nowIso } from "@/lib/time";
 
 /**
@@ -67,82 +63,6 @@ export function useBackupsOverview() {
   });
 }
 
-/** With `pinned`, only the titles that hold a pinned version. */
-export function useBackupTitles(library?: BackupLibrary, pinned = false) {
-  return useQuery({
-    queryKey: [KEY, "titles", library ?? "all", pinned],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (library) params.set("library", library);
-      if (pinned) params.set("pinned", "1");
-      const response = await api.get<{ status: string; titles: TitleSummary[] }>(
-        `/backups/titles?${params}`
-      );
-      return response.data.titles;
-    },
-  });
-}
-
-export function useBackupSeasons(library?: BackupLibrary, title?: string | null) {
-  return useQuery({
-    queryKey: [KEY, "seasons", library, title],
-    queryFn: async () => {
-      const params = new URLSearchParams({ library: library!, title: title! });
-      const response = await api.get<{ status: string; seasons: SeasonSummary[] }>(
-        `/backups/seasons?${params}`
-      );
-      return response.data.seasons;
-    },
-    enabled: Boolean(library && title),
-  });
-}
-
-export function useBackupSlots(filters: {
-  library?: BackupLibrary;
-  title?: string | null;
-  season?: number | null;
-  search?: string;
-  limit?: number;
-  offset?: number;
-  sort?: SlotSort;
-  /** Only the movies and episodes that hold a pinned version. */
-  pinned?: boolean;
-}) {
-  const {
-    library,
-    title,
-    season,
-    search,
-    limit = 200,
-    offset = 0,
-    sort = "recent",
-    pinned = false,
-  } = filters;
-  return useQuery({
-    queryKey: [KEY, "slots", library, title, season, search, limit, offset, sort, pinned],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (library) params.set("library", library);
-      if (title) params.set("title", title);
-      if (season !== null && season !== undefined) params.set("season", String(season));
-      if (search) params.set("search", search);
-      params.set("limit", String(limit));
-      params.set("offset", String(offset));
-      params.set("sort", sort);
-      if (pinned) params.set("pinned", "1");
-
-      const response = await api.get<{
-        status: string;
-        slots: SlotSummary[];
-        total: number;
-        limit: number;
-        offset: number;
-      }>(`/backups/slots?${params}`);
-      return response.data;
-    },
-  });
-}
-
 async function readSlot(slotKey: string) {
   const params = new URLSearchParams({ slot_key: slotKey });
   const response = await api.get<{ status: string } & SlotDetail>(`/backups/slot?${params}`);
@@ -154,44 +74,6 @@ export function useBackupSlot(slotKey: string | null) {
     queryKey: [KEY, "slot", slotKey],
     queryFn: () => readSlot(slotKey!),
     enabled: Boolean(slotKey),
-  });
-}
-
-/**
- * The newest kept version of each of several items, as ids.
- *
- * Only one version of an item can be in the library, so "restore these items"
- * means the most recent version of each. Read fresh: the list a person ticked
- * may be a minute old.
- */
-export function useNewestVersions() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (slotKeys: string[]) => {
-      const slots = await Promise.all(
-        slotKeys.map((slotKey) =>
-          queryClient.fetchQuery({
-            queryKey: [KEY, "slot", slotKey],
-            queryFn: () => readSlot(slotKey),
-            staleTime: 0,
-          })
-        )
-      );
-      return slots
-        .map((slot) => slot.captures[0]?.capture_id)
-        .filter((id): id is string => Boolean(id));
-    },
-  });
-}
-
-export function useUnsortedBackups(enabled = false) {
-  return useQuery({
-    queryKey: [KEY, "unsorted"],
-    queryFn: async () => {
-      const response = await api.get<{ status: string; captures: Capture[] }>("/backups/unsorted");
-      return response.data.captures;
-    },
-    enabled,
   });
 }
 
@@ -279,8 +161,8 @@ export function useUndoRestore() {
  */
 export function useBackupRunEvents() {
   const queryClient = useQueryClient();
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket) return;
     const refresh = (keys: string[][]) => {
       for (const queryKey of keys) queryClient.invalidateQueries({ queryKey });
@@ -308,7 +190,7 @@ export function useBackupRunEvents() {
       socket.off("backup_run_event", onRecord);
       socket.off("backup_retention", everything);
     };
-  }, [queryClient]);
+  }, [queryClient, socket]);
 }
 
 export interface RunFilters {

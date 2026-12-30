@@ -17,14 +17,6 @@ function assertSuccess<T extends { status?: string; message?: string }>(data: T)
   return data;
 }
 
-export interface TransferRequest {
-  type: "folder" | "file";
-  media_type: "movies" | "tvshows" | "anime";
-  folder_name: string;
-  season_name?: string;
-  episode_name?: string;
-}
-
 export function useActiveTransfers() {
   const liveConnected = useRuntimeStore((state) => state.socketConnected);
   return useQuery({
@@ -133,21 +125,6 @@ export function useBulkDeleteTransfers() {
   });
 }
 
-export function useTransferStatus(transferId: string) {
-  return useQuery({
-    queryKey: ["transfers", transferId],
-    queryFn: async () => {
-      const response = await api.get<{
-        status: string;
-        transfer: Transfer;
-      }>(`/transfer/${transferId}/status`);
-      return response.data;
-    },
-    enabled: !!transferId,
-    refetchInterval: 2000, // Poll every 2 seconds for active transfer
-  });
-}
-
 /**
  * Output for one transfer.
  *
@@ -174,40 +151,6 @@ export function useTransferLogs(
     },
     enabled,
     refetchInterval: enabled && options?.live ? 2000 : false,
-  });
-}
-
-export function useQueueStatus() {
-  return useQuery({
-    queryKey: ["transfers", "queue"],
-    queryFn: async () => {
-      const response = await api.get<{
-        status: string;
-        queue: QueueStatus;
-      }>("/transfers/queue/status");
-      return response.data;
-    },
-    refetchInterval: 5000,
-  });
-}
-
-export function useStartTransfer() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async (data: TransferRequest) => {
-      const response = await api.post<{
-        status: string;
-        transfer_id: string;
-        message: string;
-        source: string;
-        destination: string;
-      }>("/transfer", data);
-      return assertSuccess(response.data);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["transfers"] });
-    },
   });
 }
 

@@ -3,13 +3,12 @@
 DragonCP Transfer Routes
 Handles transfer operations: start, status, cancel, restart, delete, cleanup
 
-SECURITY: All path components from POST body data (folder_name, season_name,
-episode_name) are validated through security.validate_path_component() before
-being used to construct filesystem paths. This prevents path traversal attacks.
+SECURITY: All path components from POST body data (folder_name, season_name)
+are validated through security.validate_path_component() before being used to
+construct filesystem paths. This prevents path traversal attacks.
 See security.py for the validation implementation.
 """
 
-import time
 from flask import Blueprint, jsonify, request
 from activity_log import record
 from auth import require_auth
@@ -52,7 +51,7 @@ def _describe(transfer_id: str) -> str:
         row = transfer_coordinator.transfer_model.get(transfer_id)
         if row:
             return _target_label(row.get('folder_name'), row.get('season_name'))
-    except Exception:
+    except Exception:  # noqa: BLE001 - the id below will do as a name
         pass
     return transfer_id
 
@@ -60,14 +59,16 @@ def _describe(transfer_id: str) -> str:
 @transfers_bp.route('/transfer', methods=['POST'])
 @require_auth
 def api_transfer():
-    """Start a transfer"""
+    """Start a sync of one folder: a film, a show or a season"""
     try:
         data = request.json
-        operation_type = data.get('type', 'folder')  # 'folder' or 'file'
+        # One file of a folder is Explore's job: its plan names the files.
+        if data.get('type', 'folder') != 'folder':
+            return jsonify({"status": "error",
+                            "message": "Only a whole folder can be synced here"}), 400
         media_type = data.get('media_type')
         folder_name = data.get('folder_name')
         season_name = data.get('season_name')
-        episode_name = data.get('episode_name')
         
         print(f"🔄 Transfer request: {data}")
         
@@ -82,8 +83,6 @@ def api_transfer():
             return jsonify({"status": "error", "message": "Invalid folder name"}), 400
         if season_name and not validate_path_component(season_name):
             return jsonify({"status": "error", "message": "Invalid season name"}), 400
-        if episode_name and not validate_path_component(episode_name):
-            return jsonify({"status": "error", "message": "Invalid episode name"}), 400
 
         # Get source path from config
         source_path_map = {
@@ -123,16 +122,6 @@ def api_transfer():
         if season_name:
             dest_path = f"{dest_path}/{season_name}"
 
-        # True single-episode transfer semantics: type=file + episode_name
-        if operation_type == 'file':
-            if not episode_name:
-                return jsonify({
-                    "status": "error",
-                    "message": "episode_name is required when type=file"
-                }), 400
-            source_path = f"{source_path}/{episode_name}"
-            dest_path = f"{dest_path}/{episode_name}"
-        
         # SECURITY: Resolve dest_path to its real absolute path and verify it
         # stays within base_dest. Component validation above prevents literal
         # traversal, but this catches symlink-based escapes.
@@ -153,7 +142,6 @@ def api_transfer():
                 kind='manual', media_type=media_type,
                 source_path=source_path, dest_path=dest_path,
                 folder_name=folder_name, season_name=season_name,
-                operation_type=operation_type,
                 title=folder_name,
             ))
         except Exception as e:
@@ -171,8 +159,7 @@ def api_transfer():
             f"Started a {media_type} sync of {_target_label(folder_name, season_name)}",
             target_type='sync_run', target_id=result.run_id,
             target_label=_target_label(folder_name, season_name),
-            detail={'media_type': media_type, 'operation': operation_type,
-                    'run_id': result.run_id},
+            detail={'media_type': media_type, 'run_id': result.run_id},
         )
         return jsonify({
             "status": "success",
@@ -182,7 +169,6 @@ def api_transfer():
             "message": result.message,
             "source": source_path,
             "destination": dest_path,
-            "episode_name": episode_name
         })
             
     except Exception as e:
@@ -192,43 +178,15 @@ def api_transfer():
         return jsonify({"status": "error", "message": f"Internal server error: {str(e)}"})
 
 
-@transfers_bp.route('/transfer/<transfer_id>/status')
-@require_auth
-def api_transfer_status(transfer_id):
-    """Get transfer status"""
-    transfer = transfer_coordinator.get_transfer_status(transfer_id)
-    if transfer:
-        return jsonify({
-            "status": "success",
-            "transfer": {
-                "id": transfer_id,
-                "status": transfer["status"],
-                "progress": transfer["progress"],
-                "logs": transfer["logs"],
-                "log_count": len(transfer["logs"]),
-                "start_time": transfer["start_time"],
-                "end_time": transfer.get("end_time"),
-                "paused_at": transfer.get("paused_at"),
-                "media_type": transfer["media_type"],
-                "folder_name": transfer["folder_name"],
-                "season_name": transfer.get("season_name"),
-                "parsed_title": transfer.get("parsed_title"),
-                "parsed_season": transfer.get("parsed_season"),
-                "operation_type": transfer["operation_type"],
-                "source_path": transfer["source_path"],
-                "dest_path": transfer["dest_path"],
-                **build_progress_stats(transfer)
-            }
-        })
-    else:
-        return jsonify({"status": "error", "message": "Transfer not found"})
-
-
 @transfers_bp.route('/transfer/<transfer_id>/cancel', methods=['POST'])
 @require_auth
 def api_cancel_transfer(transfer_id):
     """Cancel a transfer"""
     success = transfer_coordinator.cancel_transfer(transfer_id)
+    if not success and (transfer_coordinator.transfer_model.get(transfer_id) or {}
+                        ).get('status') == 'pending':
+        return jsonify({"status": "error",
+                        "message": "This copy is just starting. Try again in a few seconds."})
     if success:
         record('transfer.cancel', f"Cancelled the sync of {_describe(transfer_id)}",
                target_type='transfer', target_id=transfer_id,
@@ -338,7 +296,7 @@ def api_all_transfers():
                 "created_at": transfer["created_at"],
                 "log_count": transfer["log_count"],
                 "is_simulation": bool(transfer.get("is_simulation")),
-                # Who started it, how it reached the media host, why it waits
+                # Who started it, how it was copied here, why it waits
                 # and which sync it belongs to — the page draws all four, and
                 # leaving them out of this list made them read as unknown.
                 "started_by_kind": transfer.get("started_by_kind"),
@@ -408,7 +366,7 @@ def api_active_transfers():
                 "rsync_process_id": transfer.get("rsync_process_id"),
                 "log_count": transfer["log_count"],
                 "is_simulation": bool(transfer.get("is_simulation")),
-                # Who started it, how it reached the media host, why it waits
+                # Who started it, how it was copied here, why it waits
                 # and which sync it belongs to — the page draws all four, and
                 # leaving them out of this list made them read as unknown.
                 "started_by_kind": transfer.get("started_by_kind"),
@@ -431,21 +389,6 @@ def api_active_transfers():
     except Exception as e:
         print(f"❌ Error getting active transfers: {e}")
         return jsonify({"status": "error", "message": f"Failed to get active transfers: {str(e)}"})
-
-
-@transfers_bp.route('/transfers/queue/status')
-@require_auth
-def api_queue_status():
-    """Get queue status"""
-    try:
-        queue_status = transfer_coordinator.get_queue_status()
-        return jsonify({
-            "status": "success",
-            "queue": queue_status
-        })
-    except Exception as e:
-        print(f"❌ Error getting queue status: {e}")
-        return jsonify({"status": "error", "message": f"Failed to get queue status: {str(e)}"})
 
 
 @transfers_bp.route('/transfer/<transfer_id>/restart', methods=['POST'])
@@ -502,7 +445,8 @@ def api_delete_transfer(transfer_id):
         label = _target_label(transfer.get('folder_name'), transfer.get('season_name'))
 
         _cancel_before_delete([transfer_id])
-        deleted = transfer_coordinator.transfer_model.delete(transfer_id)
+        with transfer_coordinator.pieces_go_with_their_rows():
+            deleted = transfer_coordinator.transfer_model.delete(transfer_id)
         if deleted:
             record('transfer.delete', f"Deleted the sync record for {label}",
                    target_type='transfer', target_id=transfer_id, target_label=label,
@@ -541,7 +485,8 @@ def api_bulk_delete_transfers():
                 search=(payload.get('search') or '').strip() or None,
             )
             _cancel_before_delete(model.waiting_ids_matching(**matching))
-            deleted, skipped = model.delete_matching(**matching)
+            with transfer_coordinator.pieces_go_with_their_rows():
+                deleted, skipped = model.delete_matching(**matching)
         else:
             transfer_ids = payload.get('ids') or []
             if not isinstance(transfer_ids, list):
@@ -552,7 +497,8 @@ def api_bulk_delete_transfers():
                     "message": "Nothing to delete",
                 })
             _cancel_before_delete(transfer_ids)
-            deleted, skipped = model.delete_many(transfer_ids)
+            with transfer_coordinator.pieces_go_with_their_rows():
+                deleted, skipped = model.delete_many(transfer_ids)
 
         record('transfer.bulk_delete',
                f"Deleted {deleted} sync record{'s' if deleted != 1 else ''}",
@@ -591,4 +537,3 @@ def api_cleanup_transfers():
     except Exception as e:
         print(f"❌ Error cleaning up duplicate transfers: {e}")
         return jsonify({"status": "error", "message": f"Failed to cleanup duplicate transfers: {str(e)}"})
-

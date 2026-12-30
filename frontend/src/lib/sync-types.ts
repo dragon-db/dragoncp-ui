@@ -70,6 +70,8 @@ export interface RunSummary {
   webhook_count: number | null;
   /** Queued, but held back from its copy while a file it replaces is watched. */
   playback_wait?: boolean;
+  /** Waiting or queued until someone presses Connect: the remote server refuses the login. */
+  login_wait?: boolean;
   next_check_at: string | null;
   created_at: string;
   updated_at: string;
@@ -149,8 +151,11 @@ export interface RunDetail extends RunSummary {
   source_path: string | null;
   dest_path: string | null;
   operation_type: string | null;
-  /** "playback": past the ready check, waiting for someone to stop watching a file. */
-  ready_mode: "ask" | "timer" | "playback" | null;
+  /**
+   * Past the ready check, "playback" waits for someone to stop watching a file
+   * and "login" until someone connects to the remote server again.
+   */
+  ready_mode: "ask" | "timer" | "playback" | "login" | null;
   checks_made: number | null;
   timer_due_at: string | null;
   ready_deadline_at: string | null;

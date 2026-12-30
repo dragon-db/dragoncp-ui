@@ -153,15 +153,12 @@ demo/
 # source of truth for what the software actually does. Keeping plans out of the
 # repository stops that churn reaching reviewers and stops a half-decided design
 # being mistaken for documentation.
-#
-# The plans already under `docs/plans/` predate this and stay tracked: they are
-# a record of decisions that have been made, and they are linked from the docs
-# index. New planning goes here.
 planning/
 
-# Local-only agent instructions and retired task archive (not shipped)
-AGENTS.md
-docs/archive/tasks-legacy.md
+# The private half of AGENTS.md, and the names that must never be published.
+# tests/test_docs.py looks for those names in everything git tracks.
+AGENTS.local.md
+.private-words
 
 # Transient dev auth handoff for browser-driven UI checks (deleted after use)
 frontend/public/__devauth.json

@@ -50,8 +50,8 @@ import { toMs } from "@/lib/time";
  * estimate for ten minutes.
  *
  * Presence is read from the filesystem, never from the transfer log, and
- * titles the service holds no files for are counted apart, not judged: in one
- * real library that is 99 of 129 series, shows added before they air.
+ * titles the service holds no files for are counted apart, not judged. That can be
+ * most of the list: shows added before they air.
  */
 
 type SortKey = "attention" | "recent" | "title";

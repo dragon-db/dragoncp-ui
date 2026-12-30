@@ -7,6 +7,7 @@ export function useDisks(): {
   disks: StorageDisk[];
   overview: StorageOverview | undefined;
   isLoading: boolean;
+  isError: boolean;
   warning: number;
   critical: number;
 } {
@@ -15,6 +16,7 @@ export function useDisks(): {
     disks: storage.data?.disks ?? [],
     overview: storage.data,
     isLoading: storage.isLoading,
+    isError: storage.isError,
     warning: storage.data?.warning_percent ?? 90,
     critical: storage.data?.critical_percent ?? 95,
   };
@@ -44,12 +46,6 @@ export const sevText: Record<Severity, string> = {
   ok: "text-brand-hover",
   warn: "text-amber-400",
   crit: "text-rose-400",
-};
-
-export const sevDot: Record<Severity, string> = {
-  ok: "bg-brand-hover",
-  warn: "bg-amber-400",
-  crit: "bg-rose-400",
 };
 
 // One copy of the size words, kept where `npm test` can load it.

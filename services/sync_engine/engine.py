@@ -5,9 +5,9 @@ The sync engine: one pipeline every sync goes through.
     Receive → Identify → Batch → Ready check → Safety check
             → Queue → Transfer → Finish → Tell
 
-A webhook, the auto-scanner, a manual press, an Explore plan, a restart, a
-restore and a simulation all enter through `submit()`. What differs between
-them is written in `stages.KINDS` — which stages run, which run differently,
+A webhook, the auto-scanner, a manual press, an Explore plan, a restart and a
+simulation all enter through `submit()`. (A restore does not: it is a Backup
+Engine run.) What differs between them is written in `stages.KINDS` — which stages run, which run differently,
 and the sentence explaining every skip — and nowhere else.
 
 The engine orchestrates; it does not copy files. `TransferCoordinator` and the
@@ -84,9 +84,6 @@ POOL_WORKERS = 4
 #: How the transfer service words a copy whose outcome a restart lost.
 UNKNOWN_RESULT_PREFIX = 'Result unknown'
 
-#: Webhook statuses a manual sync may act on.
-SYNCABLE_STATUSES = ('pending', 'failed', 'cancelled', 'MANUAL_SYNC_REQUIRED',
-                     'manual_sync_required', 'READY_FOR_TRANSFER')
 #: Webhook statuses that already have an outcome or a transfer in flight.
 SETTLED_STATUSES = ('completed',)
 
@@ -96,6 +93,17 @@ READY_CHECK_STATES = (S.WAITING_STATE, S.HELD)
 #: `ready_mode` of a sync that waits for someone to stop watching a file it
 #: would replace. It is past the ready check; it waits the same way.
 PLAYBACK_MODE = 'playback'
+#: `ready_mode` of a sync that waits because the remote server refused our
+#: login. It looks at a flag in memory, so looking often costs nothing.
+LOGIN_MODE = 'login'
+LOGIN_RECHECK_SECONDS = 30
+#: After Connect the syncs that waited go on this far apart. When the login of a
+#: sync is still refused, the first one finds out and the others do not try.
+LOGIN_SPREAD_SECONDS = 5
+#: In what a sync says while it waits for a login, and what finds it again.
+UNTIL_CONNECT = 'Nothing logs in until someone presses Connect'
+#: What the badge of a sync past its ready check says it waits for.
+WAITS_FOR = {PLAYBACK_MODE: 'Waiting for a viewer', LOGIN_MODE: 'Waiting for a login'}
 #: How often Jellyfin is asked again while someone is watching.
 PLAYBACK_RECHECK_SECONDS = 60
 #: While Jellyfin does not answer: ask again this soon, this many times, then
@@ -131,8 +139,8 @@ def _named_files_only(operation_type: Optional[str],
     """A copy of exactly what was named (one file, or an Explore list), not the folder.
 
     Such a copy stands alone: it never joins a batch, and no webhook joins it.
-    Joined to a batch it would be widened into a whole-folder mirror, with
-    deletions nobody approved; joined by a webhook, it would mark that episode
+    Joined to a batch it would be widened into a copy of the whole folder,
+    which nobody approved; joined by a webhook, it would mark that episode
     synced without ever looking for it. Where both want the same folder, the
     queue keeps them apart.
     """
@@ -282,6 +290,8 @@ class SubmitResult:
     transfer_id: Optional[str] = None
     #: running | QUEUED_SLOT | QUEUED_PATH, when the queue was reached in-line.
     queue_state: Optional[str] = None
+    #: Accepted in-line, and waiting because logins are on hold.
+    login_wait: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -315,8 +325,11 @@ class SyncEngine:
         #: Says whether anyone is watching a file a sync would replace
         #: (`services/jellyfin/playback.py`). Set by the app; None: not asked.
         self.playback_guard = None
-        #: Moves the local files an Explore plan's arrivals replace into
-        #: Backups, at the moment the queue takes the sync and not before
+        #: The app's RemoteSession: whether anything may log in to the remote
+        #: server now. Set by the coordinator; None in tests.
+        self.remote_logins = None
+        #: Tells the Backup Engine which local files an Explore plan's arrivals
+        #: replace, as the queue takes the sync. They move after the copy
         #: (`ExploreExecutor.carry_out_moves`). Set by Explore.
         self.explore_moves = None
 
@@ -466,7 +479,7 @@ class SyncEngine:
         try:
             if self.settings is not None:
                 return int(self.settings.get_int(key, fallback))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the fallback below is safe
             pass
         return fallback
 
@@ -504,7 +517,7 @@ class SyncEngine:
             if not run:
                 return
             self.socketio.emit('sync_run_updated', self.summarise(run))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a missed live update; the poll catches up
             pass
 
     def _update(self, run_id: str, **fields) -> None:
@@ -553,7 +566,7 @@ class SyncEngine:
             return []
         try:
             return list(config.get_destination_paths())
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - no folder is allowed, so the sync is refused
             return []
 
     def _webhook_row(self, table: str, notification_id: str) -> Optional[Dict[str, Any]]:
@@ -565,7 +578,7 @@ class SyncEngine:
             return None
         try:
             return model.get(notification_id)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - reads as gone; the callers handle that
             return None
 
     # ---------------------------------------------------------------- identify
@@ -664,6 +677,7 @@ class SyncEngine:
                 result.state = run.get('state', result.state)
                 result.transfer_id = run.get('transfer_id')
                 result.queue_state = (run.get('options') or {}).get('queue_state')
+                result.login_wait = bool(run) and self._login_wait(run)
                 if run.get('state') in (S.FAILED_STATE, S.REFUSED_STATE):
                     result.ok = False
                     result.message = run.get('outcome_message') or result.message
@@ -765,19 +779,23 @@ class SyncEngine:
 
     def _transfer_vanished(self, run: Dict[str, Any]) -> bool:
         """A run waiting on a transfer whose row is gone — deleted from the list."""
-        if run['state'] != S.QUEUED or not run.get('transfer_id') or self.coordinator is None:
+        # Before the queue only a retry has had a row. An Explore sync has its
+        # transfer's id from the start, and the row comes with the queue.
+        if (run['state'] != S.QUEUED and run['kind'] != S.RESTART) or \
+                not run.get('transfer_id') or self.coordinator is None:
             return False
         return self.coordinator.transfer_model.get(run['transfer_id']) is None
 
     def _close_orphan(self, run: Dict[str, Any]) -> None:
         """Close a run whose transfer was deleted, so the folder can sync again."""
         run_id = run['run_id']
+        stage = S.QUEUE if run['state'] == S.QUEUED else S.SAFETY
         reason = 'Its transfer was deleted from the transfer list before it started.'
-        self._stage(run_id, S.QUEUE, S.FAILED, reason, level='warning')
-        self._skip_rest(run_id, S.QUEUE, 'Not reached: the transfer was deleted.')
+        self._stage(run_id, stage, S.FAILED, reason, level='warning')
+        self._skip_rest(run_id, stage, 'Not reached: the transfer was deleted.')
         self.store.update_webhooks(run_id, {'status': 'cancelled'},
                                    exclude_status=SETTLED_STATUSES)
-        self._set_state(run_id, S.CANCELLED, S.QUEUE, outcome='cancelled',
+        self._set_state(run_id, S.CANCELLED, stage, outcome='cancelled',
                         outcome_message=reason)
 
     def _announce_held(self, run: Dict[str, Any], media: str) -> None:
@@ -833,7 +851,7 @@ class SyncEngine:
             options['simulation_bwlimit'] = request.simulation_bwlimit
 
         state = S.HELD if request.hold else S.WAITING_STATE
-        run = self.store.create({
+        self.store.create({
             'run_id': run_id,
             'kind': request.kind,
             'source': request.source,
@@ -1023,6 +1041,13 @@ class SyncEngine:
         run_id = run['run_id']
         who = actor.label if actor else 'An admin'
         label = run.get('title') or 'this folder'
+        if self._waits_for_login(run):
+            # Pressing Sync cannot help here, so the row is not marked "go now":
+            # that mark stays on it. Going ahead whatever the check says does count.
+            if request is not None and request.force_safety:
+                self._update(run_id, force_safety=1)
+            return SubmitResult(True, run_id, 'joined', run['state'],
+                                f"{label}: {self._login_sentence()}")
         if run['state'] in (S.HELD, S.WAITING_STATE):
             fields = {'go_now': 1, 'next_check_at': self.clock()}
             if request is not None and request.force_safety:
@@ -1080,6 +1105,9 @@ class SyncEngine:
         now = self.clock()
         policy = S.policy(run['kind'])
 
+        if self._waits_for_login(run):
+            return self._login_step(run, now)
+
         if run.get('ready_mode') == PLAYBACK_MODE:
             # Past the ready check already: waiting for someone to stop watching.
             return self._playback_step(run, now)
@@ -1126,7 +1154,7 @@ class SyncEngine:
         if self.media_index is not None:
             try:
                 adapter = self.media_index._adapter('sonarr')
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - not connected: the fixed wait is used
                 adapter = None
 
         if adapter is None:
@@ -1285,6 +1313,10 @@ class SyncEngine:
         with self._still(run_id, S.CHECKING) as run:
             if run is None:
                 return False
+            if self._transfer_vanished(run):
+                # A retry whose record was deleted while it waited, for whatever.
+                self._close_orphan(run)
+                return False
             policy = S.policy(run['kind'])
             mode = policy.mode(S.SAFETY)
             options = run.get('options') or {}
@@ -1292,6 +1324,9 @@ class SyncEngine:
             if mode == S.SKIP:
                 self._stage(run_id, S.SAFETY, S.SKIPPED, policy.note(S.SAFETY))
                 return self._to_queue(run)
+
+            if self._hold_for_login(run):
+                return False
 
             if run.get('is_simulation'):
                 # A restarted rehearsal: the same sandbox files, which the media
@@ -1445,6 +1480,11 @@ class SyncEngine:
                             detail=detail)
                 return self._to_queue(run, self._files_replaced(run, replaced, result))
 
+            # Failed because the login was refused, by this dry run or by
+            # another login a moment ago: nothing was learned about the folder.
+            if self._hold_for_login(run):
+                return False
+
             reason = result.get('reason') or 'The dry run failed'
             if run.get('force_safety'):
                 who = run.get('requested_by_name') or 'an admin'
@@ -1455,6 +1495,96 @@ class SyncEngine:
 
             self._refuse(run, reason, detail)
         return False
+
+    # ----------------------------- the remote server refuses our login (2.4.7)
+
+    def _logins_on_hold(self) -> str:
+        return self.remote_logins.logins_on_hold() if self.remote_logins is not None else ''
+
+    @staticmethod
+    def _waits_for_login(run: Dict[str, Any]) -> bool:
+        return run['state'] == S.WAITING_STATE and run.get('ready_mode') == LOGIN_MODE
+
+    def _login_wait(self, run: Dict[str, Any]) -> bool:
+        """Waiting, or queued, until someone presses Connect."""
+        return self._waits_for_login(run) or (
+            run['state'] == S.QUEUED and bool(self._logins_on_hold()))
+
+    def _login_sentence(self) -> str:
+        held = self._logins_on_hold()
+        if not held:
+            return ('DragonCP tries the login to the remote server again. '
+                    'This sync goes on in a moment.')
+        return (f"{held} {UNTIL_CONNECT} in Settings → Remote server. This sync then "
+                f"goes on by itself.")
+
+    def _hold_for_login(self, run: Dict[str, Any]) -> bool:
+        """True when this sync now waits, because the remote server refuses our login.
+
+        Each sync used to try for itself: two to four refused logins a sync, on
+        a server that blocks addresses for that. Called with the folder's lock.
+        """
+        held = self._logins_on_hold()
+        if not held or run.get('is_simulation') or run['kind'] == S.RESTORE:
+            return False
+        run_id = run['run_id']
+        # Back to waiting: no slot is taken, and a webhook for this folder still
+        # joins this batch.
+        self._set_state(run_id, S.WAITING_STATE, S.SAFETY, ready_mode=LOGIN_MODE,
+                        next_check_at=self.clock() + LOGIN_RECHECK_SECONDS)
+        self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), level='warning')
+        self.store.update_webhooks(run_id, {'status': 'pending', 'auto_sync_scheduled_at': None},
+                                   exclude_status=SETTLED_STATUSES)
+        if self.alerts is not None:
+            # Opens it again when a person dismissed it: another sync waits now.
+            self.alerts.login_refused(held)
+        return True
+
+    def on_logins_work(self, after: float = 0) -> None:
+        """A person connected again, or a restart: the syncs that waited go on, one by one."""
+        first = self.clock() + after
+        waiting = [run for run in self.store.in_states([S.WAITING_STATE])
+                   if self._waits_for_login(run)]
+        for place, run in enumerate(waiting):
+            wait = min(place * LOGIN_SPREAD_SECONDS, LOGIN_RECHECK_SECONDS)
+            self.store.update(run['run_id'], next_check_at=first + wait)
+        # What they say changes now too: nobody has to press Connect any more.
+        for run in waiting:
+            self._say_login_wait(run['run_id'])
+        for run in self.store.in_states([S.QUEUED]):
+            with self._still(run['run_id'], S.QUEUED) as current:
+                said = current and self.store.stages(run['run_id']).get(S.QUEUE)
+                if said and UNTIL_CONNECT in (said['summary'] or ''):
+                    self._stage(run['run_id'], S.QUEUE, S.WAITING,
+                                'Waiting for a free transfer slot.')
+
+    def _say_login_wait(self, run_id: str, event: bool = False) -> None:
+        """Correct what a sync that waits for a login says, when that has changed."""
+        with self._still(run_id, S.WAITING_STATE) as run:
+            if run is None or not self._waits_for_login(run):
+                return
+            said = (self.store.stages(run_id).get(S.SAFETY) or {}).get('summary')
+            if said != self._login_sentence():
+                self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), event=event)
+
+    def _login_step(self, run: Dict[str, Any], now: float) -> bool:
+        """One look at a sync that waits for a login. True: on to the dry run."""
+        run_id = run['run_id']
+        if self._logins_on_hold():
+            self.store.update(run_id, next_check_at=now + LOGIN_RECHECK_SECONDS)
+            # Told only when it changed: this can go on for days, every half a minute.
+            self._say_login_wait(run_id, event=True)
+            return False
+        with self._still(run_id, *READY_CHECK_STATES) as current:
+            if current is None:
+                return False
+            self._event(run_id, S.SAFETY, 'The login to the remote server is tried again. '
+                                          'Checking the folder.')
+            self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None, ready_mode=None)
+        if self.alerts is not None:
+            # Connect may have come between this sync's look and its alert.
+            self.alerts.login_works()
+        return True
 
     # ------------------------------------------- is anyone watching? (2.4.5)
 
@@ -2015,12 +2145,16 @@ class SyncEngine:
             existing = None
             if run['kind'] == S.RESTART:
                 existing = self.coordinator.transfer_model.get(transfer_id)
+                if existing is None:
+                    # Deleted during the dry run. Never started as a new transfer:
+                    # a retry repeats that record and nothing else.
+                    self._close_orphan(dict(run, state=S.QUEUED))
+                    return False
 
-            # An Explore plan's old files go to Backups here: after the
-            # playback check and any wait, as the queue takes the sync. Moved
-            # when the plan was approved, they were gone from the library for
-            # the whole wait, watched or not, and a sync cancelled while it
-            # waited had to put them back.
+            # The Backup Engine is told here which old files an Explore plan
+            # replaces. They stay in the library until the copy has ended. Only
+            # a file standing where a folder must be made is set aside now, so
+            # not before the playback check and any wait are over.
             moves = None
             if existing is None and options.get('explore_moves') is not None \
                     and callable(self.explore_moves):
@@ -2089,6 +2223,7 @@ class SyncEngine:
             run = self.store.get(run_id)
             if queue_state == 'QUEUED_SLOT':
                 self._stage(run_id, S.QUEUE, S.WAITING,
+                            self._login_sentence() if self._logins_on_hold() else
                             f"All transfer slots are busy ({self._slots_now()}). Waiting "
                             f"for one to free up.")
                 self.store.update_webhooks(run_id, {'status': 'QUEUED_SLOT'},
@@ -2180,14 +2315,14 @@ class SyncEngine:
                                        exclude_status=SETTLED_STATUSES)
 
     def on_transfer_started(self, transfer_id: str) -> None:
-        """rsync is running: record how it reaches the media server."""
+        """rsync is running: record how it reaches the remote server."""
         run = self.store.by_transfer(transfer_id)
         if not run or self.coordinator is None:
             return
         transfer = self.coordinator.transfer_model.get(transfer_id) or {}
         transport = transfer.get('transport')
         if run.get('is_simulation') or transport is None:
-            how = 'locally (a simulation never touches the media server)' \
+            how = 'locally (a simulation never touches the remote server)' \
                 if run.get('is_simulation') else 'over the configured route'
         elif transport == 'daemon':
             how = 'over the fast transfer server'
@@ -2344,7 +2479,7 @@ class SyncEngine:
         if notifier is not None and transfer.get('logs'):
             try:
                 stats = notifier.parse_transfer_logs(transfer.get('logs') or []) or {}
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the message goes out without numbers
                 stats = {}
         progress = transfer.get('progress') or ''
 
@@ -2463,7 +2598,6 @@ class SyncEngine:
 
     def _tell(self, run: Dict[str, Any], transfer_id: str, status: str) -> None:
         run_id = run['run_id']
-        policy = S.policy(run['kind'])
         if run['kind'] == S.SIMULATION or run.get('is_simulation'):
             self._stage(run_id, S.TELL, S.SKIPPED, S.policy(S.SIMULATION).note(S.TELL))
         elif status == 'cancelled':
@@ -2616,6 +2750,9 @@ class SyncEngine:
             if run['state'] in S.TERMINAL_STATES:
                 return SubmitResult(False, run_id, 'failed', run['state'],
                                     'This sync already ended.')
+            if self._waits_for_login(run):
+                return SubmitResult(False, run_id, 'failed', run['state'],
+                                    self._login_sentence())
             if run['state'] == S.QUEUED and (run.get('options') or {}).get('launch_hold'):
                 who = (actor or current_actor()).label
                 self.store.merge_options(run_id, playback_go=True)
@@ -2646,6 +2783,10 @@ class SyncEngine:
             if busy is not None and busy['run_id'] != run_id:
                 return SubmitResult(False, run_id, 'failed', run['state'],
                                     'Another sync for this folder is already on its way.')
+            if self._logins_on_hold():
+                return SubmitResult(False, run_id, 'failed', run['state'],
+                                    f"{self._logins_on_hold()} Press Connect in Settings → "
+                                    f"Remote server first.")
             stages = self.store.stages(run_id)
             reason = (stages.get(S.SAFETY) or {}).get('summary') or run.get('outcome_message')
             self.store.update(run_id, force_safety=1, outcome=None, outcome_message=None,
@@ -2892,7 +3033,9 @@ class SyncEngine:
             operation_type=run.get('operation_type') or 'folder', actor=actor,
             options={k: v for k, v in options.items()
                      if k in ('tvdb_id', 'tmdb_id', 'series_id', 'plan_id', 'mode',
-                              'files_to_fetch', 'moved_to_backup')},
+                              'files_to_fetch', 'moved_to_backup',
+                              # The approved plan: which old files leave.
+                              'explore_moves', 'explore_fetch', 'playback_files')},
             extra_fields=extra if files_from else {},
             # The Explore list's transfer never started, so its id is free;
             # keeping it keeps the plan's records pointing at this copy.
@@ -2934,7 +3077,8 @@ class SyncEngine:
             'media_type': run.get('media_type'),
             'source': run.get('source'),
             'state': run['state'],
-            'state_label': S.describe_state(run['state']),
+            'state_label': (run['state'] == S.WAITING_STATE and WAITS_FOR.get(
+                run.get('ready_mode'))) or S.describe_state(run['state']),
             'current_stage': run.get('current_stage'),
             'current_summary': current_summary,
             'outcome': run.get('outcome'),
@@ -2954,7 +3098,10 @@ class SyncEngine:
             # is being watched: the row offers Go now and says who it waits for.
             'playback_wait': bool(run['state'] == S.QUEUED
                                   and (run.get('options') or {}).get('launch_hold')),
-            'next_check_at': _clock_iso(run.get('next_check_at')),
+            'login_wait': self._login_wait(run),
+            # A login wait looks at a flag every half a minute: not a step to announce.
+            'next_check_at': None if self._waits_for_login(run)
+            else _clock_iso(run.get('next_check_at')),
             'created_at': run.get('created_at'),
             'updated_at': run.get('updated_at'),
             'started_at': run.get('started_at'),
@@ -3040,7 +3187,7 @@ class SyncEngine:
         if self.alerts is not None:
             try:
                 alerts = self.alerts.for_run(run_id)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the page shows the sync without its alerts
                 alerts = []
 
         summary = self.summarise(
@@ -3070,7 +3217,7 @@ class SyncEngine:
     def _actions_for(run: Dict[str, Any]) -> List[str]:
         state = run['state']
         actions = []
-        if state in (S.HELD, S.WAITING_STATE) or (
+        if (state in (S.HELD, S.WAITING_STATE) and run.get('ready_mode') != LOGIN_MODE) or (
                 state == S.QUEUED and (run.get('options') or {}).get('launch_hold')):
             actions.append('go_now')
         if state in S.LIVE_STATES:

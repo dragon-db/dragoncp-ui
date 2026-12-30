@@ -90,7 +90,7 @@ def overlaps(path_a: str, path_b: str) -> bool:
 
 
 def series_source_path(notification: Dict[str, Any]) -> str:
-    """Where a series webhook's files live on the media server.
+    """Where a series webhook's files live on the remote server.
 
     The season path taken from the episode file's own location is the truth;
     rebuilding "Season NN" under the series path is the fallback, and the whole
@@ -166,7 +166,8 @@ def _folders_in(path: str) -> List[str]:
 
 
 def settle_destination(unit: Unit, library_root: str, known_folder: str = '',
-                       claimed: Optional[Callable[[], Iterable[str]]] = None) -> Unit:
+                       claimed: Optional[Callable[[], Iterable[str]]] = None,
+                       guess: bool = True) -> Unit:
     """Point a webhook's unit at the folder this disk already keeps the title in.
 
     A webhook names the folder as the remote server spells it. This disk may
@@ -179,7 +180,8 @@ def settle_destination(unit: Unit, library_root: str, known_folder: str = '',
       2. a folder with exactly the remote name;
       3. the one folder whose name is the same once case, punctuation and a
          trailing year are set aside, when the years do not disagree and no
-         other Sonarr or Radarr title holds it (`claimed`);
+         other Sonarr or Radarr title holds it (`claimed`). Left out when the
+         caller knows the name stands for more than one title (`guess`);
       4. otherwise a new folder, named as on the remote server.
 
     The season folder gets the same care: an existing folder for that season
@@ -202,7 +204,7 @@ def settle_destination(unit: Unit, library_root: str, known_folder: str = '',
             and validate_path_component(known_folder)
             and os.path.isdir(os.path.join(root, known_folder))):
         chosen, how = known_folder, 'index'
-    elif not os.path.isdir(os.path.join(root, remote_folder)):
+    elif guess and not os.path.isdir(os.path.join(root, remote_folder)):
         wanted, year = normalise(remote_folder), year_of(remote_folder)
         taken = set(claimed() or ()) if claimed is not None else set()
         same = [name for name in _folders_in(root)
@@ -262,11 +264,12 @@ def from_paths(media_type: str, source_path: str, dest_path: str, folder_name: s
     """A unit named directly — a manual sync, Explore, a restart, a simulation.
 
     `allowed_roots`, when given, is the destination boundary: a path outside it
-    is refused here rather than discovered by rsync.
+    is refused here rather than discovered by rsync. An empty list refuses every
+    path; only None (a simulation) skips the check.
     """
     if not source_path or not dest_path:
         raise IdentifyError('Both a source and a destination folder are needed')
-    if allowed_roots:
+    if allowed_roots is not None:
         from security import PathTraversalError, assert_path_within_bounds
         try:
             assert_path_within_bounds(dest_path, list(allowed_roots))

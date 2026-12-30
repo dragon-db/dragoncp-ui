@@ -17,7 +17,7 @@ which is not the path on this disk. What the two share is everything below the
 library folder, so a file is being watched when the playing path ends with the
 file's path below its library folder (`Example Show/Season 01/x.mkv`). A file
 outside every library folder is matched on its last two names. A false match
-can only make a sync wait; it cannot let one through.
+only makes a sync wait. A stream whose path cannot be placed is not seen.
 
 **Paused counts as watching.** A paused player still has the file open and
 will ask for more of it. A session that has stopped is no longer listed with
@@ -33,7 +33,7 @@ the remote server.
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Sequence
 
 from services.jellyfin.sessions import streams_from_sessions
 
@@ -160,7 +160,7 @@ class PlaybackGuard:
         full = os.path.normpath(path)
         try:
             roots = [os.path.normpath(root) for root in (self._roots() or []) if root]
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - then matched by its last two names
             roots = []
         inside = [root for root in roots if full.startswith(root + os.sep)]
         if inside:

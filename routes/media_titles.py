@@ -84,13 +84,6 @@ def api_list():
         offset=request.args.get('offset', default=0, type=int)))
 
 
-@media_titles_bp.route('/media-titles/unmatched')
-@require_auth
-def api_unmatched():
-    """Titles with a folder here and no TMDB id, for a person to pick."""
-    return _call(lambda: {'titles': _service.unmatched()})
-
-
 @media_titles_bp.route('/media-titles/<int:title_id>/tmdb-search')
 @require_auth
 def api_candidates(title_id: int):

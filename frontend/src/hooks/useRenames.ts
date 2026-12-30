@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import api from "@/lib/api";
-import { getSocket } from "@/services/socket";
+import { useSocket } from "@/hooks/useSocket";
 import type {
   RenameAllPlan,
   RenameLibraryFinished,
@@ -300,8 +300,8 @@ export function useTitleEvents(mediaType: string) {
   const queryClient = useQueryClient();
   const [progress, setProgress] = useState<RenameProgress | null>(null);
 
+  const socket = useSocket();
   useEffect(() => {
-    const socket = getSocket();
     if (!socket || !hasTitles(mediaType)) return;
     const refresh = () => refreshTitles(queryClient, mediaType);
     const onProgress = (data: RenameProgress) => {
@@ -325,7 +325,7 @@ export function useTitleEvents(mediaType: string) {
       socket.off("rename_progress", onProgress);
       socket.off("rename_library_finished", onFinished);
     };
-  }, [mediaType, queryClient]);
+  }, [mediaType, queryClient, socket]);
 
   return { progress };
 }
