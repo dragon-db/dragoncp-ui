@@ -57,10 +57,13 @@ the env file, so they need a restart and then Install.
 7. The server also serves the other instance. One that never used it never stops
    it. The stop after the last copy first looks for open connections: if there are
    any, the other instance is copying and stops it afterwards. Switching the route
-   off during a copy still ends in a stop.
+   off during a copy still ends in a stop. That a stop is owed is written down when
+   the server is used (`IDLE_MARKER_FILENAME`), so a restart does not lose it.
    (`test_an_instance_not_using_the_fast_route_never_stops_it`,
    `test_the_other_instances_copy_is_not_cut_off`,
-   `test_switched_off_during_a_copy_it_is_still_stopped_afterwards`)
+   `test_switched_off_during_a_copy_it_is_still_stopped_afterwards`,
+   `test_switched_off_and_restarted_during_the_wait_it_is_still_stopped`,
+   `test_restarted_during_the_copy_itself_it_is_stopped_after_it`)
 8. Libraries are published read only and unlisted. The whole disk (`/`) or a
    relative path is never published.
    (`test_every_library_is_read_only_and_unlisted`,

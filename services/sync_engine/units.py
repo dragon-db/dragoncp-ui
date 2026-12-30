@@ -166,7 +166,8 @@ def _folders_in(path: str) -> List[str]:
 
 
 def settle_destination(unit: Unit, library_root: str, known_folder: str = '',
-                       claimed: Optional[Callable[[], Iterable[str]]] = None) -> Unit:
+                       claimed: Optional[Callable[[], Iterable[str]]] = None,
+                       guess: bool = True) -> Unit:
     """Point a webhook's unit at the folder this disk already keeps the title in.
 
     A webhook names the folder as the remote server spells it. This disk may
@@ -179,7 +180,8 @@ def settle_destination(unit: Unit, library_root: str, known_folder: str = '',
       2. a folder with exactly the remote name;
       3. the one folder whose name is the same once case, punctuation and a
          trailing year are set aside, when the years do not disagree and no
-         other Sonarr or Radarr title holds it (`claimed`);
+         other Sonarr or Radarr title holds it (`claimed`). Left out when the
+         caller knows the name stands for more than one title (`guess`);
       4. otherwise a new folder, named as on the remote server.
 
     The season folder gets the same care: an existing folder for that season
@@ -202,7 +204,7 @@ def settle_destination(unit: Unit, library_root: str, known_folder: str = '',
             and validate_path_component(known_folder)
             and os.path.isdir(os.path.join(root, known_folder))):
         chosen, how = known_folder, 'index'
-    elif not os.path.isdir(os.path.join(root, remote_folder)):
+    elif guess and not os.path.isdir(os.path.join(root, remote_folder)):
         wanted, year = normalise(remote_folder), year_of(remote_folder)
         taken = set(claimed() or ()) if claimed is not None else set()
         same = [name for name in _folders_in(root)

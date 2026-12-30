@@ -24,9 +24,9 @@ or skips.
    downloads count.
 4. **Safety check.** rsync's dry run lists what would come, and
    `replacements.plan` decides which old files that replaces. Jellyfin is asked
-   who is watching those. With surely nothing to copy (`_nothing_to_copy`) the run ends. It stops for a person
+   who is watching those. With surely nothing to copy (`_nothing_to_copy`) it ends. It stops for a person
    ("Manual") only when the dry run did not finish: no answer, an rsync error, a
-   timeout. After a refused login it waits instead, until a person connects
+   timeout. After a refused login it waits instead
    ([remote connection](remote-connection.md)).
 5. **Queue, Transfer.** `TransferCoordinator` and the queue start rsync and call
    the engine back as the copy starts, waits, pauses and ends.
@@ -59,14 +59,14 @@ or skips.
    joins a batch and no webhook joins it, or it would grow into a whole-folder
    copy nobody approved. Its retry and its **Sync now** repeat exactly the same
    list, and refuse when the list is gone. (`ExactCopyTests`)
-6. A dry run that did not finish never reads as "nothing to change". Files vanishing meanwhile (exit 24) is good enough for the check of a
-   folder, but never for skipping the copy. Explore accepts only a clean exit.
+6. A dry run that did not finish never reads as "nothing to change". Files vanishing meanwhile (exit 24) is good enough to check a
+   folder, not to skip the copy. Explore accepts only a clean exit.
    (`test_a_dry_run_that_cannot_finish_is_unsafe_and_plans_nothing`)
 7. Only a person may go ahead after a stopped safety check. (`SafetyTests`)
 8. After a restart, a sync that was waiting or being checked becomes an alert and
    does not start by itself. One held for a person stays held. One that waited for a
-   login tries it again, and one in the queue carries on. (`RecoveryTests`,
-   `RestartTests`)
+   login tries it again, and one in the queue carries on. A retry closes if its
+   record is deleted meanwhile. (`RecoveryTests`, `RestartTests`, `DeletedRetryTests`)
 9. A cancel wins over a late answer from Sonarr or the dry run.
    (`LateAnswerTests`)
 10. One thread works on a run at a time, so a burst of webhooks never multiplies

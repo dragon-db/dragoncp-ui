@@ -59,11 +59,11 @@ PROBE_CACHE_SECONDS = 20.0
 #: both, and the port is still closed for all but minutes of a day.
 IDLE_GRACE_SECONDS = 120.0
 
-#: Written while a stop is waiting for the grace period, removed once it has
-#: happened or been called off. If DragonCP restarts in between, the timer is
-#: gone with the process; this is how the next start knows it left the server
-#: up and still owes it a stop. Beside the password file, and not in version
-#: control, for the same reason.
+#: Written when this instance uses the server, removed once it is stopped or left
+#: to the other instance. If DragonCP restarts in between, the timer is gone with
+#: the process; this is how the next start knows it left the server up and still
+#: owes it a stop, also when the switch was turned off since. Beside the password
+#: file, one per checkout, and not in version control, for the same reason.
 IDLE_MARKER_FILENAME = 'dragoncp_rsyncd.idle'
 
 #: What the idle stop's command answers when another instance is copying.
@@ -602,8 +602,10 @@ class RemoteDaemonService:
         with self._use_lock:
             # Something is about to use it, so a stop that was waiting for it
             # to go idle is off. Whoever uses it releases it again afterwards.
-            self._cancel_idle_stop()
+            self._drop_idle_timer()
             self._used = True
+            if not self.start_at_boot:
+                self._note_stop_owed()
             result = self.health()
             if result.ok:
                 return True, 'Ready'
@@ -666,19 +668,28 @@ class RemoteDaemonService:
             self._idle_timer = timer
             self._idle_due_at = time.time() + self.idle_grace
             timer.start()
+        self._note_stop_owed()
+
+    def _note_stop_owed(self) -> None:
+        if os.path.exists(self._idle_marker()):
+            return
         try:
             with open(self._idle_marker(), 'w', encoding='utf-8') as handle:
                 handle.write(f"{time.time():.0f}\n")
         except OSError as error:
             print(f"⚠️  Could not note the pending transfer server stop: {error}")
 
-    def _cancel_idle_stop(self) -> None:
+    def _drop_idle_timer(self) -> None:
         with self._idle_lock:
             if self._idle_timer is not None:
                 self._idle_timer.cancel()
             self._idle_timer = None
             self._idle_due_at = None
             self._idle_generation += 1
+
+    def _cancel_idle_stop(self) -> None:
+        """No stop is owed any more: it is stopped, or the other instance stops it."""
+        self._drop_idle_timer()
         try:
             os.unlink(self._idle_marker())
         except FileNotFoundError:
@@ -710,16 +721,17 @@ class RemoteDaemonService:
 
     def resume_idle_stop(self, still_needed: Callable[[], bool]) -> bool:
         """
-        At start-up: if the last run of DragonCP left the server up, waiting
-        for the grace period, start that wait again.
+        At start-up: if the last run of DragonCP left the server up, start the
+        wait for its stop again.
 
         Only then. An instance that owes no stop must not go and stop a server
-        another instance may be copying through.
+        another instance may be copying through. The switch is not asked: turned
+        off during a copy, the server that copy used still has to be stopped.
         """
-        if not os.path.exists(self._idle_marker()):
+        if self.start_at_boot or not os.path.exists(self._idle_marker()):
             return False
-        if not self.settings.get_bool('FAST_TRANSPORT_ENABLED') or self.start_at_boot:
-            return False
+        # So a stop that cannot be made now (`release`) is tried again later.
+        self._used = True
         self._schedule_idle_stop(still_needed)
         return True
 

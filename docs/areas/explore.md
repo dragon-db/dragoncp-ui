@@ -42,8 +42,10 @@ one level too deep. It needs no SSH and no plan id.
 2. The browser quotes a plan id. It never sends paths to copy or replace.
    (`test_transfer_quotes_a_plan_rather_than_describing_the_work`)
 3. A plan runs once and then expires. A dry run, or a run refused by a
-   check, does not spend it. Once accepted it is spent, also when the start fails. (`test_a_plan_can_only_be_executed_once`,
-   `test_rehearsing_does_not_spend_the_plan`)
+   check, does not spend it. Once accepted it is spent, also when the start fails.
+   A plan saved before an update that changed its shape (`PLAN_UNIT_KEYS`) is
+   refused whole, never half of its seasons. (`test_a_plan_can_only_be_executed_once`,
+   `test_rehearsing_does_not_spend_the_plan`, `OldPlanTests`)
 4. A plan is built on a new walk, never on a saved or shared one.
    (`test_a_plan_always_walks`)
 5. A plan that failed a check needs the season or title name typed.
@@ -112,6 +114,9 @@ one level too deep. It needs no SSH and no plan id.
 - A folder here of the exact remote name always wins, also when the title's id
   points to another one. A local folder that could be two remote titles is given
   to neither: both then show as missing.
+- A folder used again on the remote server is the title's that arrived there last.
+  One folder name in two places there stands for two titles, and then only a folder
+  of exactly that name counts here. (`SameNameFolderTests`)
 - A copy writes into one folder: the one spelled like the remote's when a season
   has two here. A file in the other folder, or loose in the show's folder, is
   counted but cannot be replaced, so an upgrade of it leaves both files.
@@ -135,6 +140,8 @@ one level too deep. It needs no SSH and no plan id.
   seasons but not their episodes.
 - "Sync again" on an Explore sync repeats the approved plan, old files to replace
   included. If its saved list of files is gone it refuses: plan again.
+- An Explore sync has its transfer's id before that transfer has a record. A missing
+  record means "deleted" only once it was queued, or for a Retry.
 - One file of a folder is Explore's job. The old single-file download left files
   stranded in folders of their own (the last in 2026-07), so `api_transfer` in
   `routes/transfers.py` refuses anything but a whole folder.

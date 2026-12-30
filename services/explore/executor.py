@@ -136,19 +136,30 @@ class ExploreExecutor:
         if not runs:
             return False, '; '.join(problems) or 'Nothing was started', []
 
-        waiting = [r for r in runs if r['state'] == WAITING]
-        queued = [r for r in runs if r['state'] not in ('running', 'done', WAITING)]
-        started = len(runs)
-        noun = 'transfer' if started == 1 else 'transfers'
-        message = f"Started {started} {noun}"
-        if len(runs) > 1:
+        login = [r for r in runs if r.get('login_wait')]
+        rest = [r for r in runs if not r.get('login_wait')]
+        waiting = [r for r in rest if r['state'] == WAITING]
+        queued = [r for r in rest if r['state'] not in ('running', 'done', WAITING)]
+        accepted = len(runs)
+        started = accepted - len(login) - len(waiting) - len(queued)
+        noun = 'transfer' if accepted == 1 else 'transfers'
+        message = f"{'Started' if started == accepted else 'Accepted'} {accepted} {noun}"
+        if accepted > 1:
             message += f" — one per season ({', '.join(r['season_label'] for r in runs)})"
+        if 0 < started < accepted:
+            message += f"; {started} started"
         if queued:
             message += f"; {len(queued)} queued behind the running ones"
         if waiting:
+            replaced = 'a file it replaces' if len(waiting) == 1 else 'files they replace'
             message += (f"; {len(waiting)} waiting for playback to end: someone is "
-                        f"watching a file it replaces. Nothing has moved yet. Go now on "
-                        f"the Transfers page skips the wait")
+                        f"watching {replaced}. Go now on the Transfers page skips the wait")
+        if login:
+            message += (f"; {len(login)} waiting for a login: the remote server refused the "
+                        f"last one. Press Connect in Settings → Remote server and "
+                        f"{'it goes' if len(login) == 1 else 'they go'} on")
+        if (waiting or login) and not started:
+            message += '. Nothing has moved yet'
         if problems:
             message += ' — ' + '; '.join(problems)
         return True, message, runs
@@ -228,9 +239,9 @@ class ExploreExecutor:
                 self._sync_request(record, unit, transfer_id, mode, files_from,
                                    moves, fetch),
                 wait=True)
-            # Taken by the queue, or accepted and waiting before it (someone
-            # is watching one of its files). Both are a sync that will run,
-            # and its files move when it does.
+            # Taken by the queue, or accepted and waiting before it (for a
+            # viewer, or for a login to the remote server). Both are a sync
+            # that will run, and its files move when it does.
             waiting = (result.ok and not result.queue_state
                        and result.state in (S.WAITING_STATE, S.HELD, S.CHECKING))
             started = result.ok and (bool(result.queue_state) or waiting)
@@ -239,6 +250,7 @@ class ExploreExecutor:
                 return False, f"could not start ({state})", None
             return True, state, {
                 'season_label': season_label, 'transfer_id': transfer_id, 'state': state,
+                'login_wait': result.login_wait,
             }
 
         # No engine: the moves are made here, around the start.

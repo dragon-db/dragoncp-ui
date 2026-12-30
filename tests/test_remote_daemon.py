@@ -1059,9 +1059,10 @@ class IdleGraceTests(unittest.TestCase):
         time.sleep(1.5 * 2)
         self.assertFalse(os.path.exists(self.marker()))
 
-        self.service.release(lambda: False)
-        self.assertTrue(os.path.exists(self.marker()))
+        # Written from the moment it is used: DragonCP may stop during the copy.
         self.service.ensure_running()
+        self.assertTrue(os.path.exists(self.marker()))
+        self.service.stop()
         self.assertFalse(os.path.exists(self.marker()))
 
     def test_a_restart_during_the_wait_still_stops_it(self):
@@ -1084,13 +1085,68 @@ class IdleGraceTests(unittest.TestCase):
         other = self.build(settings={'FAST_TRANSPORT_ENABLED': 'false'})
         self.assertFalse(other.release(lambda: False))
         self.assertIsNone(other.idle_stop_in())
-        # Nor does it take over a stop another instance wrote down.
-        with open(self.marker(), 'w', encoding='utf-8') as handle:
-            handle.write('0\n')
-        self.assertFalse(other.resume_idle_stop(lambda: False))
+        # Nor does it take over a stop another instance wrote down: that note is
+        # in the other one's own folder.
+        self.service.ensure_running()
+        with tempfile.TemporaryDirectory() as elsewhere, \
+                patch('services.remote_daemon.service._app_dir', return_value=elsewhere):
+            self.assertFalse(other.resume_idle_stop(lambda: False))
+            self.assertFalse(other.release(lambda: False))
         self.wait_past_the_grace()
         self.assertEqual(self.commands, [])
         self.assertTrue(os.path.exists(self.marker()))
+
+    def restarted(self, **settings):
+        """The process dies, timer and all, and DragonCP starts again."""
+        self.service._drop_idle_timer()
+        after = self.build(settings=settings)
+        self.addCleanup(after._cancel_idle_stop)
+        return after
+
+    def switched_off_during_a_copy(self):
+        self.assertTrue(self.service.ensure_running()[0])
+        self.service.settings.values['FAST_TRANSPORT_ENABLED'] = 'false'
+
+    def test_switched_off_and_restarted_during_the_wait_it_is_still_stopped(self):
+        self.switched_off_during_a_copy()
+        self.service.release(lambda: False)
+        after = self.restarted(FAST_TRANSPORT_ENABLED='false')
+        self.assertTrue(after.resume_idle_stop(lambda: False))
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1)
+        # Done, so the next start owes nothing.
+        self.assertFalse(self.restarted(FAST_TRANSPORT_ENABLED='false')
+                         .resume_idle_stop(lambda: False))
+
+    def test_that_stop_still_spares_the_other_instances_copy(self):
+        self.switched_off_during_a_copy()
+        self.service.release(lambda: False)
+        self.other_copying = True
+        after = self.restarted(FAST_TRANSPORT_ENABLED='false')
+        after.resume_idle_stop(lambda: False)
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.commands), 1, 'one look')
+        self.assertIn('exit 75', self.commands[0])
+        # The other one stops it after its own copy: nothing is owed here.
+        self.assertFalse(os.path.exists(self.marker()))
+        self.assertFalse(after.release(lambda: False))
+        self.assertIsNone(after.idle_stop_in())
+
+    def test_restarted_during_the_copy_itself_it_is_stopped_after_it(self):
+        # Never released before the restart, and a copy goes on after it: the
+        # stop comes with the release of that copy, although the switch is off.
+        self.switched_off_during_a_copy()
+        copying = {'now': True}
+        after = self.restarted(FAST_TRANSPORT_ENABLED='false')
+        self.assertTrue(after.resume_idle_stop(lambda: copying['now']))
+        self.wait_past_the_grace()
+        self.assertEqual(self.commands, [], 'not under a copy of this instance')
+        self.assertTrue(os.path.exists(self.marker()))
+        copying['now'] = False
+        after.release(lambda: copying['now'])
+        self.wait_past_the_grace()
+        self.assertEqual(len(self.stops()), 1)
+        self.assertFalse(os.path.exists(self.marker()))
 
     def test_switched_off_during_a_copy_it_is_still_stopped_afterwards(self):
         self.assertTrue(self.service.ensure_running()[0])
@@ -1117,7 +1173,9 @@ class IdleGraceTests(unittest.TestCase):
 
     def test_one_told_to_run_always_is_never_scheduled_to_stop(self):
         always = self.build(settings={'FAST_TRANSPORT_LIFECYCLE': 'always'})
+        always.ensure_running()
         self.assertFalse(always.release(lambda: False))
+        self.assertFalse(always.resume_idle_stop(lambda: False))
         self.assertIsNone(always.idle_stop_in())
         self.assertFalse(os.path.exists(self.marker()))
 

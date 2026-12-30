@@ -224,13 +224,13 @@ class TransferCoordinator:
         """
         extra_fields = extra_fields or {}
         
-        log_sync("TransferCoordinator", "start_transfer() called", 
+        log_sync("TransferCoordinator", "start_transfer() called",
                 icon="🎯", transfer_id=transfer_id)
         log_sync("TransferCoordinator", f"dest_path: {dest_path}", 
                 icon="📁", transfer_id=transfer_id, indent=1)
         
         # STRICT VALIDATION: Check for duplicate destination BEFORE creating transfer
-        log_sync("TransferCoordinator", "Checking for duplicate destination...", 
+        log_sync("TransferCoordinator", "Checking for duplicate destination...",
                 icon="🔍", transfer_id=transfer_id)
         is_duplicate, existing_transfer_id = self.queue_manager.check_duplicate_destination(dest_path, transfer_id)
         log_sync("TransferCoordinator", f"is_duplicate={is_duplicate}, existing={existing_transfer_id}", 

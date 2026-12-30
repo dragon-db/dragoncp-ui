@@ -290,6 +290,8 @@ class SubmitResult:
     transfer_id: Optional[str] = None
     #: running | QUEUED_SLOT | QUEUED_PATH, when the queue was reached in-line.
     queue_state: Optional[str] = None
+    #: Accepted in-line, and waiting because logins are on hold.
+    login_wait: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -675,6 +677,7 @@ class SyncEngine:
                 result.state = run.get('state', result.state)
                 result.transfer_id = run.get('transfer_id')
                 result.queue_state = (run.get('options') or {}).get('queue_state')
+                result.login_wait = bool(run) and self._login_wait(run)
                 if run.get('state') in (S.FAILED_STATE, S.REFUSED_STATE):
                     result.ok = False
                     result.message = run.get('outcome_message') or result.message
@@ -776,8 +779,9 @@ class SyncEngine:
 
     def _transfer_vanished(self, run: Dict[str, Any]) -> bool:
         """A run waiting on a transfer whose row is gone — deleted from the list."""
-        # A retry that waits for a login has its transfer already, unlike a new sync.
-        if not (run['state'] == S.QUEUED or self._waits_for_login(run)) or \
+        # Before the queue only a retry has had a row. An Explore sync has its
+        # transfer's id from the start, and the row comes with the queue.
+        if (run['state'] != S.QUEUED and run['kind'] != S.RESTART) or \
                 not run.get('transfer_id') or self.coordinator is None:
             return False
         return self.coordinator.transfer_model.get(run['transfer_id']) is None
@@ -1309,6 +1313,10 @@ class SyncEngine:
         with self._still(run_id, S.CHECKING) as run:
             if run is None:
                 return False
+            if self._transfer_vanished(run):
+                # A retry whose record was deleted while it waited, for whatever.
+                self._close_orphan(run)
+                return False
             policy = S.policy(run['kind'])
             mode = policy.mode(S.SAFETY)
             options = run.get('options') or {}
@@ -1497,6 +1505,11 @@ class SyncEngine:
     def _waits_for_login(run: Dict[str, Any]) -> bool:
         return run['state'] == S.WAITING_STATE and run.get('ready_mode') == LOGIN_MODE
 
+    def _login_wait(self, run: Dict[str, Any]) -> bool:
+        """Waiting, or queued, until someone presses Connect."""
+        return self._waits_for_login(run) or (
+            run['state'] == S.QUEUED and bool(self._logins_on_hold()))
+
     def _login_sentence(self) -> str:
         held = self._logins_on_hold()
         if not held:
@@ -1564,9 +1577,6 @@ class SyncEngine:
             return False
         with self._still(run_id, *READY_CHECK_STATES) as current:
             if current is None:
-                return False
-            if self._transfer_vanished(current):
-                self._close_orphan(current)
                 return False
             self._event(run_id, S.SAFETY, 'The login to the remote server is tried again. '
                                           'Checking the folder.')
@@ -2135,6 +2145,11 @@ class SyncEngine:
             existing = None
             if run['kind'] == S.RESTART:
                 existing = self.coordinator.transfer_model.get(transfer_id)
+                if existing is None:
+                    # Deleted during the dry run. Never started as a new transfer:
+                    # a retry repeats that record and nothing else.
+                    self._close_orphan(dict(run, state=S.QUEUED))
+                    return False
 
             # The Backup Engine is told here which old files an Explore plan
             # replaces. They stay in the library until the copy has ended. Only
@@ -3083,9 +3098,7 @@ class SyncEngine:
             # is being watched: the row offers Go now and says who it waits for.
             'playback_wait': bool(run['state'] == S.QUEUED
                                   and (run.get('options') or {}).get('launch_hold')),
-            # Waiting, or queued, until someone presses Connect.
-            'login_wait': self._waits_for_login(run) or (
-                run['state'] == S.QUEUED and bool(self._logins_on_hold())),
+            'login_wait': self._login_wait(run),
             # A login wait looks at a flag every half a minute: not a step to announce.
             'next_check_at': None if self._waits_for_login(run)
             else _clock_iso(run.get('next_check_at')),

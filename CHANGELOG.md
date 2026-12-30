@@ -36,7 +36,10 @@ the documentation rewritten.
   still loading show a dash, and sizes in messages match the page.
 - **Explore, titles and track edits:** some 20 small faults, among them two files left
   for one episode, a title matched to the wrong show, and "Sync again" forgetting
-  which old files to replace.
+  which old files to replace. A plan reviewed just before this update has to be made
+  again; DragonCP says so and starts nothing.
+- **The fast transfer server is stopped after the last copy,** also when the fast route
+  was switched off or DragonCP restarted in the middle of it.
 - **Discord:** after a retry the message shows the last try's size and speed, and it no
   longer arrives twice after a timeout.
 - **About 2,500 lines of code nothing used are gone,** thirteen addresses of the API with

@@ -53,6 +53,9 @@ LOCAL_KEYS = {'movies': 'MOVIE_DEST_PATH', 'tvshows': 'TVSHOW_DEST_PATH', 'anime
 
 LABELS = {'movies': 'Movies', 'tvshows': 'TV Shows', 'anime': 'Anime'}
 
+#: What a season of a saved plan must have before it is run (`ExploreExecutor`).
+PLAN_UNIT_KEYS = {'folder_name', 'source_root', 'dest_root', 'mode', 'transfers'}
+
 #: Seconds one walk of a remote library answers for, when nothing was imported
 #: into it since (operator, 2026-10-20: 2 minutes).
 FRESH_FOR = 120
@@ -444,6 +447,20 @@ class ExploreService:
         payload['requires_override'] = not plan.safe
         return payload
 
+    def _saved_plan(self, plan_id: str) -> Dict:
+        """A plan that can still be used, read without spending it."""
+        record = self.store.peek_plan(plan_id)
+        if not record:
+            raise ExploreError(
+                'That plan has expired or was already used. Re-check and try again.', 409)
+        if not all(unit.keys() >= PLAN_UNIT_KEYS for unit in record['exec'].get('units') or []):
+            # Saved by another version, minutes before an update. All or nothing:
+            # one season of it must not start while the next one cannot.
+            raise ExploreError(
+                'This plan was made before DragonCP was updated, so nothing was started. '
+                'Close it, make the plan again and review the new one.', 409)
+        return record
+
     # ---- rehearsal --------------------------------------------------------
 
     def dry_run(self, plan_id: str) -> Dict:
@@ -460,11 +477,7 @@ class ExploreService:
         files, which the Backup Engine moves after the copy, so they are folded
         in from the plan and labelled as such.
         """
-        record = self.store.peek_plan(plan_id)
-        if not record:
-            raise ExploreError(
-                'That plan has expired or was already used. Re-check and try again.', 409)
-
+        record = self._saved_plan(plan_id)
         units = record['exec'].get('units') or []
         report = dryrun.DryRunReport()
         # Several seasons can hold a file of the same name, so the season is
@@ -581,11 +594,7 @@ class ExploreService:
         # Check first, claim second. Claiming up front spent the plan on every
         # rejected request, so mistyping the confirmation left nothing to
         # confirm — the retry met "expired or already used" instead.
-        record = self.store.peek_plan(plan_id)
-        if not record:
-            raise ExploreError(
-                'That plan has expired or was already used. Re-check and try again.', 409)
-
+        record = self._saved_plan(plan_id)
         if not any(unit.get('transfers') for unit in record['exec'].get('units') or []):
             # Nothing is missing and nothing changed. Files kept only here are
             # not work for a plan, so there is nothing to start.
