@@ -446,10 +446,11 @@ class TransferCoordinator:
         if held:
             self.alerts.login_refused(held)
             return
+        # First, so that no sync that waited looks before it has its turn.
+        self._hook('on_logins_work')
         self.alerts.login_works()
         # A stop of the fast server that fell in the hold could not log in.
         self._release_fast_route()
-        self._hook('on_logins_work')
         self.queue_manager.promote_waiting()
 
     def _release_fast_route(self) -> None:

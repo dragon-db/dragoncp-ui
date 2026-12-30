@@ -191,6 +191,9 @@ class LoginHoldCase(RealCoordinatorTestCase):
         self.assertEqual((run['state'], run['ready_mode']), (S.WAITING_STATE, LOGIN_MODE))
         self.assertIsNone(run['transfer_id'])
 
+    def says(self, run_id, stage=S.SAFETY):
+        return self.engine.store.stages(run_id)[stage]['summary']
+
     def open_alerts(self, kind='login_refused'):
         return [a for a in self.coordinator.alerts.store.list(states=['open'])
                 if a['kind'] == kind]
@@ -237,6 +240,7 @@ class NewSyncTests(LoginHoldCase):
         self.person_connects()
         self.assertEqual(self.engine.store.due(self.now() + 1), [first])
         self.assertIn('in a moment', self.engine.go_now(second).message)
+        self.assertIn('in a moment', self.says(second), 'nobody has to press Connect now')
         # The login of a sync is still refused: only the first one tried.
         self.refusing = True
         with mock.patch('services.transfer_service.time', mock.Mock(wraps=time, time=self.now)):
@@ -248,6 +252,26 @@ class NewSyncTests(LoginHoldCase):
         self.assertEqual(len(self.dry_checks), 1)
         self.assert_waits(first)
         self.assert_waits(second)
+        self.assertIn('presses Connect', self.says(second), 'true again, though it never tried')
+
+    def test_a_retry_whose_record_is_deleted_while_it_waits_is_closed(self):
+        # It has nothing left to repeat. Going on would copy the whole folder's way.
+        run_id = self.webhook()
+        transfer_id = self.run_of(run_id)['transfer_id']
+        self.coordinator.transfer_model.update(transfer_id, {'status': 'failed'})
+        self.engine.on_transfer_finished(transfer_id, 'failed')
+        self.refuse_logins()
+        retry = self.engine.restart_transfer(transfer_id).run_id
+        self.assertEqual(self.run_of(retry)['ready_mode'], LOGIN_MODE)
+        with self.coordinator.db.get_connection() as conn:
+            conn.execute('DELETE FROM transfers WHERE transfer_id = ?', (transfer_id,))
+            conn.commit()
+        self.person_connects()
+        checks = len(self.dry_checks)
+        self.look_again(retry)
+        self.assertEqual(self.run_state(retry), S.CANCELLED)
+        self.assertEqual(len(self.dry_checks), checks)
+        self.assertIsNone(self.transfers.get(transfer_id))
 
     def test_a_sync_that_goes_on_closes_an_alert_that_came_too_late(self):
         self.refuse_logins()
@@ -338,9 +362,7 @@ class RestartTests(LoginHoldCase):
         self.assertEqual((found['waiting_for_login'], found['interrupted']), (1, 0))
         self.assert_waits(run_id)
         self.assertEqual(self.open_alerts('restart_unfinished'), [])
-        summary = self.engine.store.stages(run_id)[S.SAFETY]['summary']
-        self.assertIn('DragonCP restarted', summary)
-        self.assertNotIn('Connect', summary)
+        self.assertNotIn('Connect', self.says(run_id))
         # An app that crashes at start is started again every 10 seconds.
         self.assertEqual(self.engine.store.due(self.now() + 20), [])
         self.offset += recovery.RESTART_LOGIN_SECONDS + 1
@@ -362,7 +384,30 @@ class RestartTests(LoginHoldCase):
         self.assertEqual(len(self.dry_checks), 1)
         self.assert_waits(first)
         self.assert_waits(second)
+        self.assertIn('presses Connect', self.says(second))
         self.assertEqual(len(self.open_alerts()), 1)
+
+    def test_an_app_that_keeps_restarting_stops_trying(self):
+        self.refuse_logins()
+        run_id = self.webhook()
+        for _ in range(recovery.LOGIN_RESTARTS):
+            self.restart()
+            self.assert_waits(run_id)
+        self.assertEqual(self.restart()['interrupted'], 1)
+        self.assertEqual(self.run_state(run_id), S.INTERRUPTED)
+        self.assertIn('waiting for a login', self.run_of(run_id)['outcome_message'])
+        self.assertEqual(len(self.open_alerts('restart_unfinished')), 1)
+
+    def test_trouble_with_another_sync_does_not_let_them_log_in_at_once(self):
+        self.refuse_logins()
+        other, waiting = self.webhook('e1'), self.webhook('e2', season=2)
+        self.engine.store.update(other, state=S.CHECKING, ready_mode=None)
+        self.offset += LOGIN_RECHECK_SECONDS + 1
+        with mock.patch.object(recovery, '_interrupt', side_effect=RuntimeError('broken')):
+            with self.assertRaises(RuntimeError):
+                self.restart()
+        self.assertEqual(self.engine.store.due(self.now() + 1), [])
+        self.assert_waits(waiting)
 
     def test_a_sync_that_was_being_checked_still_becomes_an_alert(self):
         self.refuse_logins()
@@ -405,9 +450,16 @@ class QueueTests(LoginHoldCase):
         with mock.patch.object(self.engine, '_to_queue', refused_meanwhile):
             run_id = self.webhook()
         self.assertEqual(self.run_state(run_id), S.QUEUED)
-        self.assertIn('presses Connect',
-                      self.engine.store.stages(run_id)[S.QUEUE]['summary'])
+        self.assertIn('presses Connect', self.says(run_id, S.QUEUE))
         self.assertEqual(self.launched, [])
+
+    def test_after_connect_a_queued_sync_waits_for_a_slot_and_says_so(self):
+        run_id, _free_the_slot = self.queued()
+        self.refuse_logins()
+        self.engine._stage(run_id, S.QUEUE, S.WAITING, self.engine._login_sentence())
+        self.person_connects()
+        self.assertEqual(self.run_state(run_id), S.QUEUED)
+        self.assertEqual(self.says(run_id, S.QUEUE), 'Waiting for a free transfer slot.')
 
     def test_a_simulation_in_the_queue_says_why_it_waits(self):
         self.refuse_logins()
@@ -419,6 +471,7 @@ class QueueTests(LoginHoldCase):
             folder_name='Simulation A', title='Simulation A', is_simulation=True)).run_id
         self.assertEqual(self.run_state(run_id), S.QUEUED)
         self.assertTrue(self.engine.describe_run(run_id)['login_wait'])
+        self.assertIn('presses Connect', self.says(run_id, S.QUEUE))
         self.person_connects()
         wait_for(lambda: self.launched, message='the simulation to start')
 

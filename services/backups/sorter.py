@@ -245,7 +245,10 @@ class BackupSorter:
         manifest = {
             'version_id': capture.capture_id,
             'kind': capture.kind,
-            'captured_at': capture.captured_at.isoformat().replace('+00:00', 'Z'),
+            # Always with decimals: these are sorted as text, and "05Z" comes after
+            # "05.400Z".
+            'captured_at': capture.captured_at.isoformat(
+                timespec='microseconds').replace('+00:00', 'Z'),
             'reason': capture.reason,
             'origin': capture.origin,
             'run_id': capture.run_id,

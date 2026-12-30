@@ -100,6 +100,8 @@ LOGIN_RECHECK_SECONDS = 30
 #: After Connect the syncs that waited go on this far apart. When the login of a
 #: sync is still refused, the first one finds out and the others do not try.
 LOGIN_SPREAD_SECONDS = 5
+#: In what a sync says while it waits for a login, and what finds it again.
+UNTIL_CONNECT = 'Nothing logs in until someone presses Connect'
 #: What the badge of a sync past its ready check says it waits for.
 WAITS_FOR = {PLAYBACK_MODE: 'Waiting for a viewer', LOGIN_MODE: 'Waiting for a login'}
 #: How often Jellyfin is asked again while someone is watching.
@@ -774,19 +776,22 @@ class SyncEngine:
 
     def _transfer_vanished(self, run: Dict[str, Any]) -> bool:
         """A run waiting on a transfer whose row is gone — deleted from the list."""
-        if run['state'] != S.QUEUED or not run.get('transfer_id') or self.coordinator is None:
+        # A retry that waits for a login has its transfer already, unlike a new sync.
+        if not (run['state'] == S.QUEUED or self._waits_for_login(run)) or \
+                not run.get('transfer_id') or self.coordinator is None:
             return False
         return self.coordinator.transfer_model.get(run['transfer_id']) is None
 
     def _close_orphan(self, run: Dict[str, Any]) -> None:
         """Close a run whose transfer was deleted, so the folder can sync again."""
         run_id = run['run_id']
+        stage = S.QUEUE if run['state'] == S.QUEUED else S.SAFETY
         reason = 'Its transfer was deleted from the transfer list before it started.'
-        self._stage(run_id, S.QUEUE, S.FAILED, reason, level='warning')
-        self._skip_rest(run_id, S.QUEUE, 'Not reached: the transfer was deleted.')
+        self._stage(run_id, stage, S.FAILED, reason, level='warning')
+        self._skip_rest(run_id, stage, 'Not reached: the transfer was deleted.')
         self.store.update_webhooks(run_id, {'status': 'cancelled'},
                                    exclude_status=SETTLED_STATUSES)
-        self._set_state(run_id, S.CANCELLED, S.QUEUE, outcome='cancelled',
+        self._set_state(run_id, S.CANCELLED, stage, outcome='cancelled',
                         outcome_message=reason)
 
     def _announce_held(self, run: Dict[str, Any], media: str) -> None:
@@ -1497,8 +1502,8 @@ class SyncEngine:
         if not held:
             return ('DragonCP tries the login to the remote server again. '
                     'This sync goes on in a moment.')
-        return (f"{held} Nothing logs in until someone presses Connect in "
-                f"Settings → Remote server. This sync then goes on by itself.")
+        return (f"{held} {UNTIL_CONNECT} in Settings → Remote server. This sync then "
+                f"goes on by itself.")
 
     def _hold_for_login(self, run: Dict[str, Any]) -> bool:
         """True when this sync now waits, because the remote server refuses our login.
@@ -1530,16 +1535,38 @@ class SyncEngine:
         for place, run in enumerate(waiting):
             wait = min(place * LOGIN_SPREAD_SECONDS, LOGIN_RECHECK_SECONDS)
             self.store.update(run['run_id'], next_check_at=first + wait)
+        # What they say changes now too: nobody has to press Connect any more.
+        for run in waiting:
+            self._say_login_wait(run['run_id'])
+        for run in self.store.in_states([S.QUEUED]):
+            with self._still(run['run_id'], S.QUEUED) as current:
+                said = current and self.store.stages(run['run_id']).get(S.QUEUE)
+                if said and UNTIL_CONNECT in (said['summary'] or ''):
+                    self._stage(run['run_id'], S.QUEUE, S.WAITING,
+                                'Waiting for a free transfer slot.')
+
+    def _say_login_wait(self, run_id: str, event: bool = False) -> None:
+        """Correct what a sync that waits for a login says, when that has changed."""
+        with self._still(run_id, S.WAITING_STATE) as run:
+            if run is None or not self._waits_for_login(run):
+                return
+            said = (self.store.stages(run_id).get(S.SAFETY) or {}).get('summary')
+            if said != self._login_sentence():
+                self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), event=event)
 
     def _login_step(self, run: Dict[str, Any], now: float) -> bool:
         """One look at a sync that waits for a login. True: on to the dry run."""
         run_id = run['run_id']
         if self._logins_on_hold():
-            # Nothing is told: this can go on for days, every half a minute.
             self.store.update(run_id, next_check_at=now + LOGIN_RECHECK_SECONDS)
+            # Told only when it changed: this can go on for days, every half a minute.
+            self._say_login_wait(run_id, event=True)
             return False
         with self._still(run_id, *READY_CHECK_STATES) as current:
             if current is None:
+                return False
+            if self._transfer_vanished(current):
+                self._close_orphan(current)
                 return False
             self._event(run_id, S.SAFETY, 'The login to the remote server is tried again. '
                                           'Checking the folder.')

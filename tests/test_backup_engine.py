@@ -35,7 +35,7 @@ from services.backup_engine.engine import BackupEngine  # noqa: E402
 from services.backup_engine.intake import NOT_ARRIVED, WATCHED  # noqa: E402
 from services.backups import files as file_facts  # noqa: E402
 from services.backups.files import MANIFEST_NAME  # noqa: E402
-from services.backups.identity import episodes_in_name  # noqa: E402
+from services.backups.identity import episodes_in_name, new_capture_id  # noqa: E402
 from services.backups.layout import BackupPathNotConfigured  # noqa: E402
 from services.backups.service import BackupsService  # noqa: E402
 from services.jellyfin.playback import Verdict  # noqa: E402
@@ -4645,6 +4645,17 @@ class BackupListPagingTests(RoundTwoCase):
         self.assertEqual(self.titles(rest), ['Alpha Show (2020)'])
         self.assertEqual(len(rest['versions']), 2)
         self.assertEqual(self.page(titles_limit=2, titles_offset=4)['versions'], [])
+
+    def test_newest_first_holds_for_a_file_kept_on_the_whole_second(self):
+        second = datetime(2040, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        moments = iter([second, second + timedelta(milliseconds=400)])
+        with patch('services.backups.sorter.new_capture_id',
+                   lambda ref, moment=None: new_capture_id(ref, moment or next(moments))):
+            earlier, later = [self.engine.displace(
+                [touch(os.path.join(self.tv_root, SHOW, SEASON, episode(1, name)))],
+                S.FILE_DELETE, label=SHOW)['versions'][0] for name in ('x', 'y')]
+        self.assertEqual([entry['capture_id'] for entry in self.page(limit=2)['versions']],
+                         [later, earlier])
 
     def test_largest_first_is_sorted_over_everything_not_over_one_page(self):
         answer = self.page(titles_limit=1, sort='size')

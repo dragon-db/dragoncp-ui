@@ -170,7 +170,8 @@ class BackupIndexer:
             'release_year': None,
             'slot_key': None,
             'capture_path': location.relative_path,
-            'captured_at': location.captured_at.isoformat().replace('+00:00', 'Z'),
+            'captured_at': location.captured_at.isoformat(
+                timespec='microseconds').replace('+00:00', 'Z'),
             'source_transfer_id': manifest.get('source_ref') or carried.get('source_transfer_id'),
             'source_ref': location.source_ref,
             'reason': manifest.get('reason') or carried.get('reason') or reason_from(location),

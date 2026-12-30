@@ -115,15 +115,16 @@ already keeps the title in; that rule is in [sync engine](sync-engine.md).
   while Settings says that the login was refused.
 - The logins of syncs already past the look when the first one is refused still
   happen, at most one each. A copy whose turn came just then fails; Retry then waits.
-- After Connect the syncs that waited go on 5 seconds apart (`LOGIN_SPREAD_SECONDS`), so
-  the first one finds out whether a sync's login works. Queued copies start together, as
+- After Connect the syncs that waited go on 5 seconds apart, the last ones together after
+  30 (`LOGIN_SPREAD_SECONDS`), so the first one finds out whether a sync's login works. Queued copies start together, as
   many as there are slots.
 - "Authentication timeout." from paramiko is a server that did not answer in time,
   not a refusal. Filed as one, a slow minute would stop every sync until Connect.
-- The hold is in memory. After a restart the first login is a new try. Queued copies
-  try at once. Syncs that waited try after 30 seconds (`RESTART_LOGIN_SECONDS`), 5
-  seconds apart: an app that crashes at start is started again every 10 seconds, and
-  each of those starts would be one more refused login.
+- The hold is in memory. After a restart the first login is a new try, so restart during
+  a hold only when the login was changed. Queued copies try at once. Syncs that waited
+  try after 30 seconds (`RESTART_LOGIN_SECONDS`), as after Connect, because an app that
+  crashes at start is started again every 10 seconds. After three restarts
+  (`LOGIN_RESTARTS`) the next one closes them with an alert.
 - One attempt on the shared session may offer the server several keys: the
   configured one, then any the Linux user has. Some servers count each as a
   failure.

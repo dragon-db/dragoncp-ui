@@ -101,7 +101,7 @@ export function SyncRow({
             {waitingForLogin && (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-amber-300 uppercase">
                 <IconPlugConnectedX className="size-3" />
-                Login refused
+                Waiting for login
               </span>
             )}
             <RunStateBadge state={run.state} label={run.state_label} className="sm:hidden" />

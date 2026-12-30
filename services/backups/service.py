@@ -102,7 +102,8 @@ class BackupsService:
             'release_year': identity.year if identity else None,
             'slot_key': identity.slot_key if identity else None,
             'capture_path': self.layout.relative(capture.path),
-            'captured_at': capture.captured_at.isoformat().replace('+00:00', 'Z'),
+            'captured_at': capture.captured_at.isoformat(
+                timespec='microseconds').replace('+00:00', 'Z'),
             'source_transfer_id': capture.source_transfer_id,
             'source_ref': parsed[1] if parsed else '',
             'reason': capture.reason,
