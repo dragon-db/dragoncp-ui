@@ -661,62 +661,6 @@ def api_bulk_delete_notifications():
         return jsonify({"status": "error", "message": f"Failed to delete notifications: {str(e)}"}), 500
 
 
-@webhooks_bp.route('/webhook/series/notifications')
-@require_auth
-def api_series_webhook_notifications():
-    """Get series webhook notifications only"""
-    try:
-        status_filter = request.args.get('status')
-        limit = request.args.get('limit', 50, type=int)
-        
-        notifications = transfer_coordinator.series_webhook_model.get_all(
-            media_type_filter='tvshows', 
-            status_filter=status_filter, 
-            limit=limit
-        )
-        
-        return jsonify({
-            "status": "success",
-            "notifications": notifications,
-            "total": len(notifications)
-        })
-        
-    except Exception as e:
-        print(f"❌ Error getting series webhook notifications: {e}")
-        return jsonify({
-            "status": "error",
-            "message": f"Failed to get series notifications: {str(e)}"
-        }), 500
-
-
-@webhooks_bp.route('/webhook/anime/notifications')
-@require_auth
-def api_anime_webhook_notifications():
-    """Get anime webhook notifications only"""
-    try:
-        status_filter = request.args.get('status')
-        limit = request.args.get('limit', 50, type=int)
-        
-        notifications = transfer_coordinator.series_webhook_model.get_all(
-            media_type_filter='anime', 
-            status_filter=status_filter, 
-            limit=limit
-        )
-        
-        return jsonify({
-            "status": "success",
-            "notifications": notifications,
-            "total": len(notifications)
-        })
-        
-    except Exception as e:
-        print(f"❌ Error getting anime webhook notifications: {e}")
-        return jsonify({
-            "status": "error",
-            "message": f"Failed to get anime notifications: {str(e)}"
-        }), 500
-
-
 @webhooks_bp.route('/webhook/notifications/<notification_id>')
 @require_auth
 def api_webhook_notification_details(notification_id):

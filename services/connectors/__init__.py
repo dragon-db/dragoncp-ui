@@ -42,7 +42,6 @@ from services.connectors.service import (
     configure,
     get_service,
     notify,
-    shutdown,
 )
 
 # Last, and after everything it depends on: importing the adapters is what
@@ -65,5 +64,4 @@ __all__ = [
     'configure',
     'get_service',
     'notify',
-    'shutdown',
 ]

@@ -1195,7 +1195,7 @@ class DatabaseManager:
         #   other time here is ISO text.
         # next_check_at is used again after the ready check, while someone watches a file.
         # ready_mode: NULL not decided yet, ask (Sonarr), timer (the fallback wait),
-        #   playback (waits for a viewer).
+        #   playback (waits for a viewer), login (waits until a person connects again).
         # go_now = 1: a person released it, so an automatic sync counts as manual from here.
         # force_safety = 1: a person went on after a stopped safety check.
         # unit_key is the destination folder, spelled as the queue spells it.

@@ -134,8 +134,7 @@ worked out from the folder: here, only in Sonarr or Radarr, or gone.
   are skipped.
 - After putting one show into one folder over SSH, run Scan folders and then Check
   files. Merge in the [file manager](file-manager.md) records both itself.
-- `media_title_season` is not kept up to date: nothing calls
-  `refresh_season_counts`. Do not read it.
+- `media_title_season` is not kept up to date: nothing fills it. Do not read it.
 - `services/library_compare.py` also decides whether a remote file may be deleted
   (remote space). A change here changes what can be deleted there.
 

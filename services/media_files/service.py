@@ -719,16 +719,6 @@ class MediaFilesService:
             log.exception('Saving metadata failed')
             return False
 
-    def file_of(self, path: str) -> Optional[Dict[str, Any]]:
-        """The row for an absolute path, with its history."""
-        where = self.locate(path)
-        if where is None:
-            return None
-        row = self.store.get_by_path(*where)
-        if row is None:
-            return None
-        return {'file': row, 'events': self.store.events(row['id'])}
-
     # -- still named TBA --------------------------------------------------------------
 
     def named_tba(self, media_type: str) -> Optional[Dict[str, Dict[str, Any]]]:

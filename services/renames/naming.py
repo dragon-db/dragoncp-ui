@@ -19,7 +19,6 @@ the names it has and the names its rename preview would give: all 891 agreed.
 
 import os
 import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -223,8 +222,3 @@ def sidecars(video_name: str, new_video_name: str,
                 and sibling[len(old_stem)] in '.-':
             out.append((sibling, new_stem + sibling[len(old_stem):]))
     return out
-
-
-def normalise_unicode(name: str) -> str:
-    """NFC, so the same name typed two ways compares equal."""
-    return unicodedata.normalize('NFC', name or '')

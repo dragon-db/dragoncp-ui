@@ -176,15 +176,6 @@ def api_remote_space_delete():
     return _answer(start)
 
 
-@remote_space_bp.route('/remote-space/jobs/latest')
-@require_auth
-def api_remote_space_latest_job():
-    problem = _guard()
-    if problem:
-        return problem
-    return _answer(lambda: {'job': _service.latest_job()})
-
-
 @remote_space_bp.route('/remote-space/jobs/<job_id>')
 @require_auth
 def api_remote_space_job(job_id):

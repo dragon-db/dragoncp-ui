@@ -129,9 +129,6 @@ class Inventory:
             if e.series == series and e.season_folder == season_folder
         ]
 
-    def media_count(self) -> int:
-        return sum(1 for e in self.files if e.is_media)
-
     def total_bytes(self) -> int:
         return sum(e.size for e in self.files if e.is_media)
 

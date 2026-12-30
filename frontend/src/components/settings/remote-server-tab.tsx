@@ -57,8 +57,9 @@ function sessionState(session: ExploreSession | undefined): {
       title: "The remote server refused the login",
       detail: (
         <>
-          {error}. Automatic connecting is paused so repeated tries cannot get this address blocked.
-          Check the login in the environment file, then press Connect.
+          {error}. Nothing logs in and new syncs wait, so that repeated tries cannot get this
+          address blocked. Check the login in the environment file (a change there needs a restart),
+          then press Connect.
         </>
       ),
     };
@@ -165,7 +166,7 @@ function ConnectionSection() {
             <Button
               className={TAP_BUTTON}
               onClick={runConnect}
-              disabled={connect.isPending || waiting}
+              disabled={connect.isPending || waiting || sessionQuery.isPending}
             >
               {connect.isPending ? (
                 <IconLoader2 className="size-4 animate-spin" />

@@ -60,8 +60,6 @@ from services.storage.service import format_size
 
 log = logging.getLogger('dragoncp.remote_space')
 
-STEPS = ('Checking both disks again', 'Unmonitoring', 'Deleting', 'Confirming it is gone',
-         'Removing its downloads')
 MAX_ITEMS = 60
 LIST_TTL_SECONDS = 120
 READ_WORKERS = 4
@@ -1060,9 +1058,6 @@ class RemoteSpace:
 
     def job(self, job_id: str) -> Optional[Dict[str, Any]]:
         return self.store.get_job(job_id)
-
-    def latest_job(self) -> Optional[Dict[str, Any]]:
-        return self.store.latest_job()
 
     def start(self, keys: List[str], typed: Optional[Dict[str, Any]] = None,
               seen: Optional[Dict[str, Any]] = None,

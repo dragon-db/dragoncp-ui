@@ -149,7 +149,7 @@ function StageFacts({
   if (stage.id === "identify" && stage.status !== "pending") {
     return (
       <div className="grid gap-3 sm:grid-cols-2">
-        <PathBlock label="From (media server)" value={run.source_path ?? undefined} />
+        <PathBlock label="From (remote server)" value={run.source_path ?? undefined} />
         <PathBlock label="To (this disk)" value={run.dest_path ?? undefined} />
       </div>
     );

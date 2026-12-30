@@ -48,12 +48,6 @@ export const sevText: Record<Severity, string> = {
   crit: "text-rose-400",
 };
 
-export const sevDot: Record<Severity, string> = {
-  ok: "bg-brand-hover",
-  warn: "bg-amber-400",
-  crit: "bg-rose-400",
-};
-
 // One copy of the size words, kept where `npm test` can load it.
 export { formatSize } from "@/lib/units";
 

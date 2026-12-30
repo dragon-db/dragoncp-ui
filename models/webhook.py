@@ -170,17 +170,6 @@ class WebhookNotification:
             ''', (notification_id,))
             conn.commit()
             return cursor.rowcount > 0
-    
-    def cleanup_old_notifications(self, days: int = 30) -> int:
-        """Clean up old processed notifications"""
-        with self.db.get_connection() as conn:
-            cursor = conn.execute('''
-                DELETE FROM radarr_webhook 
-                WHERE status IN ('completed', 'failed')
-                AND datetime(created_at) < datetime('now', '-{} days')
-            '''.format(days))
-            conn.commit()
-            return cursor.rowcount
 
 
 class SeriesWebhookNotification:
@@ -375,182 +364,7 @@ class SeriesWebhookNotification:
             ''', (notification_id,))
             conn.commit()
             return cursor.rowcount > 0
-    
-    def cleanup_old_notifications(self, days: int = 30) -> int:
-        """Clean up old processed notifications"""
-        with self.db.get_connection() as conn:
-            cursor = conn.execute('''
-                DELETE FROM sonarr_webhook 
-                WHERE status IN ('completed', 'failed') 
-                AND created_at < datetime('now', '-{} days')
-            '''.format(days))
-            conn.commit()
-            return cursor.rowcount
-    
-    def mark_same_path_notifications_as_syncing(self, season_path: str, transfer_id: str) -> int:
-        """
-        Mark all READY_FOR_TRANSFER notifications with same season_path as SYNCING
-        
-        This ensures that when a transfer starts for a season folder, ALL notifications
-        for that same destination path are marked as SYNCING together (since rsync
-        syncs the entire season folder, all episodes get transferred together).
-        
-        Args:
-            season_path: The season destination path (e.g., "/path/to/Series/Season 01")
-            transfer_id: The transfer ID to associate with these notifications
-            
-        Returns:
-            Count of notifications marked as SYNCING
-        """
-        try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute('''
-                    UPDATE sonarr_webhook 
-                    SET status = 'syncing', 
-                        transfer_id = ?,
-                        completed_at = CURRENT_TIMESTAMP,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE status = 'READY_FOR_TRANSFER'
-                    AND season_path = ?
-                ''', (transfer_id, season_path))
-                conn.commit()
-                updated_count = cursor.rowcount
-                
-                if updated_count > 0:
-                    print(f"✅ Marked {updated_count} READY_FOR_TRANSFER notification(s) as SYNCING for path: {season_path}")
-                
-                return updated_count
-        except Exception as e:
-            print(f"❌ Error marking same-path notifications as syncing: {e}")
-            import traceback
-            traceback.print_exc()
-            return 0
-    
-    def mark_same_path_notifications_as_queued(self, season_path: str, queue_type: str) -> int:
-        """
-        Mark all READY_FOR_TRANSFER notifications with same season_path as QUEUED
-        
-        Args:
-            season_path: The season destination path
-            queue_type: Either 'QUEUED_SLOT' or 'QUEUED_PATH'
-            
-        Returns:
-            Count of notifications marked as queued
-        """
-        if queue_type not in ['QUEUED_SLOT', 'QUEUED_PATH']:
-            print(f"❌ Invalid queue_type: {queue_type}. Must be QUEUED_SLOT or QUEUED_PATH")
-            return 0
-            
-        try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute('''
-                    UPDATE sonarr_webhook 
-                    SET status = ?,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE status = 'READY_FOR_TRANSFER'
-                    AND season_path = ?
-                ''', (queue_type, season_path))
-                conn.commit()
-                updated_count = cursor.rowcount
-                
-                if updated_count > 0:
-                    print(f"✅ Marked {updated_count} READY_FOR_TRANSFER notification(s) as {queue_type} for path: {season_path}")
-                
-                return updated_count
-        except Exception as e:
-            print(f"❌ Error marking same-path notifications as queued: {e}")
-            import traceback
-            traceback.print_exc()
-            return 0
-    
-    def get_notifications_by_season_path(self, season_path: str, status_filter: str = None) -> List[Dict]:
-        """
-        Get all notifications for a specific season path, optionally filtered by status
-        
-        Args:
-            season_path: The season destination path
-            status_filter: Optional status to filter by
-            
-        Returns:
-            List of notification dictionaries
-        """
-        try:
-            with self.db.get_connection() as conn:
-                if status_filter:
-                    cursor = conn.execute('''
-                        SELECT * FROM sonarr_webhook
-                        WHERE season_path = ? AND status = ?
-                        ORDER BY created_at ASC
-                    ''', (season_path, status_filter))
-                else:
-                    cursor = conn.execute('''
-                        SELECT * FROM sonarr_webhook
-                        WHERE season_path = ?
-                        ORDER BY created_at ASC
-                    ''', (season_path,))
-                
-                notifications = []
-                for row in cursor.fetchall():
-                    notification = dict(row)
-                    # Parse JSON fields
-                    for json_field in ['tags', 'episodes', 'episode_files']:
-                        try:
-                            notification[json_field] = json.loads(notification.get(json_field, '[]'))
-                        except json.JSONDecodeError:
-                            notification[json_field] = []
-                    notifications.append(notification)
-                
-                return notifications
-        except Exception as e:
-            print(f"❌ Error getting notifications by season path: {e}")
-            return []
-    
-    def link_notifications_to_transfer(self, notification_ids: List[str], transfer_id: str) -> int:
-        """
-        Link multiple notifications to the same transfer_id
-        
-        This is used when batching multiple episode notifications into a single transfer.
-        All notifications in the batch should be linked to the same transfer_id so they
-        can be updated together as the transfer progresses.
-        
-        Args:
-            notification_ids: List of notification IDs to link
-            transfer_id: The transfer ID to link them to
-            
-        Returns:
-            Count of notifications linked
-        """
-        if not notification_ids or not transfer_id:
-            return 0
-        
-        try:
-            with self.db.get_connection() as conn:
-                # Use IN clause to update all notifications at once
-                placeholders = ','.join('?' * len(notification_ids))
-                query = f'''
-                    UPDATE sonarr_webhook
-                    SET transfer_id = ?,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE notification_id IN ({placeholders})
-                '''
-                
-                params = [transfer_id] + notification_ids
-                cursor = conn.execute(query, params)
-                conn.commit()
-                
-                updated_count = cursor.rowcount
-                if updated_count > 0:
-                    print(f"✅ Linked {updated_count} notification(s) to transfer {transfer_id}")
-                    for notif_id in notification_ids:
-                        print(f"   - {notif_id}")
-                
-                return updated_count
-        except Exception as e:
-            print(f"❌ Error linking notifications to transfer: {e}")
-            import traceback
-            traceback.print_exc()
-            return 0
-    
+
     def update_notifications_by_transfer_id(self, transfer_id: str, updates: Dict) -> int:
         """
         Update all notifications linked to a specific transfer_id
@@ -836,17 +650,6 @@ class RenameNotification:
             ''', (notification_id,))
             conn.commit()
             return cursor.rowcount > 0
-    
-    def cleanup_old_notifications(self, days: int = 30) -> int:
-        """Clean up old processed notifications"""
-        with self.db.get_connection() as conn:
-            cursor = conn.execute('''
-                DELETE FROM rename_webhook 
-                WHERE status IN ('completed', 'partial', 'failed')
-                AND created_at < datetime('now', '-{} days')
-            '''.format(days))
-            conn.commit()
-            return cursor.rowcount
 
 
 

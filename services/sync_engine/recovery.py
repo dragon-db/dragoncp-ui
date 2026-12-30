@@ -9,7 +9,8 @@ an admin decides: Sync now, Mark as done, Mark as wrong, or Dismiss.
 
 What carries on by itself, because it already did before the engine existed:
 a transfer still in the queue (the queue restores its own state), and a copy
-whose rsync survived the restart (DragonCP reattaches to it).
+whose rsync survived the restart (DragonCP reattaches to it). And a sync that
+waited for a login (operator, 2026-12-30): a new login works only after a restart.
 """
 
 import logging
@@ -29,6 +30,9 @@ LOOKBACK_DAYS = 7
 
 RESTART_REASON = 'DragonCP restarted before this was synced'
 
+#: How long after a restart the first sync that waited for a login tries it.
+RESTART_LOGIN_SECONDS = 30
+
 
 def _keep_what_it_replaced(engine, transfer_id: str, status: str) -> None:
     """
@@ -47,12 +51,21 @@ def _keep_what_it_replaced(engine, transfer_id: str, status: str) -> None:
 def recover_after_restart(engine) -> Dict[str, int]:
     """Look at every unfinished run once, at start-up. Returns what it found."""
     found = {'interrupted': 0, 'still_queued': 0, 'reattached': 0,
-             'finished_while_down': 0, 'legacy_alerts': 0}
+             'finished_while_down': 0, 'legacy_alerts': 0, 'waiting_for_login': 0}
     store = engine.store
 
     for run in store.in_states([S.WAITING_STATE, S.CHECKING]):
+        if engine._waits_for_login(run):
+            engine._stage(run['run_id'], S.SAFETY, S.WAITING,
+                          f"DragonCP restarted. {engine._login_sentence()}")
+            found['waiting_for_login'] += 1
+            continue
         _interrupt(engine, run)
         found['interrupted'] += 1
+    if found['waiting_for_login']:
+        # Not at once: systemd starts a crashing app every 10 seconds, and that
+        # must not become a refused login every 10 seconds.
+        engine.on_logins_work(after=RESTART_LOGIN_SECONDS)
 
     requeue = False
     for run in store.in_states([S.QUEUED]):
@@ -153,6 +166,8 @@ def _interrupt(engine, run: Dict[str, Any]) -> None:
         S.TRANSFERRING: 'copying',
         S.FINISHING: 'finishing',
     }.get(run['state'], 'working')
+    if run['state'] == S.WAITING_STATE and run.get('ready_mode') == 'playback':
+        doing = 'waiting for playback to end'
     engine._stage(run_id, stage, S.FAILED,
                   f"DragonCP restarted while this was {doing}. Nothing restarts by "
                   f"itself — see the alert in Notifications.", level='warning')

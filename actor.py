@@ -96,18 +96,11 @@ def automated_actor(name: str) -> Actor:
 # Every background entry point in the application should identify as one of
 # these rather than inventing a name at the call site.
 
-AUTO_SYNC_SCHEDULER = automated_actor('auto-sync')
 AUTO_WEBHOOK_MOVIES = automated_actor('webhook-movies')
 AUTO_WEBHOOK_SERIES = automated_actor('webhook-series')
 AUTO_WEBHOOK_ANIME = automated_actor('webhook-anime')
 AUTO_WEBHOOK_RENAME = automated_actor('webhook-rename')
 AUTO_RETENTION = automated_actor('retention')
-#: The library sweep — the safety net under the webhook. Named apart from
-#: `auto-sync` on purpose: a transfer this started means a notification was
-#: never received, which is a different thing to know than "a webhook arrived
-#: and the batch window closed", and the Activity screen should be able to
-#: separate them without reading the summary text.
-AUTO_LIBRARY_SWEEP = automated_actor('library-sweep')
 #: The scheduled auto-scanner, which replaced the sweep in 2.3.0. A sync it
 #: starts means the service imported something no webhook delivered.
 AUTO_SCANNER = automated_actor('auto-scanner')
@@ -129,21 +122,6 @@ AUTO_BACKUP = automated_actor('backup')
 
 SYSTEM_ACTOR = Actor(kind=ACTOR_SYSTEM, name=ACTOR_SYSTEM)
 
-#: Lookup for turning a stored name back into an actor.
-NAMED_AUTOMATION = {
-    actor.name: actor
-    for actor in (
-        AUTO_SYNC_SCHEDULER,
-        AUTO_WEBHOOK_MOVIES,
-        AUTO_WEBHOOK_SERIES,
-        AUTO_WEBHOOK_ANIME,
-        AUTO_WEBHOOK_RENAME,
-        AUTO_RETENTION,
-        AUTO_LIBRARY_SWEEP,
-        AUTO_SCANNER,
-    )
-}
-
 
 def webhook_actor(media_type: str) -> Actor:
     """The automated actor for a download-manager webhook of the given kind."""
@@ -164,7 +142,7 @@ def acting_as(actor: Actor):
     says who it is once and everything underneath is attributed to it without
     having to pass an actor down through every call:
 
-        with acting_as(AUTO_SYNC_SCHEDULER):
+        with acting_as(AUTO_SCANNER):
             coordinator.start_transfer(...)
 
     Nests correctly, and restores the previous actor on the way out.

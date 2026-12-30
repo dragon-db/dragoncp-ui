@@ -13,7 +13,7 @@ both listed here, so `uninstall` is a complete statement rather than a guess.
 """
 
 import posixpath
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 #: Everything this application installs lives under the remote user's home.
 REMOTE_DIR = '.dragoncp'
@@ -40,15 +40,6 @@ MODULES: Tuple[Tuple[str, str], ...] = (
     ('tvshows', 'TVSHOW_PATH'),
     ('anime', 'ANIME_PATH'),
 )
-
-#: The media type the rest of the application uses -> the published library.
-#: These already agree today; the mapping is written down so a future rename of
-#: either one is a single edit rather than a hunt.
-MEDIA_TYPE_TO_MODULE: Dict[str, str] = {
-    'movies': 'movies',
-    'tvshows': 'tvshows',
-    'anime': 'anime',
-}
 
 
 def remote_dir(home: str) -> str:

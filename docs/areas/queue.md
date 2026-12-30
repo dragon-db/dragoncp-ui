@@ -47,6 +47,10 @@ Folder locks and running slots are in memory, in one process. The rows in
 8. A copy the queue lets through but that cannot start closes its own sync before
    the folder is freed. No watcher runs for it, so the sync once stayed "Queued" for
    good. (`test_the_sync_is_told_before_its_folder_is_freed`)
+9. While the remote server refuses our login there is no slot at all: each start
+   would be one more refused login. A simulation waits too, though it never logs in.
+   Connect starts what waits.
+   (`test_a_queued_copy_does_not_start_until_someone_connects`)
 
 ## Decisions
 
@@ -92,11 +96,13 @@ Folder locks and running slots are in memory, in one process. The rows in
   agree.
 - A `pending` row is between the queue and rsync, and the rebuild at start does not
   see it. Recovery puts it back and rebuilds once more.
-- `QueueManager` cannot read a setting: it only has the callable `fast_route_on`,
-  which the coordinator gives it. And saving a setting (`api_config` in `app.py`)
+- `QueueManager` cannot read a setting: it only has the callables `fast_route_on` and
+  `logins_on_hold`, which the coordinator gives it. And saving a setting (`api_config` in `app.py`)
   runs nothing afterwards. If a setting can raise the limit, pass it in the same way
   and call `promote_waiting` when it is saved, or queued copies wait for the next
   one to end.
+- The Transfers page reads a limit of 0 slots as "login refused". Another reason for
+  0 needs its own words there.
 - An arrival that reads "waiting" on the Webhooks page is usually not in this
   queue. That is the webhook's own status; see the sync engine's traps.
 
@@ -112,5 +118,5 @@ Folder locks and running slots are in memory, in one process. The rows in
 ## Proof
 
 `tests/test_route_aware_slots.py`, `tests/test_pause_resume.py`,
-`tests/test_queued_start_failures.py`, and `QueueOverlapTests` in
+`tests/test_queued_start_failures.py`, `tests/test_login_hold.py`, and `QueueOverlapTests` in
 `tests/test_sync_engine.py`.

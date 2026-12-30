@@ -37,7 +37,7 @@ from actor import (
     ACTOR_AUTOMATED,
     ACTOR_SYSTEM,
     AUTO_RETENTION,
-    AUTO_SYNC_SCHEDULER,
+    AUTO_SCANNER,
     SYSTEM_ACTOR,
     acting_as,
     admin_actor,
@@ -77,12 +77,12 @@ class ActivityTestCase(unittest.TestCase):
 
 class ActorResolutionTests(ActivityTestCase):
     def test_a_declared_automation_is_recorded_as_automation(self):
-        with acting_as(AUTO_SYNC_SCHEDULER):
+        with acting_as(AUTO_SCANNER):
             activity_log.record('transfer.start', 'Started a scheduled sync')
 
         entry = self.only()
         self.assertEqual(entry['actor_kind'], ACTOR_AUTOMATED)
-        self.assertEqual(entry['actor_name'], 'auto-sync')
+        self.assertEqual(entry['actor_name'], 'auto-scanner')
         self.assertIsNone(entry['actor_account_id'])
 
     def test_with_nobody_declared_the_entry_says_system_not_a_person(self):
@@ -102,11 +102,11 @@ class ActorResolutionTests(ActivityTestCase):
 
     def test_declarations_nest_and_unwind(self):
         self.assertIs(current_actor(), SYSTEM_ACTOR)
-        with acting_as(AUTO_SYNC_SCHEDULER):
-            self.assertEqual(current_actor().name, 'auto-sync')
+        with acting_as(AUTO_SCANNER):
+            self.assertEqual(current_actor().name, 'auto-scanner')
             with acting_as(AUTO_RETENTION):
                 self.assertEqual(current_actor().name, 'retention')
-            self.assertEqual(current_actor().name, 'auto-sync')
+            self.assertEqual(current_actor().name, 'auto-scanner')
         self.assertIs(current_actor(), SYSTEM_ACTOR)
 
     def test_a_declaration_is_unwound_even_when_the_work_raises(self):
@@ -258,11 +258,11 @@ class TransferOwnershipTests(ActivityTestCase):
         return self.transfers.get(transfer_id)
 
     def test_a_run_started_by_automation_says_so(self):
-        with acting_as(AUTO_SYNC_SCHEDULER):
+        with acting_as(AUTO_SCANNER):
             row = self.make('transfer_auto')
 
         self.assertEqual(row['started_by_kind'], ACTOR_AUTOMATED)
-        self.assertEqual(row['started_by_name'], 'auto-sync')
+        self.assertEqual(row['started_by_name'], 'auto-scanner')
         self.assertIsNone(row['started_by_account_id'])
 
     def test_a_run_can_name_its_starter_explicitly(self):
@@ -280,12 +280,12 @@ class TransferOwnershipTests(ActivityTestCase):
         self.assertIsNotNone(row['started_by_name'])
 
     def test_ownership_comes_back_in_listings(self):
-        with acting_as(AUTO_SYNC_SCHEDULER):
+        with acting_as(AUTO_SCANNER):
             self.make('transfer_listed')
 
         listed = [t for t in self.transfers.get_all(include_logs=False)
                   if t['transfer_id'] == 'transfer_listed']
-        self.assertEqual(listed[0]['started_by_name'], 'auto-sync')
+        self.assertEqual(listed[0]['started_by_name'], 'auto-scanner')
 
 
 class QueryTests(ActivityTestCase):
@@ -300,7 +300,7 @@ class QueryTests(ActivityTestCase):
         with acting_as(AUTO_RETENTION):
             activity_log.record('backup.retention_apply', 'Retention removed 2 old version(s)',
                                 target_type='backup_capture')
-        with acting_as(AUTO_SYNC_SCHEDULER):
+        with acting_as(AUTO_SCANNER):
             activity_log.record('transfer.start', 'Started a scheduled sync',
                                 target_type='transfer', target_id='transfer_1')
 

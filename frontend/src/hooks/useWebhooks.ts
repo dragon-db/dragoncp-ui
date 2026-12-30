@@ -196,20 +196,6 @@ export function useVerifyRenameNotification() {
   });
 }
 
-export function useWebhookNotificationDetails(notificationId: string) {
-  return useQuery({
-    queryKey: ["webhooks", "notification", notificationId],
-    queryFn: async () => {
-      const response = await api.get<{
-        status: string;
-        notification: WebhookNotification;
-      }>(`/webhook/notifications/${notificationId}`);
-      return response.data;
-    },
-    enabled: !!notificationId,
-  });
-}
-
 /** What Sonarr or Radarr sent, for an arrival or for a rename. */
 export function useWebhookNotificationJson(
   notificationId: string,

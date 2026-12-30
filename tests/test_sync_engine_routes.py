@@ -148,21 +148,6 @@ class PipelineRouteTests(RouteTestCase):
 
     def test_an_unknown_run_is_404(self):
         self.assertEqual(self.client.get('/api/sync/runs/run_nothing').status_code, 404)
-        self.assertEqual(self.client.get('/api/sync/runs/run_nothing/events').status_code, 404)
-
-    def test_log_lines_can_be_read_after_an_id_and_by_stage(self):
-        run_id = self.waiting_run()
-        self.sonarr(self.series_webhook('e2', 2))
-        events = self.client.get(f'/api/sync/runs/{run_id}/events').get_json()['events']
-        self.assertTrue(events)
-        last = events[-1]['id']
-        self.assertEqual(
-            self.client.get(f'/api/sync/runs/{run_id}/events?after={last}').get_json()['events'],
-            [])
-        batch_only = self.client.get(
-            f'/api/sync/runs/{run_id}/events?stage={S.BATCH}').get_json()['events']
-        self.assertTrue(batch_only)
-        self.assertTrue(all(e['stage'] == S.BATCH for e in batch_only))
 
     def test_a_webhook_or_a_transfer_leads_to_its_run(self):
         run_id = self.waiting_run()

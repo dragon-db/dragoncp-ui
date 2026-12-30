@@ -72,9 +72,6 @@ PLANS_DIR = '.explore-plans'
 # Where Edit tracks writes a new file before it takes the original's place.
 TRACK_EDITS_DIR = '.track-edits'
 
-# Directories the tree scan must never descend into or treat as content.
-RESERVED_TOP_LEVEL = frozenset({STAGING_DIR, UNSORTED_DIR})
-
 _SLOT_FOLDER_RE = re.compile(r'^S(\d{2,4})E(\d{2,4})$')
 
 
@@ -326,18 +323,6 @@ class BackupLayout:
 
     def unsorted_root(self) -> str:
         return self._within(os.path.join(self.base(), UNSORTED_DIR))
-
-    def unsorted_dir(self, capture_id: str) -> str:
-        """
-        Anything the parser could not identify.
-
-        Nothing is ever discarded for being unrecognised. The file keeps the
-        relative path it had, so it is recoverable by hand today and can be
-        re-sorted later when the parser improves.
-        """
-        if not validate_path_component(capture_id):
-            raise PathTraversalError(f"Unsafe capture id: {capture_id!r}")
-        return self._within(os.path.join(self.base(), UNSORTED_DIR, capture_id))
 
     def relative(self, path: str) -> str:
         """A path inside the tree, expressed relative to BACKUP_PATH."""

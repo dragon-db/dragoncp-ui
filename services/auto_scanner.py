@@ -209,11 +209,6 @@ class AutoScanner:
         self._last[source] = result
         return result
 
-    def last_scan(self, source: Optional[str] = None) -> Dict[str, Any]:
-        if source:
-            return dict(self._last.get(source) or {})
-        return {k: dict(v) for k, v in self._last.items()}
-
     def _scan(self, source: str) -> Dict[str, Any]:
         name = source.title()
         started = utc_now()

@@ -587,18 +587,3 @@ class MediaFileStore:
         except sqlite3.Error as exc:
             print(f"⚠️  media_file metadata not saved: {exc}")
             return False
-
-    def refresh_stamp(self, media_file_id: int, facts: Dict[str, Any]) -> None:
-        """Fill fingerprints on an unchanged file (a reading, not a change: no history line)."""
-        facts = {k: v for k, v in facts.items() if k in ('quick_hash', 'segment_uid', 'inode',
-                                                         'device', 'last_checked_at')}
-        if not facts:
-            return
-        try:
-            with self.db.get_connection() as conn:
-                sets = ', '.join(f'{k} = ?' for k in facts)
-                conn.execute(f'UPDATE media_file SET {sets} WHERE id = ?',
-                             (*facts.values(), media_file_id))
-                conn.commit()
-        except sqlite3.Error as exc:
-            print(f"⚠️  media_file stamp not saved: {exc}")

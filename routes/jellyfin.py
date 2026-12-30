@@ -49,19 +49,6 @@ def api_now_playing():
     return jsonify({'success': True, **snapshot})
 
 
-@jellyfin_bp.route('/jellyfin/library-scan')
-@require_auth
-def api_library_scan():
-    """Which Jellyfin library is scanned for each of DragonCP's library folders."""
-    if _refresh is None:
-        return _unavailable()
-    try:
-        return jsonify({'success': True, **_refresh.matches()})
-    except Exception:  # noqa: BLE001
-        logger.exception('Pairing Jellyfin libraries with folders failed')
-        return jsonify({'success': False, 'error': 'Could not read Jellyfin\'s libraries'}), 500
-
-
 @jellyfin_bp.route('/jellyfin/plays')
 @require_auth
 def api_plays():

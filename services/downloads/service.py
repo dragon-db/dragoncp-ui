@@ -66,7 +66,6 @@ TELL_AFTER = timedelta(minutes=30)
 #: A summary older than this no longer stands in for the disk.
 SUMMARY_FOR = timedelta(hours=24)
 
-STEPS = ('Checking it again', 'Removing', 'Confirming it is gone')
 MAX_ITEMS = 100
 LIST_TTL_SECONDS = 120
 RUN_READ_SECONDS = 15

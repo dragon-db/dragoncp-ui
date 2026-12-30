@@ -247,6 +247,13 @@ CATALOGUE: Tuple[EventType, ...] = (
         WARNING,
     ),
     EventType(
+        'remote.login_refused', 'Remote server refused the login',
+        'The remote server refused DragonCP’s login, or its host key changed. '
+        'Nothing logs in and new syncs wait until someone presses Connect in '
+        'Settings → Remote server. One message while the alert is open.',
+        FAILURE,
+    ),
+    EventType(
         'scheduler.failing', 'Background job failing',
         'A scheduled background job failed several times in a row.',
         WARNING,

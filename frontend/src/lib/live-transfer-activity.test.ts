@@ -161,6 +161,23 @@ test("uses warn tone when items are only paused, queued, waiting, or held", () =
   assert.equal(compactNavbarReadout(summary), "Viewer wait");
 });
 
+test("a sync that waits for a login says so, waiting or queued", () => {
+  const waiting = makeRun({
+    run_id: "run_login",
+    transfer_id: null,
+    state: "waiting",
+    current_stage: "safety",
+    login_wait: true,
+  });
+  const alone = mergeLiveActivity([], [waiting]);
+  assert.equal(alone.items[0].phaseLabel, "Waiting for login");
+  assert.equal(compactNavbarReadout(alone), "Login wait");
+
+  const queued = makeRun({ state: "queued", current_stage: "queue", login_wait: true });
+  const transfer = makeTransfer({ id: "tr_1", status: "queued", sync_run_id: "run_1" });
+  assert.equal(mergeLiveActivity([transfer], [queued]).items[0].phaseLabel, "Waiting for login");
+});
+
 test("sorts transferring > finishing > checking > paused > queued > waiting > held", () => {
   const summary = mergeLiveActivity(
     [

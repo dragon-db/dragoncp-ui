@@ -22,7 +22,7 @@ Adding a setting means adding one row here. Nothing else needs to know where a
 value lives — `SettingsService.get()` answers that from this table.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 ENV = 'env'
@@ -45,7 +45,6 @@ class Setting:
     #: ENV settings that are secrets are never sent to the client at all, not
     #: even redacted, because there is nothing a reader could do with them.
     hidden: bool = False
-    aliases: Tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def editable(self) -> bool:
@@ -292,13 +291,6 @@ _DB_SETTINGS: List[Setting] = [
 
 SETTINGS: Tuple[Setting, ...] = tuple(_ENV_SETTINGS + _DB_SETTINGS)
 BY_KEY: Dict[str, Setting] = {s.key: s for s in SETTINGS}
-
-#: Keys an operator may write. Everything else is refused, by key, at the route.
-EDITABLE_KEYS: Tuple[str, ...] = tuple(s.key for s in SETTINGS if s.editable)
-
-#: Keys that used to be settable through the removed session store and are now
-#: read-only. Named so the API can say *why* rather than just refusing.
-ENV_ONLY_KEYS: Tuple[str, ...] = tuple(s.key for s in SETTINGS if not s.editable)
 
 GROUPS: Tuple[Tuple[str, str], ...] = (
     ('remote', 'Remote host'),

@@ -18,34 +18,6 @@ from typing import Dict, List, Optional
 PLAN_TTL_MINUTES = 15
 
 
-def _capture_display(capture: Dict) -> str:
-    """'Example Show — S01E02', or 'Example Film (2024)'."""
-    title = capture.get('title') or ''
-    if capture.get('library') == 'movies':
-        year = capture.get('release_year')
-        return f"{title} ({year})" if year else title
-    season, episode = capture.get('season_number'), capture.get('episode_number')
-    if season is None or episode is None:
-        return title
-    return f"{title} — S{season:02d}E{episode:02d}"
-
-
-def _as_int(value) -> Optional[int]:
-    """`context_season` is stored zero-padded and as text: '03', not 3."""
-    if value is None or value == '':
-        return None
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def _episode_code(season: Optional[int], episode: Optional[int]) -> Optional[str]:
-    if season is None or episode is None:
-        return None
-    return f"S{season:02d}E{episode:02d}"
-
-
 class ExploreStore:
     def __init__(self, db_manager):
         self.db = db_manager

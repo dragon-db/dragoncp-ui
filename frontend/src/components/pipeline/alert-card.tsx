@@ -193,6 +193,17 @@ export function AlertCard({ alert, showRunLink = true }: { alert: Alert; showRun
               );
             })}
 
+          {open && alert.kind === "login_refused" && (
+            <Link
+              to="/settings"
+              search={{ tab: "remote" }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-brand-hover hover:underline"
+            >
+              Open Settings
+              <IconArrowRight className="size-3.5" />
+            </Link>
+          )}
+
           {explore && (
             <Link
               to="/media/$type"

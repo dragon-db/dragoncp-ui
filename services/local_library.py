@@ -387,21 +387,6 @@ class LocalLibrary:
             pass
         return names, below
 
-    @staticmethod
-    def _media_names(path: str) -> List[str]:
-        names: List[str] = []
-        try:
-            for child in os.scandir(path):
-                if child.is_file() and _is_media(child.name):
-                    names.append(child.name)
-        except OSError:
-            pass
-        return names
-
-    @staticmethod
-    def _count_media(path: str) -> int:
-        return len(LocalLibrary._media_names(path))
-
     def files_of(self, record: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """Every media file of one title folder, read fresh, with sizes.
 

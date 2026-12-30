@@ -306,24 +306,31 @@ export function getSocket(): Socket | null {
   return socket;
 }
 
+/**
+ * The sign-in was renewed: tell the live connection, if there is one.
+ *
+ * Never opens a connection. Live updates are the admin's switch, and this runs
+ * on every renewal. A connection that is switched off only gets the new token
+ * for the next time: an `emit` on it would be kept and sent much later, with a
+ * token that is old by then.
+ */
 export function reAuthenticateSocket(): void {
   const token = useAuthStore.getState().token;
+  if (!socket || !token) return;
 
-  if (socket && token) {
-    giveToken(socket, token);
-    socket.emit("authenticate", { token }, (response?: { success: boolean; message?: string }) => {
-      if (response?.success) {
-        console.log("🔄 Socket re-authenticated");
-      } else {
-        const message = response?.message ?? "No response from server";
-        console.error("🔒 Socket re-authentication failed:", message);
-        socket?.disconnect();
-        connectSocket();
-      }
-    });
-  } else if (token) {
-    connectSocket();
-  }
+  giveToken(socket, token);
+  if (!socket.connected) return;
+
+  socket.emit("authenticate", { token }, (response?: { success: boolean; message?: string }) => {
+    if (response?.success) {
+      console.log("🔄 Socket re-authenticated");
+    } else {
+      const message = response?.message ?? "No response from server";
+      console.error("🔒 Socket re-authentication failed:", message);
+      socket?.disconnect();
+      connectSocket();
+    }
+  });
 }
 
 // Typed event listeners
@@ -433,8 +440,4 @@ export function sendActivityPing(): void {
   if (socket?.connected) {
     socket.emit("activity");
   }
-}
-
-export function isSocketConnected(): boolean {
-  return Boolean(socket?.connected);
 }

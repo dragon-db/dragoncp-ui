@@ -89,15 +89,6 @@ DURATION_TOLERANCE = 1.5
 #: Rough rewrite speed, for the estimate the preview shows (bytes/second).
 REWRITE_SPEED = 150 * 1000 * 1000
 
-DEFAULT_RECIPE: Dict[str, Any] = {
-    'names': {'video': 'clear', 'audio': 'clean', 'subtitles': 'clean'},
-    'title': 'clean',
-    'channels': False,
-    'words': [],
-    'replace': [],
-    'remove': [],
-}
-
 
 class TrackEditError(Exception):
     def __init__(self, message: str, status: int = 400):

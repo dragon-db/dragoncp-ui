@@ -122,15 +122,6 @@ export const useAuthStore = create<AuthState>()(
   )
 );
 
-// Utility function to check if token is expired
-export function isTokenExpired(): boolean {
-  const { expiresAt } = useAuthStore.getState();
-  if (!expiresAt) return true;
-
-  // Consider expired if less than 5 minutes remaining
-  return (toMs(expiresAt) ?? 0) - Date.now() < 5 * 60 * 1000;
-}
-
 // Utility function to check if token needs refresh
 export function shouldRefreshToken(): boolean {
   const { expiresAt } = useAuthStore.getState();

@@ -41,8 +41,6 @@ CAP_NOTIFY = 'notify'      # can be sent announcements
 CAP_QUERY = 'query'        # can be asked questions
 CAP_COMMAND = 'command'    # can be told to do something
 
-CAPABILITIES = (CAP_NOTIFY, CAP_QUERY, CAP_COMMAND)
-
 
 @dataclass(frozen=True)
 class CheckResult:
@@ -272,8 +270,6 @@ class NotifyingConnector(Connector):
     #: What one destination is called on this service, for the UI. Discord has
     #: webhooks; something else might have channels or topics.
     target_noun = 'webhook'
-    #: The secret name a target's credential is stored under.
-    target_secret_kind = 'url'
     #: Whether a message can ping someone. When True, `deliver` takes a
     #: `mentions` argument and `mention_kinds` lists what can be pinged.
     supports_mentions = False

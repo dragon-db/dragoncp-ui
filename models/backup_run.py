@@ -322,15 +322,10 @@ class BackupRunStore:
                 'outcome': outcome, 'reason': reason, 'level': level, 'message': message,
                 'data': data, 'created_at': now}
 
-    def events(self, run_id: str, after_id: int = 0,
-               limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        query = "SELECT * FROM backup_run_event WHERE run_id = ? AND id > ? ORDER BY id ASC"
-        params: List[Any] = [run_id, int(after_id or 0)]
-        if limit:
-            query += " LIMIT ?"
-            params.append(int(limit))
+    def events(self, run_id: str) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:
-            rows = conn.execute(query, params).fetchall()
+            rows = conn.execute("SELECT * FROM backup_run_event WHERE run_id = ? "
+                                "ORDER BY id ASC", (run_id,)).fetchall()
         out = []
         for row in rows:
             data = dict(row)
@@ -432,17 +427,3 @@ class BackupRunStore:
                 (capture_id,)).fetchall()]
 
     # --------------------------------------------------------------- cleanup
-
-    def delete_runs(self, run_ids: Sequence[str]) -> int:
-        ids = [r for r in run_ids if r]
-        deleted = 0
-        with self.db.get_connection() as conn:
-            for start in range(0, len(ids), 400):
-                batch = ids[start:start + 400]
-                marks = ', '.join('?' for _ in batch)
-                for table in ('backup_run_event', 'backup_run_stage', 'backup_run_item'):
-                    conn.execute(f"DELETE FROM {table} WHERE run_id IN ({marks})", batch)
-                deleted += conn.execute(
-                    f"DELETE FROM backup_run WHERE run_id IN ({marks})", batch).rowcount
-            conn.commit()
-        return deleted

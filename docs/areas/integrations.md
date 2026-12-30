@@ -112,7 +112,7 @@ and the auto-scanner, which finds imports nothing has synced. Elsewhere: Discord
 | Wait until nothing is on its way, not until the season is complete | A weekly show is never complete, and unmonitored or unaired episodes never arrive | A strict whole-season mode; "the queue is empty", which waits out seeding; an on/off switch with a 6-hour limit (never released) |
 | Stuck downloads do not hold a season (2026-10-02) | They will not finish alone, so the season would never sync | |
 | An unknown queue state does not hold | Holding stalls with no sign. Not holding only starts early | |
-| Radarr is never waited for | One webhook is one finished film | The per-film question. `in_flight_for_movie` is still there, unused |
+| Radarr is never waited for | One webhook is one finished film | The per-film question |
 | Alert only is the default (operator, 2026-10-19) | The admin cancels downloads that are not ready. A scanner that synced them would undo that | Syncing every find |
 | Alert only rereads the last 7 days each scan, adjustable (operator, 2026-10-20) | A sync cancelled after one scan saw it is found by a later one | Reading only since the last scan. Sync it still does |
 | Scanner settings live on the connector | Each service can have its own schedule | |

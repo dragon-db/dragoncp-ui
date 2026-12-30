@@ -131,7 +131,10 @@ pages.
 
 **Running the checks.** `venv/bin/python scripts/check.py` runs all of it at once:
 the Python tests in up to 7 parts side by side, the front-end tests, the types, the
-linter, and `ruff` for names nothing uses. It shows only what failed. About 3,000 tests
+linter, and `ruff` for unused imports and variables. `tests/test_unused_code.py` fails
+for a function, class, constant or export that nothing names. It cannot see one that
+shares its name with a live one or stands in a string. A helper only tests use goes in
+its list `FOR_TESTS`. It shows only what failed. About 3,000 tests
 took 71 seconds (2026-12-27); one after the other they take about 3.5 minutes in memory
 and 14 on disk. An error may be swallowed only with a comment that says why
 (`test_every_swallowed_error_says_why`). Name test

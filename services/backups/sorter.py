@@ -79,10 +79,6 @@ class SortResult:
     unmoved: List[Dict] = field(default_factory=list)
 
     @property
-    def file_count(self) -> int:
-        return sum(len(c.files) for c in self.captures)
-
-    @property
     def total_size(self) -> int:
         return sum(c.total_size for c in self.captures)
 

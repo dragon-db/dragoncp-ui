@@ -42,7 +42,8 @@ the env file, so they need a restart and then Install.
 3. Both routes run the same command with a different address. The one exception is
    how a file list is read; see Traps. (`CommandShapeTests`)
 4. A copy falls back once. It does not when a person stopped it or rsync was
-   killed (exit 19, 20 or a signal), and a failure over SSH is final. A safety
+   killed (exit 19, 20 or a signal), nor while the remote server refuses our login
+   ([remote connection](remote-connection.md)), and a failure over SSH is final. A safety
    check or an Explore dry run that fails or hangs is asked again over SSH.
    (`MonitorFallbackTests`, `DryRunFallbackTests`,
    `test_which_exit_codes_count_as_the_route_failing`)
@@ -118,6 +119,8 @@ the env file, so they need a restart and then Install.
   it for those.
 - "Stopped" is healthy when it runs on demand. A status read opens an SSH login,
   so the panel must not refresh by itself.
+- After a refused login nothing can manage this server. A stop that falls due then
+  waits its two minutes again after Connect (`logins_changed`).
 - Remote `systemctl --user` commands need `XDG_RUNTIME_DIR` set (`_USER_ENV`).
 - The configuration carries a fingerprint, so the panel can say it is out of date.
   The password is not in it: a changed password shows as refused, not as old.

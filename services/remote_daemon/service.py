@@ -104,6 +104,9 @@ class RemoteDaemonService:
         # Whether this instance had the server running and has not seen it
         # stopped since. The switch can be turned off while a copy uses it.
         self._used = False
+        #: The app's RemoteSession: whether a login is allowed now, and who is
+        #: told when one is refused. None in tests.
+        self.remote_logins = None
 
     # ---- configuration ----------------------------------------------------
 
@@ -259,8 +262,15 @@ class RemoteDaemonService:
 
         Deliberately not the browse session. That one only exists while an
         operator has connected in the UI, and the checks and restarts here run
-        from background threads with nobody watching.
+        from background threads with nobody watching. It keeps that session's
+        most important rule: after a refused login nothing logs in until a
+        person connects.
         """
+        logins = self.remote_logins
+        held = logins.logins_on_hold() if logins is not None else ''
+        if held:
+            raise RemoteDaemonError(held)
+        started = time.time()
         manager = SSHManager(
             self.host,
             self.config.get('REMOTE_USER'),
@@ -270,6 +280,9 @@ class RemoteDaemonService:
             known_hosts_file=self.config.get('SSH_KNOWN_HOSTS_FILE', ''),
         )
         if not manager.connect():
+            if logins is not None:
+                logins.login_refused(getattr(manager, 'last_error_kind', None),
+                                     getattr(manager, 'last_error', ''), started)
             raise RemoteDaemonError(
                 'Could not reach the remote host over SSH. Check the host, user and key.'
             )
@@ -606,26 +619,6 @@ class RemoteDaemonService:
             # the answer. Until 2.4.5 it was thrown away and asked for again
             # here, which cost every sync a second connection for nothing.
             return self.health().ok, message
-
-    @contextmanager
-    def borrowed(self, still_needed: Optional[Callable[[], bool]] = None):
-        """
-        Use the transfer server for one short job, then let it go.
-
-        For work that starts the server but owns no completion watcher to stop
-        it — a standalone safety dry run, an Explore rehearsal. Those move
-        metadata, take seconds, and used to leave an on-demand server listening
-        until some unrelated transfer happened to finish. That is the opposite
-        of what "only while transfers run" promises.
-
-        `still_needed` defaults to "nothing else is using it", and a caller with
-        a better answer (the coordinator knows about queued transfers) passes
-        its own.
-        """
-        try:
-            yield
-        finally:
-            self.release(still_needed or (lambda: False))
 
     def release(self, still_needed: Callable[[], bool]) -> bool:
         """

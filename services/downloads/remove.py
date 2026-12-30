@@ -21,7 +21,7 @@ shares its bytes is another name for them, and keeps them.
 """
 
 import shlex
-from typing import Iterable, List
+from typing import Iterable
 
 from env_flags import test_mode_enabled
 from services.downloads.measure import MIN_DEPTH, clean, depth, inside
@@ -78,7 +78,3 @@ def delete_command(path: str) -> str:
         f"else rm -rf --one-file-system -- \"$P\" 2>/dev/null; "
         f"if [ -e \"$P\" ]; then printf {LEFT}; else printf {DONE}; fi; fi"
     )
-
-
-def answers() -> List[str]:
-    return [DONE, GONE, LINK, RECENT, LEFT]

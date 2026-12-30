@@ -33,6 +33,7 @@ Which alerts send a message, and how they end:
 | Alert | Message | Ends |
 |---|---|---|
 | Sonarr is down | When it opens | By itself, when Sonarr answers a batch |
+| Remote server refused the login | When it opens | By itself, once someone connects or the app restarts |
 | A scheduled job keeps failing | When it opens | By itself, at the next success |
 | Missed sync | One per scan | By itself, once the folder is synced |
 | Disk or remote space, traffic | The storage monitor sends its own, with reminders | By itself, when the condition ends |
@@ -93,6 +94,7 @@ Which alerts send a message, and how they end:
 | A sync with nothing to copy sends no message (2.4.5) | It changed nothing | |
 | An edited file replaced by an automatic sync turns "Sync finished" into a warning (2.4.5) | That message then pings by the normal rule, and there is still one message | A second message |
 | A dismissed problem that recurs is quiet for a day (2026-10-05) | It came back every 15 minutes | |
+| Not so for a refused login: the next sync that waits opens it again (2.4.7) | Every sync waits for it, and a day of silence would hide that | |
 | Reports of finished work never ping by default; the rest ping on a warning or a failure | Reason not recorded | |
 | Automatic deletes in Backups send a message | It is a deletion nobody asked for at that moment | |
 | One destination per kind of message (operator, 2026-10-19) | Sending one to several places is noted for later | |

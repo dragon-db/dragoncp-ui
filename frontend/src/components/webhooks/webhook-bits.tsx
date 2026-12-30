@@ -72,22 +72,6 @@ const TONE_BADGE: Record<StatusTone, string> = {
   brand: "border-brand/40 bg-brand/15 text-brand-foreground",
 };
 
-const TONE_DOT: Record<StatusTone, string> = {
-  ok: "bg-emerald-400",
-  warn: "bg-amber-400",
-  crit: "bg-rose-400",
-  brand: "bg-brand-hover",
-};
-
-/** Small status dot, for dense rows where a full badge is too heavy. */
-export function StatusDot({ status, className }: { status: string; className?: string }) {
-  return (
-    <span
-      className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[statusInfo(status).tone], className)}
-    />
-  );
-}
-
 function StatusIcon({ status, className }: { status: string; className?: string }) {
   if (status === "completed") return <IconCheck className={className} />;
   if (status === "failed" || status.toLowerCase().includes("manual"))

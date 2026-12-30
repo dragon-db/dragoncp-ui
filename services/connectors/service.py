@@ -422,10 +422,3 @@ def announcement(event_key: str) -> Optional[List[Dict[str, Any]]]:
     except Exception:  # noqa: BLE001 - a sentence must never fail a sync
         logger.exception("Could not tell where %s would be announced", event_key)
         return None
-
-
-def shutdown() -> None:
-    global _service
-    if _service is not None:
-        _service.stop()
-        _service = None

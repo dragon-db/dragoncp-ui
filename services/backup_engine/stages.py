@@ -138,13 +138,6 @@ REBUILD = 'rebuild'
 CHECK = 'check'
 LEFTOVERS = 'leftovers'
 
-#: Kinds that take a file out of a library and keep it.
-KEEP_KINDS = (SYNC, EXPLORE, REPAIR, TRACK_EDIT, FILE_DELETE)
-#: Kinds that put a kept file back into a library.
-SWAP_KINDS = (RESTORE, UNDO)
-#: Kinds that remove kept versions for good.
-DELETE_KINDS = (AUTO_DELETE, MANUAL_DELETE)
-
 RUN = 'run'
 DIFFERENT = 'diff'
 SKIP = 'skip'

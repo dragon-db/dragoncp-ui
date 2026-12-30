@@ -24,13 +24,3 @@ export function useActivityFilters() {
     staleTime: 1000 * 60 * 5,
   });
 }
-
-/** Everything recorded against one thing, oldest first. */
-export function useActivityForTarget(targetType: string, targetId?: string | null) {
-  return useQuery({
-    queryKey: ["activity", "target", targetType, targetId],
-    queryFn: () => activityApi.forTarget(targetType, targetId!),
-    enabled: !!targetId,
-    staleTime: 1000 * 30,
-  });
-}

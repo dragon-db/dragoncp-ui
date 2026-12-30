@@ -15,7 +15,6 @@ from auth import validate_websocket_token, websocket_identity_still_valid
 
 
 # WebSocket timeout configuration
-WEBSOCKET_TIMEOUT_MIN = 5 * 60    # 5 minutes minimum
 WEBSOCKET_TIMEOUT_MAX = 65 * 60   # 65 minutes maximum (5 minutes longer than max client timeout)
 WEBSOCKET_TIMEOUT_DEFAULT = 35 * 60  # 35 minutes default
 
@@ -530,16 +529,3 @@ def start_cleanup_thread(socketio):
 
     logger.info('Started WebSocket cleanup thread')
     return cleanup_thread
-
-
-def get_authenticated_connections():
-    """Get list of authenticated WebSocket connections"""
-    return {
-        sid: {
-            'username': info.get('username'),
-            'connected_at': info.get('connected_at').isoformat() if info.get('connected_at') else None,
-            'last_activity': info.get('last_activity').isoformat() if info.get('last_activity') else None,
-            'transport': info.get('transport'),
-        }
-        for sid, info in get_websocket_connection_snapshot().items()
-    }

@@ -24,7 +24,10 @@ banned, and a ban stops every sync, not just Explore. So:
   after any other failure.
 
 The sync engine does not use this session: rsync opens its own, and the fast
-transfer server's set-up opens short-lived ones of its own.
+transfer server's set-up opens short-lived ones of its own. The stop after a
+refused login holds for those too: they ask `logins_on_hold` before they log in
+and tell `login_refused` when the server refused them, so one refusal anywhere
+stops every login until a person connects.
 """
 
 import logging
@@ -81,7 +84,13 @@ class RemoteSession:
         self.last_error = ''
         self.last_error_kind: Optional[str] = None
         self.next_attempt_at = 0.0
+        #: No login of ours is allowed until a person connects.
         self.paused = False
+        self.last_success_at: Optional[float] = None
+        #: The refused login was rsync's own, which offers less than this session does.
+        self.refused_sync = False
+        #: Told when the hold on logins starts or ends. Reads the state itself.
+        self.on_hold_change: Optional[Callable[[], None]] = None
 
     # ------------------------------------------------------------ reading
 
@@ -100,8 +109,17 @@ class RemoteSession:
         check = getattr(manager, 'is_alive', None)
         return bool(check()) if check is not None else bool(getattr(manager, 'connected', False))
 
+    def logins_on_hold(self) -> str:
+        """Why nothing may log in to the remote server now, or '' when it may.
+
+        Reads memory only, so it can be asked as often as needed.
+        """
+        return self._failure_text() if self.paused else ''
+
     def status(self) -> Dict[str, Any]:
-        connected = self.alive()
+        # An open session outlives a login that is refused from now on. Shown as
+        # connected, it would hide why every sync waits.
+        connected = self.alive() and not self.paused
         now = self.clock()
 
         def iso(moment: Optional[float]) -> Optional[str]:
@@ -116,7 +134,7 @@ class RemoteSession:
             'host': (self.config.get('REMOTE_IP') if self.config else '') or '',
             'last_error': '' if connected else self.last_error,
             'last_error_kind': None if connected else self.last_error_kind,
-            'paused': self.paused and not connected,
+            'paused': self.paused,
             #: When it tries again by itself (None when paused or not failing).
             'retry_at': iso(self.next_attempt_at) if failing and not self.paused else None,
             #: When a person may press Connect again.
@@ -138,76 +156,107 @@ class RemoteSession:
             return self.manager
         raise SessionUnavailable(message, self._reason(), self._retry_at())
 
-    def connect(self, credentials: Optional[Dict[str, str]] = None) -> Tuple[bool, str]:
-        """A person asked to connect: Connect in Settings, or on the Explore page."""
-        return self._connect(manual=True, credentials=credentials)
+    def connect(self) -> Tuple[bool, str]:
+        """A person pressed Connect, in Settings or on the Explore page."""
+        return self._connect(manual=True)
 
-    def _connect(self, manual: bool,
-                 credentials: Optional[Dict[str, str]] = None) -> Tuple[bool, str]:
+    def _connect(self, manual: bool) -> Tuple[bool, str]:
         # One attempt at a time. Whoever waited here finds the session the
         # first one opened, or the reason it could not, and does not try again.
         with self._lock:
-            if self.alive() and credentials is None:
-                return True, 'Connected'
-            now = self.clock()
-            if manual:
-                allowed = self._manual_allowed_at()
-                if now < allowed:
-                    return False, (f"{self._failure_text()} To keep the remote server from "
-                                   f"banning this address, the next try is allowed at "
-                                   f"{_clock_text(allowed)}.")
-            else:
-                if self.paused:
-                    return False, (f"{self._failure_text()} Automatic connecting is paused "
-                                   f"so repeated attempts cannot get this address banned. "
-                                   f"Check the login, then connect by hand.")
-                if now < self.next_attempt_at:
-                    return False, (f"{self._failure_text()} Trying again at "
-                                   f"{_clock_text(self.next_attempt_at)}.")
+            before = self.paused
+            answer = self._try(manual)
+            changed = self.paused != before
+        if changed:
+            self._hold_changed()
+        return answer
 
-            host = (credentials or {}).get('host') or self.config.get('REMOTE_IP')
-            username = (credentials or {}).get('username') or self.config.get('REMOTE_USER')
-            if not host or not username:
-                return False, 'No remote server is configured (REMOTE_IP and REMOTE_USER).'
-            password = (credentials or {}).get('password') if credentials else \
-                self.config.get('REMOTE_PASSWORD', '')
-            key_path = (credentials or {}).get('key_path') if credentials else \
-                self.config.get('SSH_KEY_PATH', '')
+    def login_refused(self, kind: Optional[str], message: str, started: float,
+                      by_sync: bool = False) -> None:
+        """A login of rsync (`by_sync`) or of the transfer server's set-up was refused.
 
-            manager = self.factory(
-                host, username, password or '', key_path or '',
-                host_key_policy=self.config.get('SSH_HOST_KEY_CHECKING', 'accept-new'),
-                known_hosts_file=self.config.get('SSH_KNOWN_HOSTS_FILE', ''))
-            how = 'by hand' if manual else 'automatically'
-            if manager.connect():
-                previous, self.manager = self.manager, manager
-                self.failures = 0
-                self.last_failure_at = None
-                self.last_error = ''
-                self.last_error_kind = None
-                self.next_attempt_at = 0.0
-                self.paused = False
-                if previous is not None and previous is not manager:
-                    # The old one, dead or not, is closed rather than left open.
-                    try:
-                        previous.disconnect()
-                    except Exception:  # noqa: BLE001 - already closed
-                        pass
-                log.info('Connected to the remote server %s (%s)', host, how)
-                self._changed()
-                return True, 'Connected'
+        `started` is when that login began: one that began before the last good
+        login says nothing about the login a person has corrected since.
+        """
+        if kind not in PAUSING:
+            return
+        with self._lock:
+            if self.last_success_at is not None and started <= self.last_success_at:
+                return
+            before = self.paused
+            self._note_failure(kind, message, by_sync)
+        log.warning('The remote server refused a login: %s', message)
+        if not before:
+            self._hold_changed()
 
-            self.failures += 1
-            self.last_failure_at = now
-            self.last_error = getattr(manager, 'last_error', '') or 'Connection failed'
-            self.last_error_kind = getattr(manager, 'last_error_kind', None)
-            delay = RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS)) - 1]
-            self.next_attempt_at = now + delay
-            if self.last_error_kind in PAUSING:
-                self.paused = True
+    def _try(self, manual: bool) -> Tuple[bool, str]:
+        """One attempt, when the rules allow one. The caller holds the lock."""
+        # While logins are on hold a person's Connect must try the login
+        # itself: a session that is still open proves nothing about it.
+        if self.alive() and not (manual and self.paused):
+            return True, 'Connected'
+        now = self.clock()
+        if manual:
+            allowed = self._manual_allowed_at()
+            if now < allowed:
+                return False, (f"{self._failure_text()} To keep the remote server from "
+                               f"banning this address, the next try is allowed at "
+                               f"{_clock_text(allowed)}.")
+        else:
+            if self.paused:
+                return False, (f"{self._failure_text()} Automatic connecting is paused "
+                               f"so repeated attempts cannot get this address banned. "
+                               f"Check the login, then connect by hand.")
+            if now < self.next_attempt_at:
+                return False, (f"{self._failure_text()} Trying again at "
+                               f"{_clock_text(self.next_attempt_at)}.")
+
+        host = self.config.get('REMOTE_IP')
+        username = self.config.get('REMOTE_USER')
+        if not host or not username:
+            return False, 'No remote server is configured (REMOTE_IP and REMOTE_USER).'
+
+        manager = self.factory(
+            host, username, self.config.get('REMOTE_PASSWORD', '') or '',
+            self.config.get('SSH_KEY_PATH', '') or '',
+            host_key_policy=self.config.get('SSH_HOST_KEY_CHECKING', 'accept-new'),
+            known_hosts_file=self.config.get('SSH_KNOWN_HOSTS_FILE', ''))
+        how = 'by hand' if manual else 'automatically'
+        if not manager.connect():
+            self._note_failure(getattr(manager, 'last_error_kind', None),
+                               getattr(manager, 'last_error', ''))
             log.warning('Could not connect to the remote server %s (%s, failure %d): %s',
                         host, how, self.failures, self.last_error)
             return False, self._failure_text()
+
+        previous, self.manager = self.manager, manager
+        self.failures = 0
+        self.last_failure_at = None
+        self.last_error = ''
+        self.last_error_kind = None
+        self.next_attempt_at = 0.0
+        self.last_success_at = self.clock()
+        self.paused = False
+        if previous is not None and previous is not manager:
+            # The old one, dead or not, is closed rather than left open.
+            try:
+                previous.disconnect()
+            except Exception:  # noqa: BLE001 - already closed
+                pass
+        log.info('Connected to the remote server %s (%s)', host, how)
+        self._changed()
+        return True, 'Connected'
+
+    def _note_failure(self, kind: Optional[str], message: str, by_sync: bool = False) -> None:
+        now = self.clock()
+        self.failures += 1
+        self.last_failure_at = now
+        self.last_error = message or 'Connection failed'
+        self.last_error_kind = kind
+        self.refused_sync = by_sync
+        self.next_attempt_at = now + RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS)) - 1]
+        if kind in PAUSING:
+            self.paused = True
 
     def disconnect(self) -> None:
         """A person closed the session. Auto-connect may open it again when needed."""
@@ -230,6 +279,10 @@ class RemoteSession:
 
     def _failure_text(self) -> str:
         if self.last_error_kind == FAILED_AUTH:
+            if self.refused_sync:
+                # Connect can work while this one is still refused, so say which.
+                return (f"The remote server refused the login of a sync ({self.last_error}). "
+                        f"Syncs log in with a key, never with the password.")
             return f"The remote server refused the login ({self.last_error})."
         if self.last_error_kind == FAILED_HOST_KEY:
             return f"{self.last_error}; not connecting to it."
@@ -254,3 +307,11 @@ class RemoteSession:
             self.on_change(self.manager)
         except Exception:  # noqa: BLE001
             log.exception('Could not hand the new session to the routes')
+
+    def _hold_changed(self) -> None:
+        if self.on_hold_change is None:
+            return
+        try:
+            self.on_hold_change()
+        except Exception:  # noqa: BLE001
+            log.exception('Could not say that logins are on hold, or allowed again')

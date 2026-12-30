@@ -3,7 +3,7 @@ import axios from "axios";
 import api from "@/lib/api";
 import type { ExploreSession } from "@/lib/explore-types";
 import { isOutdated } from "@/lib/version";
-import type { SettingsResponse, SSHConfig, SSHConfigResponse } from "@/lib/api-types";
+import type { SettingsResponse } from "@/lib/api-types";
 import { nowIso } from "@/lib/time";
 export type {
   SettingsResponse,
@@ -150,23 +150,6 @@ export function useUpdateSettings() {
   });
 }
 
-export function useSSHConfig() {
-  return useQuery({
-    queryKey: ["ssh", "config"],
-    queryFn: async () => {
-      const response = await api.get<SSHConfigResponse>("/ssh-config");
-      return response.data;
-    },
-  });
-}
-
-export function useSSHStatus() {
-  return useQuery({
-    ...runtimeStatusQueryOptions(),
-    select: (data) => data.runtime_status.ssh_connected,
-  });
-}
-
 export function useRuntimeStatus() {
   return useQuery(runtimeStatusQueryOptions());
 }
@@ -229,22 +212,6 @@ export function useTestMode(): boolean {
   return data ?? false;
 }
 
-export function useSSHConnect() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async (config: SSHConfig) => {
-      const response = await api.post("/connect", config);
-      return response.data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["ssh"] });
-      queryClient.invalidateQueries({ queryKey: ["media"] });
-      queryClient.invalidateQueries({ queryKey: ["runtime", "status"] });
-    },
-  });
-}
-
 /**
  * How the SSH session to the remote server stands: connected, the last failure,
  * and when it may try again. Reading it asks nothing of the remote server.
@@ -290,16 +257,6 @@ export function useSSHDisconnect() {
       queryClient.invalidateQueries({ queryKey: ["ssh"] });
       queryClient.invalidateQueries({ queryKey: ["media"] });
       queryClient.invalidateQueries({ queryKey: ["runtime", "status"] });
-    },
-  });
-}
-
-export function useDebugInfo() {
-  return useQuery({
-    queryKey: ["debug"],
-    queryFn: async () => {
-      const response = await api.get("/debug");
-      return response.data;
     },
   });
 }

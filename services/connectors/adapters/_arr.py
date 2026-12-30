@@ -285,21 +285,6 @@ class ArrConnector(Connector):
             'Something answered, but it was not this service. Check the address.',
         )
 
-    def request(self, path: str, *, params: Optional[dict] = None,
-                timeout: float = 15.0):
-        """One authenticated call. The phase 2 clients build on this."""
-        base = self.base_url()
-        if not base:
-            return transport.TransportResult(False, error='No address set')
-        url = f"{base}{path}"
-        if params:
-            from urllib.parse import urlencode
-            url = f"{url}?{urlencode(params)}"
-        return transport.send(
-            'GET', url, headers={'X-Api-Key': self.api_key()}, timeout=timeout,
-        )
-
-
     # -- asking questions ----------------------------------------------------
 
     def _get(self, path: str, params: Optional[Dict[str, Any]] = None,

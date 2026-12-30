@@ -119,8 +119,6 @@ or `system`. `system` means nobody was identified, not that nobody did it.
   database's tables up to date.
 - A password sent to somebody can be used by whoever sees it first. Create the
   account with `--random --disabled`, and `enable` it when they are ready.
-- `AUTO_SYNC_SCHEDULER` and `AUTO_LIBRARY_SWEEP` in `actor.py` are left over. No
-  code uses them to record anything.
 - Activity times are stored as UTC without a zone mark. Answers of the API already
   carry the `Z`; see [time and dates](time-and-dates.md).
 

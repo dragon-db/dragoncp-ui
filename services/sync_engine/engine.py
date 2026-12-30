@@ -84,9 +84,6 @@ POOL_WORKERS = 4
 #: How the transfer service words a copy whose outcome a restart lost.
 UNKNOWN_RESULT_PREFIX = 'Result unknown'
 
-#: Webhook statuses a manual sync may act on.
-SYNCABLE_STATUSES = ('pending', 'failed', 'cancelled', 'MANUAL_SYNC_REQUIRED',
-                     'manual_sync_required', 'READY_FOR_TRANSFER')
 #: Webhook statuses that already have an outcome or a transfer in flight.
 SETTLED_STATUSES = ('completed',)
 
@@ -96,6 +93,15 @@ READY_CHECK_STATES = (S.WAITING_STATE, S.HELD)
 #: `ready_mode` of a sync that waits for someone to stop watching a file it
 #: would replace. It is past the ready check; it waits the same way.
 PLAYBACK_MODE = 'playback'
+#: `ready_mode` of a sync that waits because the remote server refused our
+#: login. It looks at a flag in memory, so looking often costs nothing.
+LOGIN_MODE = 'login'
+LOGIN_RECHECK_SECONDS = 30
+#: After Connect the syncs that waited go on this far apart. When the login of a
+#: sync is still refused, the first one finds out and the others do not try.
+LOGIN_SPREAD_SECONDS = 5
+#: What the badge of a sync past its ready check says it waits for.
+WAITS_FOR = {PLAYBACK_MODE: 'Waiting for a viewer', LOGIN_MODE: 'Waiting for a login'}
 #: How often Jellyfin is asked again while someone is watching.
 PLAYBACK_RECHECK_SECONDS = 60
 #: While Jellyfin does not answer: ask again this soon, this many times, then
@@ -315,6 +321,9 @@ class SyncEngine:
         #: Says whether anyone is watching a file a sync would replace
         #: (`services/jellyfin/playback.py`). Set by the app; None: not asked.
         self.playback_guard = None
+        #: The app's RemoteSession: whether anything may log in to the remote
+        #: server now. Set by the coordinator; None in tests.
+        self.remote_logins = None
         #: Tells the Backup Engine which local files an Explore plan's arrivals
         #: replace, as the queue takes the sync. They move after the copy
         #: (`ExploreExecutor.carry_out_moves`). Set by Explore.
@@ -1023,6 +1032,13 @@ class SyncEngine:
         run_id = run['run_id']
         who = actor.label if actor else 'An admin'
         label = run.get('title') or 'this folder'
+        if self._waits_for_login(run):
+            # Pressing Sync cannot help here, so the row is not marked "go now":
+            # that mark stays on it. Going ahead whatever the check says does count.
+            if request is not None and request.force_safety:
+                self._update(run_id, force_safety=1)
+            return SubmitResult(True, run_id, 'joined', run['state'],
+                                f"{label}: {self._login_sentence()}")
         if run['state'] in (S.HELD, S.WAITING_STATE):
             fields = {'go_now': 1, 'next_check_at': self.clock()}
             if request is not None and request.force_safety:
@@ -1079,6 +1095,9 @@ class SyncEngine:
         run_id = run['run_id']
         now = self.clock()
         policy = S.policy(run['kind'])
+
+        if self._waits_for_login(run):
+            return self._login_step(run, now)
 
         if run.get('ready_mode') == PLAYBACK_MODE:
             # Past the ready check already: waiting for someone to stop watching.
@@ -1293,6 +1312,9 @@ class SyncEngine:
                 self._stage(run_id, S.SAFETY, S.SKIPPED, policy.note(S.SAFETY))
                 return self._to_queue(run)
 
+            if self._hold_for_login(run):
+                return False
+
             if run.get('is_simulation'):
                 # A restarted rehearsal: the same sandbox files, which the media
                 # server has never seen, so a dry run against it could only fail.
@@ -1445,6 +1467,11 @@ class SyncEngine:
                             detail=detail)
                 return self._to_queue(run, self._files_replaced(run, replaced, result))
 
+            # Failed because the login was refused, by this dry run or by
+            # another login a moment ago: nothing was learned about the folder.
+            if self._hold_for_login(run):
+                return False
+
             reason = result.get('reason') or 'The dry run failed'
             if run.get('force_safety'):
                 who = run.get('requested_by_name') or 'an admin'
@@ -1455,6 +1482,72 @@ class SyncEngine:
 
             self._refuse(run, reason, detail)
         return False
+
+    # ----------------------------- the remote server refuses our login (2.4.7)
+
+    def _logins_on_hold(self) -> str:
+        return self.remote_logins.logins_on_hold() if self.remote_logins is not None else ''
+
+    @staticmethod
+    def _waits_for_login(run: Dict[str, Any]) -> bool:
+        return run['state'] == S.WAITING_STATE and run.get('ready_mode') == LOGIN_MODE
+
+    def _login_sentence(self) -> str:
+        held = self._logins_on_hold()
+        if not held:
+            return ('DragonCP tries the login to the remote server again. '
+                    'This sync goes on in a moment.')
+        return (f"{held} Nothing logs in until someone presses Connect in "
+                f"Settings → Remote server. This sync then goes on by itself.")
+
+    def _hold_for_login(self, run: Dict[str, Any]) -> bool:
+        """True when this sync now waits, because the remote server refuses our login.
+
+        Each sync used to try for itself: two to four refused logins a sync, on
+        a server that blocks addresses for that. Called with the folder's lock.
+        """
+        held = self._logins_on_hold()
+        if not held or run.get('is_simulation') or run['kind'] == S.RESTORE:
+            return False
+        run_id = run['run_id']
+        # Back to waiting: no slot is taken, and a webhook for this folder still
+        # joins this batch.
+        self._set_state(run_id, S.WAITING_STATE, S.SAFETY, ready_mode=LOGIN_MODE,
+                        next_check_at=self.clock() + LOGIN_RECHECK_SECONDS)
+        self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), level='warning')
+        self.store.update_webhooks(run_id, {'status': 'pending', 'auto_sync_scheduled_at': None},
+                                   exclude_status=SETTLED_STATUSES)
+        if self.alerts is not None:
+            # Opens it again when a person dismissed it: another sync waits now.
+            self.alerts.login_refused(held)
+        return True
+
+    def on_logins_work(self, after: float = 0) -> None:
+        """A person connected again, or a restart: the syncs that waited go on, one by one."""
+        first = self.clock() + after
+        waiting = [run for run in self.store.in_states([S.WAITING_STATE])
+                   if self._waits_for_login(run)]
+        for place, run in enumerate(waiting):
+            wait = min(place * LOGIN_SPREAD_SECONDS, LOGIN_RECHECK_SECONDS)
+            self.store.update(run['run_id'], next_check_at=first + wait)
+
+    def _login_step(self, run: Dict[str, Any], now: float) -> bool:
+        """One look at a sync that waits for a login. True: on to the dry run."""
+        run_id = run['run_id']
+        if self._logins_on_hold():
+            # Nothing is told: this can go on for days, every half a minute.
+            self.store.update(run_id, next_check_at=now + LOGIN_RECHECK_SECONDS)
+            return False
+        with self._still(run_id, *READY_CHECK_STATES) as current:
+            if current is None:
+                return False
+            self._event(run_id, S.SAFETY, 'The login to the remote server is tried again. '
+                                          'Checking the folder.')
+            self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None, ready_mode=None)
+        if self.alerts is not None:
+            # Connect may have come between this sync's look and its alert.
+            self.alerts.login_works()
+        return True
 
     # ------------------------------------------- is anyone watching? (2.4.5)
 
@@ -2088,6 +2181,7 @@ class SyncEngine:
             run = self.store.get(run_id)
             if queue_state == 'QUEUED_SLOT':
                 self._stage(run_id, S.QUEUE, S.WAITING,
+                            self._login_sentence() if self._logins_on_hold() else
                             f"All transfer slots are busy ({self._slots_now()}). Waiting "
                             f"for one to free up.")
                 self.store.update_webhooks(run_id, {'status': 'QUEUED_SLOT'},
@@ -2614,6 +2708,9 @@ class SyncEngine:
             if run['state'] in S.TERMINAL_STATES:
                 return SubmitResult(False, run_id, 'failed', run['state'],
                                     'This sync already ended.')
+            if self._waits_for_login(run):
+                return SubmitResult(False, run_id, 'failed', run['state'],
+                                    self._login_sentence())
             if run['state'] == S.QUEUED and (run.get('options') or {}).get('launch_hold'):
                 who = (actor or current_actor()).label
                 self.store.merge_options(run_id, playback_go=True)
@@ -2644,6 +2741,10 @@ class SyncEngine:
             if busy is not None and busy['run_id'] != run_id:
                 return SubmitResult(False, run_id, 'failed', run['state'],
                                     'Another sync for this folder is already on its way.')
+            if self._logins_on_hold():
+                return SubmitResult(False, run_id, 'failed', run['state'],
+                                    f"{self._logins_on_hold()} Press Connect in Settings → "
+                                    f"Remote server first.")
             stages = self.store.stages(run_id)
             reason = (stages.get(S.SAFETY) or {}).get('summary') or run.get('outcome_message')
             self.store.update(run_id, force_safety=1, outcome=None, outcome_message=None,
@@ -2934,7 +3035,8 @@ class SyncEngine:
             'media_type': run.get('media_type'),
             'source': run.get('source'),
             'state': run['state'],
-            'state_label': S.describe_state(run['state']),
+            'state_label': (run['state'] == S.WAITING_STATE and WAITS_FOR.get(
+                run.get('ready_mode'))) or S.describe_state(run['state']),
             'current_stage': run.get('current_stage'),
             'current_summary': current_summary,
             'outcome': run.get('outcome'),
@@ -2954,7 +3056,12 @@ class SyncEngine:
             # is being watched: the row offers Go now and says who it waits for.
             'playback_wait': bool(run['state'] == S.QUEUED
                                   and (run.get('options') or {}).get('launch_hold')),
-            'next_check_at': _clock_iso(run.get('next_check_at')),
+            # Waiting, or queued, until someone presses Connect.
+            'login_wait': self._waits_for_login(run) or (
+                run['state'] == S.QUEUED and bool(self._logins_on_hold())),
+            # A login wait looks at a flag every half a minute: not a step to announce.
+            'next_check_at': None if self._waits_for_login(run)
+            else _clock_iso(run.get('next_check_at')),
             'created_at': run.get('created_at'),
             'updated_at': run.get('updated_at'),
             'started_at': run.get('started_at'),
@@ -3070,7 +3177,7 @@ class SyncEngine:
     def _actions_for(run: Dict[str, Any]) -> List[str]:
         state = run['state']
         actions = []
-        if state in (S.HELD, S.WAITING_STATE) or (
+        if (state in (S.HELD, S.WAITING_STATE) and run.get('ready_mode') != LOGIN_MODE) or (
                 state == S.QUEUED and (run.get('options') or {}).get('launch_hold')):
             actions.append('go_now')
         if state in S.LIVE_STATES:

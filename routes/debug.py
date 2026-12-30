@@ -173,47 +173,6 @@ def api_debug():
         })
 
 
-@debug_bp.route('/debug/transfers')
-@require_auth
-def api_debug_transfers():
-    """Debug endpoint to check database transfers"""
-    if db_manager is None:
-        return _service_not_initialized_response("Database manager")
-    if transfer_coordinator is None:
-        return _service_not_initialized_response("Transfer coordinator")
-
-    try:
-        # Get all transfers from database
-        all_transfers = transfer_coordinator.get_all_transfers(limit=10)
-        active_transfers = transfer_coordinator.get_active_transfers()
-        
-        debug_info = {
-            "timestamp": datetime.now().isoformat(),
-            "database_path": db_manager.db_path,
-            "database_exists": os.path.exists(db_manager.db_path),
-            "total_transfers_in_db": len(all_transfers),
-            "active_transfers_in_db": len(active_transfers),
-            "recent_transfers": all_transfers[:5],  # Last 5 transfers
-            "transfer_coordinator_type": str(type(transfer_coordinator)),
-            "db_manager_type": str(type(db_manager))
-        }
-        
-        return jsonify({
-            "status": "success",
-            "debug_info": debug_info
-        })
-        
-    except Exception as e:
-        print(f"❌ Error in debug transfers: {e}")
-        import traceback
-        traceback.print_exc()
-        return jsonify({
-            "status": "error",
-            "message": f"Debug transfers failed: {str(e)}",
-            "error": str(e)
-        })
-
-
 @debug_bp.route('/websocket/status')
 @require_auth
 def api_websocket_status():

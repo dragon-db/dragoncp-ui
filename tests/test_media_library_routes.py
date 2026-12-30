@@ -197,9 +197,7 @@ class MediaLibraryRouteTests(unittest.TestCase):
     def test_no_route_in_this_file_can_start_a_transfer(self):
         import inspect
         source = inspect.getsource(media_routes)
-        for forbidden in ('trigger_series_webhook_sync', 'trigger_webhook_sync',
-                          'schedule_job', 'sync_notification_group',
-                          'start_transfer'):
+        for forbidden in ('sync_notifications', 'schedule_job', 'start_transfer'):
             self.assertNotIn(forbidden, source)
 
     # -- the library view ----------------------------------------------------

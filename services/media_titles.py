@@ -151,9 +151,6 @@ class MediaTitlesService:
             'tmdb_key': self.tmdb() is not None,
         }
 
-    def unmatched(self) -> List[Dict[str, Any]]:
-        return [_public(row) for row in self.store.unmatched()]
-
     def list_titles(self, *, q: Optional[str] = None, media_type: Optional[str] = None,
                     state: Optional[str] = None, sort: Optional[str] = None, limit: int = 50,
                     offset: int = 0) -> Dict[str, Any]:

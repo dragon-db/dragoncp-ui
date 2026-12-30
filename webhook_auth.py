@@ -380,16 +380,3 @@ def require_webhook_auth(f):
         }), 500
 
     return decorated_function
-
-
-def reload_webhook_config():
-    """
-    Force reload of webhook configuration from env file.
-
-    Call this after updating dragoncp_env.env to pick up changes
-    without restarting the application.
-    """
-    global _webhook_config_cache, _auth_status_logged
-    _webhook_config_cache = None
-    _auth_status_logged = False
-    logger.info("WEBHOOK_AUTH: Configuration reloaded")

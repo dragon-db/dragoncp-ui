@@ -288,10 +288,6 @@ class ExploreService:
                   if list(found.values()).count(folder) > 1}
         return {name: folder for name, folder in found.items() if folder not in shared}
 
-    def compare(self, media_type: str) -> cmp.LibraryDiff:
-        """Fresh comparison of a whole library. One ssh round trip, always."""
-        return self._diff(media_type, max_age=0)[0]
-
     def tree(self, media_type: str, refresh: bool = False, check: Optional[str] = None) -> Dict:
         """The series list.
 

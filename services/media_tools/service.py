@@ -109,9 +109,6 @@ class MediaToolsService:
         self._check_locks = {side: threading.Lock() for side in SIDES}
         self._read_locks = {side: threading.Lock() for side in SIDES}
 
-    def set_session(self, session) -> None:
-        self.session = session
-
     # ================================================================ reading
 
     def status(self) -> Dict[str, Any]:

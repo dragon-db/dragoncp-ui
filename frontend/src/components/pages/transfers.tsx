@@ -678,17 +678,23 @@ export function TransfersPage() {
     activeTransfers.some(
       (t) => t.status === "running" && (t.transport === "ssh" || t.transport === "ssh_fallback")
     );
-  const slotUnitLabel = fastSlotLimit
-    ? `of ${maxConcurrent} fast slots`
-    : sshRouteRunning
-      ? `of ${maxConcurrent} SSH slots`
-      : `of ${maxConcurrent} slots`;
+  // No slot at all: the remote server refuses the login until someone connects.
+  const loginRefused = maxConcurrent === 0;
+  const slotUnitLabel = loginRefused
+    ? "new ones wait for a login"
+    : fastSlotLimit
+      ? `of ${maxConcurrent} fast slots`
+      : sshRouteRunning
+        ? `of ${maxConcurrent} SSH slots`
+        : `of ${maxConcurrent} slots`;
   const runningCount = activeQuery.data?.queue_status.running_count ?? 0;
-  const toolbarSlotsLabel = fastSlotLimit
-    ? `${runningCount}/${maxConcurrent} fast`
-    : sshRouteRunning
-      ? `${runningCount}/${maxConcurrent} SSH`
-      : `${runningCount}/${maxConcurrent} running`;
+  const toolbarSlotsLabel = loginRefused
+    ? `${runningCount} running, new ones wait for a login`
+    : fastSlotLimit
+      ? `${runningCount}/${maxConcurrent} fast`
+      : sshRouteRunning
+        ? `${runningCount}/${maxConcurrent} SSH`
+        : `${runningCount}/${maxConcurrent} running`;
 
   const handlePauseAll = async () => {
     const targets = activeTransfers.filter((t) => t.status === "running");
@@ -985,7 +991,7 @@ export function TransfersPage() {
           {notStartedTotal > 0 && (
             <SectionCard
               label="Waiting to start"
-              description="Syncs not copying yet: waiting for the download, for a viewer, for its safety check, or for you to press Sync"
+              description="Syncs not copying yet: waiting for the download, a viewer, a login, the safety check, or for you to press Sync"
               toolbar={
                 <span className="ml-auto font-mono text-[11px] text-muted-foreground">
                   {notStartedTotal} waiting

@@ -83,7 +83,7 @@ export function SystemTicker() {
       <Cell label="Peak disk" value={read.length ? `${peak}%` : "—"} tone={sevText[peakSev]} />
       <Cell
         label="Queue"
-        value={activeQuery.data ? `${running}/${maxConcurrent}` : "—"}
+        value={!activeQuery.data ? "—" : maxConcurrent ? `${running}/${maxConcurrent}` : "On hold"}
         tone="text-brand-hover"
       />
       <Cell label="Queued" value={activeQuery.data ? String(queued) : "—"} />

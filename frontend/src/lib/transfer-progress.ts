@@ -109,7 +109,3 @@ export function transferPercent(transfer: Transfer): number {
   }
   return parseProgressText(transfer.progress);
 }
-
-export function isActiveStatus(status: string): boolean {
-  return status === "running" || status === "pending";
-}

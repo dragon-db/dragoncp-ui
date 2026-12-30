@@ -649,20 +649,6 @@ class BackupCapture:
                 "ORDER BY captured_at DESC, capture_id DESC", params).fetchall()
             return [_with_swap(dict(r)) for r in rows]
 
-    def captures_for_slots(self, slot_keys: List[str]) -> List[Dict]:
-        """Every capture belonging to any of these slots."""
-        if not slot_keys:
-            return []
-        placeholders = ','.join('?' * len(slot_keys))
-        with self.db.get_connection() as conn:
-            rows = conn.execute(f'''
-                SELECT DISTINCT c.* FROM backup_capture c
-                JOIN backup_capture_key k ON k.capture_id = c.capture_id
-                WHERE k.slot_key IN ({placeholders})
-                ORDER BY c.captured_at DESC, c.capture_id DESC
-            ''', slot_keys).fetchall()
-            return [_with_swap(dict(r)) for r in rows]
-
     def get_many(self, capture_ids: List[str]) -> List[Dict]:
         if not capture_ids:
             return []

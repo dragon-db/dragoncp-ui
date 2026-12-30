@@ -31,6 +31,9 @@ class QueueManager:
         # "Is the fast route switched on and set up?" Asked without touching
         # the network. Set by the coordinator; None means SSH only.
         self.fast_route_on = None
+        # "Why may nothing log in to the remote server now?", or ''. Set by the
+        # coordinator; None in tests.
+        self.logins_on_hold = None
         
         # Track active destinations to prevent duplicates
         # Format: {normalized_dest_path: transfer_id}
@@ -142,7 +145,13 @@ class QueueManager:
         copies are running and every one of them is on SSH: then the fast
         route is plainly not being used, and a third may start. A copy whose
         route is not written down yet counts as a fast one.
+
+        None at all while the remote server refuses our login: each start would
+        be one more refused login. What waits starts when a person has pressed
+        Connect (`TransferCoordinator.logins_changed`).
         """
+        if self.logins_on_hold and self.logins_on_hold():
+            return 0
         limit = self.MAX_CONCURRENT_TRANSFERS
         try:
             fast = bool(self.fast_route_on and self.fast_route_on())

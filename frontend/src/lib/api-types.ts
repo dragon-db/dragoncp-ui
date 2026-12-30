@@ -1,4 +1,3 @@
-export type SyncStatusType = "SYNCED" | "OUT_OF_SYNC" | "NO_INFO" | "LOADING" | "PARTIAL_SYNC";
 export type TransferStatus =
   "pending" | "queued" | "running" | "paused" | "completed" | "failed" | "cancelled";
 export type WebhookStatus =
@@ -10,50 +9,6 @@ export type WebhookStatus =
   | "completed"
   | "failed"
   | "MANUAL_SYNC_REQUIRED";
-
-export interface MediaType {
-  id: "movies" | "tvshows" | "anime" | string;
-  name: string;
-  path: string;
-}
-
-export interface FolderMetadata {
-  name: string;
-  modification_time: number;
-}
-
-export interface FolderSyncStatus {
-  status: SyncStatusType;
-  type: "movie" | "series" | "season" | "unknown";
-  modification_time?: number;
-  seasons?: Array<{
-    name: string;
-    status: SyncStatusType | string;
-    modification_time: number;
-  }>;
-  most_recent_season?: {
-    name: string;
-    status: SyncStatusType | string;
-  } | null;
-}
-
-export interface DryRunResult {
-  safe_to_sync: boolean;
-  reason?: string;
-  deleted_count?: number;
-  incoming_count?: number;
-  server_file_count?: number;
-  local_file_count?: number;
-  deleted_files?: string[];
-  incoming_files?: string[];
-  /** Since 2.4.2: old versions that move to Backups after the copy (same list as `deleted_files`). */
-  replaced_count?: number;
-  replaced_files?: string[];
-  /** Since 2.4.2: files that are only on this disk and are left alone. */
-  kept_count?: number;
-  kept_files?: string[];
-  raw_output?: string;
-}
 
 export interface Transfer {
   id: string;
@@ -334,18 +289,6 @@ export interface SettingsResponse {
   saved?: string[];
   refused?: string[];
   message?: string;
-}
-
-/**
- * The flat key -> value map.
- *
- * Still returned by `/api/config` alongside the grouped payload as a deprecated
- * cutover compatibility shape. New code should use `SettingsResponse` — the
- * flat shape cannot say which store a value came from or whether it can be
- * written.
- */
-export interface AppConfig {
-  [key: string]: string | number | undefined;
 }
 
 export interface SSHConfig {

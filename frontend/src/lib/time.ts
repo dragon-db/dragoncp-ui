@@ -80,15 +80,6 @@ export function setTimeRule(next: TimeRule | null): void {
   partsFormat = null;
 }
 
-export function hasTimeRule(): boolean {
-  return rule !== null;
-}
-
-/** "IST": the short name of the zone every time is shown in. */
-export function zoneLabel(): string {
-  return rule?.zone_label ?? "";
-}
-
 async function fetchRule(): Promise<boolean> {
   try {
     const base = import.meta.env?.VITE_API_URL || "/api";
@@ -163,12 +154,6 @@ export function toMs(value: TimeInput): number | null {
   }
 
   return finite(Date.parse(text));
-}
-
-/** The same reading as a `Date`, for the rare caller that needs one. */
-export function parseApiTime(value: TimeInput): Date | null {
-  const ms = toMs(value);
-  return ms == null ? null : new Date(ms);
 }
 
 /** The current moment as the API writes one: `2026-12-06T07:29:00.000Z`. */

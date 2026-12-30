@@ -91,10 +91,6 @@ export interface ExploreEpisode {
   absolute_number: number | null;
 }
 
-export interface ExploreSeries extends ExploreSeriesSummary {
-  seasons: ExploreSeason[];
-}
-
 /** The SSH session to the remote server, as Explore sees it. */
 export interface ExploreSession {
   connected: boolean;

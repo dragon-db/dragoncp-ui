@@ -8,7 +8,6 @@ import {
 import api from "@/lib/api";
 import type { FileLibrary } from "@/lib/media-file-types";
 import type {
-  MediaTitle,
   TitleList,
   TitleListItem,
   TitleListParams,
@@ -107,17 +106,6 @@ export function useTitleAt(library: FileLibrary | null, folder: string | null) {
     },
     enabled: Boolean(library && folder),
     staleTime: 60_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-}
-
-export function useUnmatchedTitles(enabled: boolean) {
-  return useQuery({
-    queryKey: [...KEY, "unmatched"],
-    queryFn: async () =>
-      (await api.get<{ titles: MediaTitle[] }>("/media-titles/unmatched")).data.titles,
-    enabled,
     refetchOnWindowFocus: false,
     retry: false,
   });

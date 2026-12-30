@@ -9,9 +9,8 @@ import logging
 import os
 import sys
 import time
-from typing import Any, cast
 
-from flask import Flask, request, jsonify, session, g
+from flask import Flask, request, jsonify, g
 from flask_socketio import SocketIO
 
 import env_file
@@ -91,9 +90,9 @@ from models.storage import StorageStore
 
 # Import routes
 from routes import (
-    auth_bp, media_bp, transfers_bp, backups_bp, webhooks_bp, debug_bp, logs_bp,
+    auth_bp, transfers_bp, backups_bp, webhooks_bp, debug_bp, logs_bp,
     simulation_bp,
-    init_media_routes, init_transfer_routes, init_backup_routes,
+    init_transfer_routes, init_backup_routes,
     explore_bp, init_explore_routes,
     activity_bp, init_activity_routes,
     remote_daemon_bp, init_remote_daemon_routes,
@@ -327,7 +326,6 @@ require_token_to_open(socketio)
 start_cleanup_thread(socketio)
 
 # Initialize route dependencies
-init_media_routes(config, ssh_manager, transfer_coordinator)
 init_transfer_routes(config, transfer_coordinator)
 init_backup_routes(transfer_coordinator)
 init_webhook_routes(config, transfer_coordinator, rename_service)
@@ -363,7 +361,6 @@ def _session_changed(manager):
     """The browse session was opened, reopened or closed: every holder gets it."""
     global ssh_manager
     ssh_manager = manager
-    init_media_routes(config, ssh_manager, transfer_coordinator)
     explore_service.set_ssh_manager(ssh_manager)
     init_debug_routes(config, ssh_manager, db_manager, transfer_coordinator,
                       websocket_connections, socketio_runtime_info)
@@ -373,6 +370,7 @@ def _session_changed(manager):
 # keep the remote server from banning this address hold for all of them.
 remote_session = RemoteSession(config, settings=transfer_coordinator.settings_service,
                                on_change=_session_changed)
+transfer_coordinator.set_remote_logins(remote_session)
 explore_service.set_session(remote_session)
 
 # Media tools (TASK-029 ground work): which of MKVToolNix, ffprobe and MediaInfo
@@ -529,7 +527,6 @@ init_media_library_routes(transfer_coordinator.media_index,
 
 # Register route blueprints
 app.register_blueprint(auth_bp, url_prefix='/api')
-app.register_blueprint(media_bp, url_prefix='/api')
 app.register_blueprint(transfers_bp, url_prefix='/api')
 app.register_blueprint(backups_bp, url_prefix='/api')
 app.register_blueprint(webhooks_bp, url_prefix='/api')
@@ -673,35 +670,6 @@ def api_config():
     })
 
 
-@app.route('/api/connect', methods=['POST'])
-@require_auth
-def api_connect():
-    """Connect to the remote server with the given login - Protected"""
-    raw_data = request.get_json(silent=True)
-    if raw_data is None:
-        data: dict[str, Any] = {}
-    elif not isinstance(raw_data, dict):
-        return jsonify({"status": "error", "message": "Invalid JSON payload; expected an object"}), 400
-    else:
-        data = cast(dict[str, Any], raw_data)
-    host = str(data.get('host') or '')
-    username = str(data.get('username') or '')
-    if not host or not username:
-        return jsonify({"status": "error", "message": "Host and username are required"})
-
-    ok, message = remote_session.connect(credentials={
-        'host': host, 'username': username,
-        'password': str(data.get('password') or ''),
-        'key_path': str(data.get('key_path') or ''),
-    })
-    if ok:
-        session['ssh_connected'] = True
-        record('ssh.connect', f"Connected to the remote server at {host}",
-               target_type='connection', target_label=host)
-        return jsonify({"status": "success", "message": "Connected successfully"})
-    return jsonify({"status": "error", "message": message})
-
-
 @app.route('/api/disconnect', methods=['POST'])
 @require_auth
 def api_disconnect():
@@ -710,7 +678,6 @@ def api_disconnect():
         record('ssh.disconnect', 'Disconnected from the remote server',
                target_type='connection')
     remote_session.disconnect()
-    session['ssh_connected'] = False
     return jsonify({"status": "success", "message": "Disconnected"})
 
 
@@ -722,23 +689,9 @@ def api_auto_connect():
         return jsonify({"status": "error", "message": "SSH credentials not configured"})
     ok, message = remote_session.connect()
     if ok:
-        session['ssh_connected'] = True
+        record('ssh.connect', 'Connected to the remote server', target_type='connection')
         return jsonify({"status": "success", "message": "Auto-connected successfully"})
     return jsonify({"status": "error", "message": message})
-
-
-@app.route('/api/ssh-config')
-@require_auth
-def api_ssh_config():
-    """Get SSH configuration from environment - Protected"""
-    remote_password = config.get("REMOTE_PASSWORD", "")
-    ssh_config = {
-        "host": config.get("REMOTE_IP", ""),
-        "username": config.get("REMOTE_USER", ""),
-        "key_path": config.get("SSH_KEY_PATH", ""),
-        "has_password": bool(remote_password),
-    }
-    return jsonify(ssh_config)
 
 
 # ===== MAIN ENTRY POINT =====

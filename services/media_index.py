@@ -50,11 +50,6 @@ from services.sync_engine.coverage import last_copies
 from services.sync_engine.units import unit_key
 import timeutil
 
-#: Media types that come from Sonarr. Anime is a separate library here but the
-#: same service upstream, which is why source and media_type are separate
-#: fields — a show can move between libraries without changing identity.
-SONARR_MEDIA_TYPES = ('tvshows', 'anime')
-
 #: How far back the Library list reads the service's imports to notice an
 #: episode that arrived after the last sync. Two weeks covers a weekly season
 #: twice over without pulling a busy library's whole year on every page load.
@@ -287,23 +282,6 @@ class MediaIndex:
         except Exception as exc:  # noqa: BLE001 - a gate must never raise
             return InFlight(known=False, reason=f'Could not ask Sonarr: {exc}')
 
-    def in_flight_for_movie(self, tmdb_id: Any) -> InFlight:
-        """Is anything still arriving for this film."""
-        try:
-            adapter = self._adapter(SOURCE_RADARR)
-            if adapter is None:
-                return InFlight(known=False, reason='Radarr is not connected')
-            item = self.store.get(SOURCE_RADARR, tmdb_id) or {
-                'source': SOURCE_RADARR, 'external_id': str(tmdb_id),
-                'service_item_id': None}
-            movie_id = self.service_item_id(item)
-            if not movie_id:
-                return InFlight(known=False,
-                                reason='Radarr does not list this film')
-            return adapter.in_flight(movie_id)
-        except Exception as exc:  # noqa: BLE001
-            return InFlight(known=False, reason=f'Could not ask Radarr: {exc}')
-
     # -- refreshing from the service ----------------------------------------
 
     def refresh_library(self, source: str) -> Tuple[bool, int]:
@@ -350,22 +328,6 @@ class MediaIndex:
             )
         self.store.mark_absent_from_service(source, seen)
         return len(seen)
-
-    def refresh_season_counts(self, tvdb_id: Any, season_number: int) -> bool:
-        """Record how much of a season the service holds, and when that was true."""
-        adapter = self._adapter(SOURCE_SONARR)
-        item = self.store.get(SOURCE_SONARR, tvdb_id)
-        if adapter is None or not item:
-            return False
-        series_id = self.service_item_id(item)
-        if not series_id:
-            return False
-        counts = adapter.season_files(series_id, season_number)
-        if not counts:
-            return False
-        self.store.upsert_season(item['id'], season_number,
-                                 refreshed_at=_now_iso(), **counts)
-        return True
 
     # -- the library view ----------------------------------------------------
 

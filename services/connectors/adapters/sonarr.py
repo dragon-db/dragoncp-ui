@@ -249,17 +249,3 @@ class SonarrConnector(ArrConnector):
         done, _, words = self.write('DELETE', '/api/v3/episodefile/bulk',
                                     {'episodeFileIds': ids}, timeout=180.0)
         return done, words
-
-    def season_files(self, series_id: Any, season_number: int):
-        """How much of one season the service already holds a file for."""
-        ok, episodes = self._get('/api/v3/episode',
-                                 {'seriesId': series_id,
-                                  'seasonNumber': season_number})
-        if not ok or not isinstance(episodes, list):
-            return None
-        episodes = [e for e in episodes if isinstance(e, dict)]
-        return {
-            'episodes_total': len(episodes),
-            'episodes_with_file': sum(1 for e in episodes if e.get('hasFile')),
-            'episodes_monitored': sum(1 for e in episodes if e.get('monitored')),
-        }

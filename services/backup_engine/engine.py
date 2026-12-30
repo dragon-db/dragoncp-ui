@@ -102,8 +102,6 @@ class Handle:
         #: cannot be written is no reason to stop half-way: what could not be
         #: written is kept and tried again when the run closes.
         self.moving = False
-        #: Why something could not be written down, once that has happened.
-        self.trouble = ''
         self._unwritten: Dict[Tuple[str, Any], Tuple[Any, Dict[str, Any]]] = {}
 
     def _write(self, key: Tuple[str, Any], write, fields: Dict[str, Any]) -> None:
@@ -115,7 +113,6 @@ class Handle:
         except Exception as problem:  # noqa: BLE001 - raised again unless files are moving
             if not self.moving:
                 raise
-            self.trouble = str(problem)
             self._unwritten[key] = (write, fields)
             log.error('Backup run %s could not be written down: %s', self.id, problem)
 

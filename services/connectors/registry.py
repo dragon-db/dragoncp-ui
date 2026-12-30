@@ -49,8 +49,3 @@ def known_ids() -> Tuple[str, ...]:
 
 def classes() -> Tuple[Type[Connector], ...]:
     return tuple(_REGISTRY.values())
-
-
-def _reset() -> None:
-    """Empty the registry. Tests only."""
-    _REGISTRY.clear()

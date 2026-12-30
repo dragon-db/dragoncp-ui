@@ -76,23 +76,10 @@ class BackupsService:
         return any((row.get('status') or 'present') == 'present'
                    for row in self.captures.recent(limit=1))
 
-    def set_coordinator(self, coordinator) -> None:
-        self.coordinator = coordinator
-
     # ---- configuration ----------------------------------------------------
 
     def is_configured(self) -> bool:
         return self.layout.is_configured()
-
-    def require_backup_path(self) -> str:
-        """
-        The base, or an exception naming the setting.
-
-        Callers that write MUST go through this. Falling back to a temporary
-        directory is what made backups look like they worked and be
-        unrecoverable.
-        """
-        return self.layout.base()
 
     # ---- the index ----------------------------------------------------------
 

@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "2.4.6",
+  "version": "2.4.7",
   "type": "module",
   "scripts": {
     "dev": "DRAGONCP_BACKEND=dev vite --host 0.0.0.0",
@@ -26,7 +26,6 @@
     "axios": "^1.13.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "next-themes": "^0.4.6",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "shadcn": "^4.24.1",
@@ -40,7 +39,6 @@
   "devDependencies": {
     "@eslint/js": "^9.39.1",
     "@tanstack/react-query-devtools": "^5.91.2",
-    "@tanstack/router-devtools": "^1.144.0",
     "@tanstack/router-plugin": "^1.170.3",
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.5",

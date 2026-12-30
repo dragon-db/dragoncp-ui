@@ -48,7 +48,6 @@ NOT_DOWNLOADED = 'not_downloaded'
 
 #: In the order a person wants to read them: what needs doing first.
 EPISODE_STATES = (MISSING_HERE, DIFFERENT, NESTED, IN_SYNC, ONLY_HERE, NOT_DOWNLOADED)
-NEEDS_SYNC = frozenset({MISSING_HERE, DIFFERENT})
 
 # -- one title, in the list's words -------------------------------------------
 

@@ -119,7 +119,7 @@ The buttons:
 - A path with `testpath` in it is taken for a test and dropped.
 - Movies, TV and anime have near-identical copies of the receiver, Sync, Mark
   complete and Delete. Change all three (DCP-76 proposes one).
-- Arrivals are never removed automatically. The clean-up functions have no callers.
+- Arrivals are never removed automatically.
 - `update_webhook_transfer_status` and what it calls serve only transfers with no
   sync run, from before 2.3.0. That path closes arrivals by show title and season,
   not by folder.

@@ -203,7 +203,7 @@ class MonitorFallbackTests(unittest.TestCase):
     def test_a_successful_fast_copy_leaves_no_fallback_behind(self):
         status = self.monitor('exit 0', 'echo should not run; exit 0')
         self.assertEqual(status, 'completed')
-        self.assertIsNone(self.service._take_ssh_fallback('t1'))
+        self.assertNotIn('t1', self.service._ssh_fallbacks)
         self.assertNotIn('transport', self.model.row)
 
 

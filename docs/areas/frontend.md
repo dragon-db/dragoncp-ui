@@ -27,7 +27,7 @@ seconds, or 15 when nothing is active and live updates are connected
 (`activeTransfersPollMs`).
 
 **Live updates.** Socket.IO is off until the admin switches it on in the header,
-and off again after a reload. Known gap (DCP-77): renewing the sign-in opens it too. `useRuntimeConnection` runs once for the signed-in
+and off again after a reload. `useRuntimeConnection` runs once for the signed-in
 app. It turns general events into a refetch, some with a toast, and drops the
 connection after 30 idle minutes (`WEBSOCKET_TIMEOUT_MINUTES`) unless a copy is
 running, queued or paused. The server checks the sign-in when a connection opens and again every 5
@@ -132,7 +132,8 @@ on who can open the app.
   the log stands still.
 - After the sign-in is renewed, the open live connection must be given the new
   token, for now and for its next reconnect. If the server refuses it, connect again.
-  `reAuthenticateSocket` does both.
+  `reAuthenticateSocket` does both, and never opens a connection an admin switched off:
+  it runs on every renewal.
 - A tick box in a row that can be clicked needs a wrapper that stops the click, as in
   `TickCell` in `frontend/src/components/explore/contents-table.tsx`. Base UI sends
   the click on to a hidden input beside the box.
@@ -169,6 +170,8 @@ on who can open the app.
 - A failed read must not look like nothing happening. The Dashboard once said "No
   active transfers" and "Operational" while its requests failed. Show `isError` in
   anything new.
+- A sync that waits at the safety check waits for a viewer or for a login. Test
+  `login_wait` first, then show the viewer.
 - The parts in `frontend/src/components/ui/` wrap Base UI, not Radix: use `render`,
   not `asChild`. A plain `max-w-*` on a dialog loses to its own `sm:max-w-sm`;
   write `sm:max-w-*`.

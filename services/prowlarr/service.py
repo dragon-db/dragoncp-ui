@@ -577,9 +577,6 @@ class ProwlarrService:
                     'error': 'This indexer gives a .torrent file, not a magnet link. Download the file instead.'}
         return {'ok': True, 'magnet': result.magnet}
 
-    def shutdown(self) -> None:
-        self._executor.shutdown(wait=False, cancel_futures=True)
-
 
 # ------------------------------------------------------------------ helpers
 

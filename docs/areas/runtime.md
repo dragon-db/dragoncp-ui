@@ -58,8 +58,8 @@ right by the recovery at the next start.
    `deploy/gunicorn.conf.py`. `deploy/dragoncp-ui.service.example` is the model for
    the service. `python app.py` is the development server;
    its `allow_unsafe_werkzeug` never runs in production. Folder locks, copy slots,
-   the engine loop, the scheduler, lockouts and live connections are in the memory
-   of one process. A second worker would run every scan twice and open two batches
+   the engine loop, the scheduler, lockouts, the hold after a refused login and live
+   connections are in the memory of one process. A second worker would run every scan twice and open two batches
    for one folder. (no direct test)
 2. Never `import app` to look at something: it opens the real database and starts
    syncing. A test builds the parts it needs. (no direct test)

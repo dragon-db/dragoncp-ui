@@ -98,21 +98,6 @@ export interface Capture {
   link?: VersionLink;
 }
 
-/** One row of the slot list: an episode or movie with versions stored. */
-export interface SlotSummary {
-  slot_key: string;
-  library: BackupLibrary;
-  title: string;
-  season_number: number | null;
-  episode_number: number | null;
-  release_year: string | null;
-  version_count: number;
-  total_size: number;
-  latest_captured_at: string;
-  has_pinned: 0 | 1;
-  display: string;
-}
-
 /** What the library currently holds for a slot, if anything. */
 export interface CurrentOccupant {
   path: string;
@@ -137,13 +122,6 @@ export interface TitleSummary {
   capture_count: number;
   total_size: number;
   latest_captured_at: string;
-}
-
-export interface SeasonSummary {
-  season_number: number | null;
-  slot_count: number;
-  capture_count: number;
-  total_size: number;
 }
 
 /** One file of a kept version and the exact place it goes back to. */

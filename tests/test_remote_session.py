@@ -307,13 +307,13 @@ class SSHManagerTests(unittest.TestCase):
             # Its own known_hosts, so the app's real one is never read or written.
             manager = SSHManager('remote.example', 'media', password='wrong',
                                  known_hosts_file=f"{tmp}/known_hosts")
-            self._refuse(manager, patch, paramiko)
-        self.assertEqual(manager.last_error_kind, FAILED_AUTH)
-
-    def _refuse(self, manager, patch, paramiko):
-        with patch.object(paramiko.SSHClient, 'connect',
-                          side_effect=paramiko.AuthenticationException('Authentication failed.')):
-            self.assertFalse(manager.connect())
+            for said, kind in (('Authentication failed.', FAILED_AUTH),
+                               # Too slow to answer. Nobody refused anything.
+                               ('Authentication timeout.', FAILED_NETWORK)):
+                with patch.object(paramiko.SSHClient, 'connect',
+                                  side_effect=paramiko.AuthenticationException(said)):
+                    self.assertFalse(manager.connect())
+                self.assertEqual(manager.last_error_kind, kind, said)
 
 
 if __name__ == '__main__':

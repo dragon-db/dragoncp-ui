@@ -66,12 +66,6 @@ def _load_env_file() -> Dict[str, str]:
     return _env_config_cache
 
 
-def reset_env_config_cache() -> None:
-    """Drop the cached environment file. For tests."""
-    global _env_config_cache
-    _env_config_cache = None
-
-
 def get_auth_config() -> Dict[str, Any]:
     """Get authentication configuration from env file"""
     env_config = _load_env_file()
@@ -287,11 +281,6 @@ def authenticate(username: str, password: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def verify_credentials(username: str, password: str) -> bool:
-    """Whether a username and password are valid. Prefer `authenticate()`."""
-    return authenticate(username, password) is not None
-
-
 def hash_password(password: str) -> str:
     """Generate a password hash for storing against an account"""
     return generate_password_hash(password, method='pbkdf2:sha256')
@@ -464,14 +453,6 @@ def _bind_identity_to_request(identity: Dict[str, Any], payload: Dict[str, Any])
     g.token_payload = payload
 
 
-def _clear_identity_from_request() -> None:
-    g.current_user = None
-    g.current_account_id = None
-    g.current_account = None
-    g.current_actor = None
-    g.token_payload = None
-
-
 def get_token_from_request() -> Optional[str]:
     """
     The access token of a request: the Authorization header, and nothing else.
@@ -563,33 +544,6 @@ def require_auth_pending_ok(f):
     the requirement would lock people out of the very screen that satisfies it.
     """
     return _protect(f, allow_password_change_pending=True)
-
-
-def optional_auth(f):
-    """
-    Decorator for routes that work with or without authentication.
-    Sets g.current_user if authenticated, None otherwise.
-    """
-    @functools.wraps(f)
-    def decorated_function(*args, **kwargs):
-        token = get_token_from_request()
-
-        if token:
-            payload = validate_token(token, token_type='access')
-            if payload:
-                identity, reason = resolve_identity(payload)
-                if identity is not None:
-                    _bind_identity_to_request(identity, payload)
-                else:
-                    _clear_identity_from_request()
-            else:
-                _clear_identity_from_request()
-        else:
-            _clear_identity_from_request()
-
-        return f(*args, **kwargs)
-
-    return decorated_function
 
 
 # ===== WEBSOCKET AUTHENTICATION =====

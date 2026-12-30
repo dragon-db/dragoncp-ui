@@ -178,38 +178,6 @@ def api_transfer():
         return jsonify({"status": "error", "message": f"Internal server error: {str(e)}"})
 
 
-@transfers_bp.route('/transfer/<transfer_id>/status')
-@require_auth
-def api_transfer_status(transfer_id):
-    """Get transfer status"""
-    transfer = transfer_coordinator.get_transfer_status(transfer_id)
-    if transfer:
-        return jsonify({
-            "status": "success",
-            "transfer": {
-                "id": transfer_id,
-                "status": transfer["status"],
-                "progress": transfer["progress"],
-                "logs": transfer["logs"],
-                "log_count": len(transfer["logs"]),
-                "start_time": transfer["start_time"],
-                "end_time": transfer.get("end_time"),
-                "paused_at": transfer.get("paused_at"),
-                "media_type": transfer["media_type"],
-                "folder_name": transfer["folder_name"],
-                "season_name": transfer.get("season_name"),
-                "parsed_title": transfer.get("parsed_title"),
-                "parsed_season": transfer.get("parsed_season"),
-                "operation_type": transfer["operation_type"],
-                "source_path": transfer["source_path"],
-                "dest_path": transfer["dest_path"],
-                **build_progress_stats(transfer)
-            }
-        })
-    else:
-        return jsonify({"status": "error", "message": "Transfer not found"})
-
-
 @transfers_bp.route('/transfer/<transfer_id>/cancel', methods=['POST'])
 @require_auth
 def api_cancel_transfer(transfer_id):
@@ -423,21 +391,6 @@ def api_active_transfers():
         return jsonify({"status": "error", "message": f"Failed to get active transfers: {str(e)}"})
 
 
-@transfers_bp.route('/transfers/queue/status')
-@require_auth
-def api_queue_status():
-    """Get queue status"""
-    try:
-        queue_status = transfer_coordinator.get_queue_status()
-        return jsonify({
-            "status": "success",
-            "queue": queue_status
-        })
-    except Exception as e:
-        print(f"❌ Error getting queue status: {e}")
-        return jsonify({"status": "error", "message": f"Failed to get queue status: {str(e)}"})
-
-
 @transfers_bp.route('/transfer/<transfer_id>/restart', methods=['POST'])
 @require_auth
 def api_restart_transfer(transfer_id):
@@ -584,4 +537,3 @@ def api_cleanup_transfers():
     except Exception as e:
         print(f"❌ Error cleaning up duplicate transfers: {e}")
         return jsonify({"status": "error", "message": f"Failed to cleanup duplicate transfers: {str(e)}"})
-

@@ -109,13 +109,6 @@ SPLIT_HOLDER = (
     "AND o.local_folder IS NOT NULL)"
 )
 
-#: Which external identifier each source is keyed by. Written down rather than
-#: inferred so a third source cannot quietly pick a weaker one.
-EXTERNAL_ID_FIELD = {
-    SOURCE_SONARR: 'tvdbId',
-    SOURCE_RADARR: 'tmdbId',
-}
-
 #: Which library folders each service's titles can live in.
 MEDIA_TYPES_FOR = {
     SOURCE_SONARR: ('tvshows', 'anime'),

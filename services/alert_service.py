@@ -63,6 +63,7 @@ KINDS = {
     'scanner_gap': 'Auto-scanner',
     'missed_sync': 'Missed auto-sync',
     'integration_down': 'Integration',
+    'login_refused': 'Remote server',
     'job_failing': 'Scheduler',
     'fast_route_failed': 'Fast transfers',
     'titles_ready': 'Titles ready',
@@ -86,6 +87,7 @@ HEADLINES = {
     'scanner_gap': ('Auto-scanner', 'gap not closed'),
     'missed_sync': ('Auto-scanner', 'missed auto sync'),
     'integration_down': ('Integration down', ''),
+    'login_refused': ('Remote server', 'login refused'),
     'job_failing': ('Scheduler', 'job failing'),
     'fast_route_failed': ('Fast transfer failed', 'SSH fallback used'),
     'titles_ready': ('Renames', 'titles ready'),
@@ -345,14 +347,33 @@ class AlertService:
 
     def integration_up(self, source: str) -> None:
         """A service answered again: close its open "not answering" alert."""
+        self._cause_ended(f"integration_down:{source}")
+
+    def _cause_ended(self, dedupe_key: str) -> None:
         try:
-            existing = self.store.find_open(f"integration_down:{source}")
+            existing = self.store.find_open(dedupe_key)
             if existing:
                 from actor import SYSTEM_ACTOR
                 self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
                 self._emit()
         except Exception:  # noqa: BLE001
             log.exception('Could not close an alert whose cause has ended')
+
+    def login_refused(self, why: str) -> None:
+        """Logins to the remote server are on hold until a person connects.
+
+        Not quiet after a dismiss: every new sync waits for this one.
+        """
+        self.raise_alert(
+            'login_refused', 'The remote server refused the login',
+            f"{why} Nothing logs in, so that the server does not block this address, and "
+            f"new syncs wait. Check the login, then press Connect in Settings → Remote "
+            f"server. The syncs then go on by themselves.",
+            FAILURE, dedupe_key='login_refused', link='/settings?tab=remote',
+            announce_event='remote.login_refused')
+
+    def login_works(self) -> None:
+        self._cause_ended('login_refused')
 
     def stuck_download(self, run: Dict[str, Any], answer) -> None:
         label = _run_label(run)
@@ -634,14 +655,7 @@ class AlertService:
 
     def storage_clear(self, key: str) -> None:
         """The condition ended: close its open alert, if there is one."""
-        try:
-            existing = self.store.find_open(f"storage:{key}")
-            if existing:
-                from actor import SYSTEM_ACTOR
-                self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
-                self._emit()
-        except Exception:  # noqa: BLE001
-            log.exception('Could not close an alert whose cause has ended')
+        self._cause_ended(f"storage:{key}")
 
     def job_failing(self, job: str, label: str, error: str, failures: int) -> None:
         self.raise_alert(
@@ -652,11 +666,4 @@ class AlertService:
             quiet_after_dismiss=True)
 
     def job_recovered(self, job: str) -> None:
-        try:
-            existing = self.store.find_open(f"job:{job}")
-            if existing:
-                from actor import SYSTEM_ACTOR
-                self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
-                self._emit()
-        except Exception:  # noqa: BLE001
-            log.exception('Could not close an alert whose cause has ended')
+        self._cause_ended(f"job:{job}")

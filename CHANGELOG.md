@@ -22,18 +22,25 @@ the documentation rewritten.
   stay valid for up to 8 days.
 - **A saved key never goes to another address by itself.** Changing a service to a new
   host asks for its key again, for Test and for Save.
+- **One refused login stops them all.** When the remote server refuses the login, new
+  syncs wait instead of each trying again, so the server has no reason to block this
+  address. One alert says so. Press Connect in Settings → Remote server and they go on
+  by themselves. After a restart they try the login again, one after another.
 - **Test mode holds back in more places.** The test server no longer removes anything
   over SSH, and refuses to install, stop, restart or remove the shared transfer server
   or to restart the disk API.
 - **Screens say what is true.** The dashboard no longer reads "No active transfers" when
   it could not ask. "Measuring" shows until the measurement ends. A page opened before
-  live updates were switched on now updates too. Numbers that are still loading show
-  a dash, and sizes in messages match the page.
+  live updates were switched on now updates too, and live updates that were left off no
+  longer switch themselves on. A sync's details name the right server. Numbers that are
+  still loading show a dash, and sizes in messages match the page.
 - **Explore, titles and track edits:** some 20 small faults, among them two files left
   for one episode, a title matched to the wrong show, and "Sync again" forgetting
   which old files to replace.
 - **Discord:** after a retry the message shows the last try's size and speed, and it no
   longer arrives twice after a timeout.
+- **About 2,500 lines of code nothing used are gone,** thirteen addresses of the API with
+  them.
 - **Libraries updated,** with every known security fix at release time.
 
 ---
