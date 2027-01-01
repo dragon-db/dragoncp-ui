@@ -23,6 +23,9 @@ Newest first.
   account names are left out.
 - **Nothing breaks in silence.** DragonCP now writes down what it decided not to do and why,
   how it stopped, and errors in an open page. A page that breaks says so and offers Reload.
+- **Back up now.** Explore → Local can put a full copy of a video into Backups before you
+  change it with another program. The library file is not touched. The copy is pinned
+  unless you untick it, and it is never offered for removal as "same as the library file".
 
 ## 2.4.7
 

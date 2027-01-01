@@ -137,6 +137,7 @@ PICKUP = 'pickup'
 REBUILD = 'rebuild'
 CHECK = 'check'
 LEFTOVERS = 'leftovers'
+MANUAL_BACKUP = 'manual_backup'
 
 RUN = 'run'
 DIFFERENT = 'diff'
@@ -328,6 +329,20 @@ KINDS: Dict[str, KindPolicy] = {
                               'library file is touched.'),
             FILE: (SKIP, 'Skipped: leftovers are not in the index.'),
         }),
+    MANUAL_BACKUP: KindPolicy(
+        MANUAL_BACKUP, 'Back up now',
+        'An admin asked for a copy of a library file. The file in the library '
+        'stays exactly as it is.',
+        stages={
+            GUARD: (DIFFERENT, 'Checks the free space and that the file is still the one '
+                               'the admin saw. Who is watching is not asked: the file is '
+                               'only read.'),
+            MOVE: (DIFFERENT, 'Copies: nothing leaves the library. Each copy is read back '
+                              'and compared before it counts, and one of a file that '
+                              'changed meanwhile is thrown away.'),
+            FINISH: (DIFFERENT, 'The auto-delete rule is not run, and Jellyfin has nothing '
+                                'to scan: the library did not change.'),
+        }),
 }
 
 
@@ -353,6 +368,7 @@ REASON_REPAIR = 'explore_repair'
 REASON_TRACK_EDIT = 'track_edit'
 REASON_FILE_DELETE = 'file_manager_delete'
 REASON_RESTORE = 'restore_swap'
+REASON_MANUAL = 'manual_backup'
 
 REASON_FOR_KIND = {
     SYNC: REASON_SYNC,
@@ -362,6 +378,7 @@ REASON_FOR_KIND = {
     FILE_DELETE: REASON_FILE_DELETE,
     RESTORE: REASON_RESTORE,
     UNDO: REASON_RESTORE,
+    MANUAL_BACKUP: REASON_MANUAL,
 }
 
 REASON_LABELS = {
@@ -371,6 +388,7 @@ REASON_LABELS = {
     REASON_TRACK_EDIT: 'Original of an edited file',
     REASON_FILE_DELETE: 'Deleted in the file manager',
     REASON_RESTORE: 'Swapped out by a restore',
+    REASON_MANUAL: 'Backed up by hand',
 }
 
 #: The short tag each kind writes into the id of the versions it makes. The
@@ -381,6 +399,8 @@ REF_FOR_KIND = {
     FILE_DELETE: 'fmremove',
     RESTORE: 'restore',
     UNDO: 'restore',
+    # Not "manual": a version whose cause is unknown gets that one.
+    MANUAL_BACKUP: 'byhand',
 }
 
 # ---------------------------------------------------------------------------
@@ -410,6 +430,15 @@ EVENTS = Catalogue('backup', (
     Event('guard.undo', GUARD, 'Whether a restore can still be undone.'),
     Event('guard.test_mode', GUARD, 'Test mode: rehearsed, nothing moved.'),
 
+    Event('guard.space', GUARD, 'Whether the Backups disk has room for the copies.'),
+    Event('guard.unchanged', GUARD, 'Whether a file is still the one the admin saw.',
+          expected=False),
+    Event('guard.already_kept', GUARD, 'A copy made by hand of this same file is in Backups.'),
+    Event('guard.one_at_a_time', GUARD, 'Another "Back up now" is copying: only one at a time.',
+          expected=False),
+
+    Event('move.copied', MOVE, 'A library file was copied into Backups and read back.'),
+    Event('move.stopped', MOVE, 'An admin stopped the copying.'),
     Event('move.kept', MOVE, 'A library file was moved into Backups.'),
     Event('move.placed', MOVE, 'A kept version was moved into the library.'),
     Event('move.set_aside', MOVE, 'A file blocking a download was set aside until it ends.'),

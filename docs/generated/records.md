@@ -205,6 +205,12 @@ How they work: [logs and records](../areas/logs-and-records.md).
 | `guard.rule` | Backup Engine | Whether the auto-delete rule may run now. |  |
 | `guard.undo` | Backup Engine | Whether a restore can still be undone. |  |
 | `guard.test_mode` | Backup Engine | Test mode: rehearsed, nothing moved. |  |
+| `guard.space` | Backup Engine | Whether the Backups disk has room for the copies. |  |
+| `guard.unchanged` | Backup Engine | Whether a file is still the one the admin saw. | Bad |
+| `guard.already_kept` | Backup Engine | A copy made by hand of this same file is in Backups. |  |
+| `guard.one_at_a_time` | Backup Engine | Another "Back up now" is copying: only one at a time. | Bad |
+| `move.copied` | Backup Engine | A library file was copied into Backups and read back. |  |
+| `move.stopped` | Backup Engine | An admin stopped the copying. |  |
 | `move.kept` | Backup Engine | A library file was moved into Backups. |  |
 | `move.placed` | Backup Engine | A kept version was moved into the library. |  |
 | `move.set_aside` | Backup Engine | A file blocking a download was set aside until it ends. |  |

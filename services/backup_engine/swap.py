@@ -47,6 +47,7 @@ from services.media_files import recorder as media_files_recorder
 from telemetry import carry
 
 from . import stages as S
+from .index import LINK_HAND_COPY, LINK_SAME
 from .intake import KEEP
 
 logger = logging.getLogger(__name__)
@@ -176,7 +177,8 @@ class SwapMixin:
 
     def _public_plan(self, plan: SwapPlan) -> Dict[str, Any]:
         places = plan.places
-        versions = [version.as_dict() for version in plan.versions]
+        versions = [dict(version.as_dict(), same_as_library=self._is_same(version))
+                    for version in plan.versions]
         first = versions[0] if versions else {}
         same = all(file_facts.same_disk(place.source, place.target) for place in places)
         return {
@@ -194,6 +196,11 @@ class SwapMixin:
             'instant': bool(places) and same,
             'method': 'rename' if same else 'copy',
         }
+
+    def _is_same(self, version: VersionPlan) -> bool:
+        """Whether the library holds this very file: a restore would change nothing."""
+        return version.capture is not None and not version.blocked and \
+            self.link_of(version.capture)['state'] in (LINK_SAME, LINK_HAND_COPY)
 
     def _swap_plan(self, ids: List[str], files: Optional[Sequence[str]] = None,
                    place_at: Optional[Dict[str, str]] = None) -> SwapPlan:

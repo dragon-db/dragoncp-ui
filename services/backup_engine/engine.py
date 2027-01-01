@@ -22,8 +22,8 @@ What each caller uses:
 Nothing else in DragonCP moves a file into or out of the Backups folder. The
 tree and its index live in `services/backups/` and are changed only from here.
 
-The flows themselves are in four mixins, one file each: `intake.py` (keeping),
-`swap.py` (restore and undo), `housekeeping.py` (deleting and pickup) and
+The flows themselves are in five mixins, one file each: `intake.py` (keeping),
+`manual.py` (a copy an admin asks for), `swap.py` (restore and undo), `housekeeping.py` (deleting and pickup) and
 `index.py` (the index check, the restore links and the review list). This
 file is what they share: opening and closing a run, writing its records, the
 folder lock and the question to Jellyfin.
@@ -56,6 +56,7 @@ from . import stages as S
 from .housekeeping import HousekeepingMixin
 from .index import IndexMixin
 from .intake import IntakeMixin
+from .manual import ManualMixin
 from .swap import ALL_MOVED, SwapMixin
 
 log = logging.getLogger('dragoncp.backup_engine')
@@ -190,7 +191,7 @@ class Handle:
         self.item(item, state=ITEM_SKIPPED, reason=reason, **fields)
 
 
-class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
+class BackupEngine(IntakeMixin, ManualMixin, SwapMixin, HousekeepingMixin, IndexMixin):
     """The one door to Backups."""
 
     #: Run options too large for a list of runs.
@@ -237,6 +238,10 @@ class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
         #: Unfinished copies in trays the records already name.
         self._told_unfinished: set = set()
         self._started = False
+        #: The "Back up now" that is copying: (run id, its stop signal).
+        self._copying: Optional[Tuple[str, threading.Event]] = None
+        self._copy_lock = threading.Lock()
+        self._copy_thread: Optional[threading.Thread] = None
         #: One index check at a time; what the last one found; when it ran.
         self._check_lock = threading.Lock()
         self._last_check: Optional[Dict[str, Any]] = None

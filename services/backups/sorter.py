@@ -65,6 +65,7 @@ class SortedCapture:
     origin: Optional[str] = None
     #: For a file a restore swapped out: which version took its place.
     swap: Optional[Dict] = None
+    pinned: bool = False
 
     @property
     def total_size(self) -> int:
@@ -196,6 +197,7 @@ class BackupSorter:
             capture.run_id = context.get('run_id')
             capture.origin = context.get('origin')
             capture.swap = context.get('swap')
+            capture.pinned = bool(context.get('pinned'))
             self._write_manifest(capture, context)
             result.captures.append(capture)
             if capture.kind == 'unsorted':

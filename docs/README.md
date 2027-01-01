@@ -21,7 +21,7 @@ the code.
 | The copy itself: rsync, progress, pause, resume, cancel, restart | [`areas/transfers.md`](areas/transfers.md) |
 | The fast transfer server on the remote server | [`areas/fast-route.md`](areas/fast-route.md) |
 | SSH, going easy on the remote server, paths and path safety | [`areas/remote-connection.md`](areas/remote-connection.md) |
-| Keeping an old version, restoring, undoing, auto-delete, deleting kept versions | [`areas/backup-engine.md`](areas/backup-engine.md) |
+| Keeping an old version, backing up by hand, restoring, undoing, auto-delete, deleting kept versions | [`areas/backup-engine.md`](areas/backup-engine.md) |
 
 **The library on the media server**
 

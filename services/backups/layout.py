@@ -75,6 +75,9 @@ PLANS_DIR = '.explore-plans'
 # Where Edit tracks writes a new file before it takes the original's place.
 TRACK_EDITS_DIR = '.track-edits'
 
+# Where "Back up now" writes a copy until it is whole and can be filed.
+MANUAL_COPIES_DIR = '.manual-copies'
+
 _SLOT_FOLDER_RE = re.compile(r'^S(\d{2,4})E(\d{2,4})$')
 
 
@@ -140,13 +143,15 @@ class BackupLayout:
 
     # ---- the base ---------------------------------------------------------
 
-    def base(self, for_writing: bool = True) -> str:
+    def base(self, for_writing: bool = True, create: bool = True) -> str:
         """
         The configured BACKUP_PATH.
 
         Fails closed when unset. There is deliberately no fallback: the old
         `/tmp/backup` default meant every sync quietly wrote displaced media
         somewhere the OS may clear and restore would not read.
+
+        `create=False` asks whether it can be written to without making it.
         """
         value = (self.config.get('BACKUP_PATH') or '').strip()
         if not value:
@@ -159,7 +164,7 @@ class BackupLayout:
             self._refuse_when_gone(value)
             # Test mode shares this folder with the live server and changes
             # nothing in it, which includes making it.
-            if not test_mode_enabled():
+            if create and not test_mode_enabled():
                 os.makedirs(value, exist_ok=True)
         return value
 

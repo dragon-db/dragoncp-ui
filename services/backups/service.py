@@ -113,7 +113,7 @@ class BackupsService:
             'kind': capture.kind,
             'file_count': len(capture.files),
             'total_size': capture.total_size,
-            'pinned': 0,
+            'pinned': 1 if capture.pinned else 0,
             'status': 'present',
             'media_title_id': media_title_id,
             'run_id': capture.run_id,

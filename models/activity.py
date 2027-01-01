@@ -81,6 +81,7 @@ ACTIONS = {
     'files.rehearsal': 'Rehearsed a file manager run in test mode',
     # backups
     'backup.capture': 'Kept files a sync was about to replace',
+    'backup.manual': 'Backed a file up by hand',
     'backup.restore': 'Restored a backup',
     'backup.undo': 'Undid a restore',
     'backup.delete': 'Deleted a backup',

@@ -435,6 +435,75 @@ def api_backups_undo(run_id):
 
 
 # ===========================================================================
+# Back up now
+# ===========================================================================
+
+def _wanted_videos(payload: Dict) -> tuple:
+    """(library, paths inside it) from a request, or ValueError saying what is wrong."""
+    library = library_for_media_type(str(payload.get('library') or ''))
+    paths = payload.get('paths')
+    if not library:
+        raise ValueError('That library does not exist.')
+    if not isinstance(paths, list) or not paths or \
+            not all(isinstance(path, str) and validate_relative_path(path) for path in paths):
+        raise ValueError('Pick at least one video.')
+    return library, paths
+
+
+@backups_bp.route('/backups/manual/plan', methods=['POST'])
+@require_auth
+def api_backups_manual_plan():
+    """
+    What "Back up now" would copy: each video with its size, the free space,
+    and the versions it pushes out of the newest ones. Reads only.
+    """
+    try:
+        return jsonify({'status': 'success',
+                        'plan': _engine().plan_backup(*_wanted_videos(_body()))})
+    except ValueError as error:
+        return _fail(str(error))
+    except Exception as error:  # noqa: BLE001
+        return _error('Failed to look at the files', error)
+
+
+@backups_bp.route('/backups/manual', methods=['POST'])
+@require_auth
+def api_backups_manual():
+    """
+    Copy library videos into Backups. The library files stay as they are.
+
+    `library` is `movies`, `tvshows` or `anime`, `paths` are inside it, `seen`
+    is the plan's. Pinned unless `pin` is false. Answers 202 with the `run_id`
+    while the copy goes on, 200 when there was nothing to wait for (test mode),
+    409 with a `code` when it was refused.
+    """
+    payload = _body()
+    try:
+        library, paths = _wanted_videos(payload)
+        ok, message, detail = _engine().back_up(
+            library, paths, pin=payload.get('pin') is not False,
+            seen=str(payload.get('seen') or ''),
+            pin_also=_id_list(payload, 'pin_also') or [] if payload.get('pin_also') else ())
+    except ValueError as error:
+        return _fail(str(error))
+    except Exception as error:  # noqa: BLE001
+        return _error('Failed to start the backup', error)
+    if not ok:
+        return jsonify({'status': 'error', 'message': message, **detail}), 409
+    return jsonify({'status': 'success', 'message': message, **detail}), \
+        202 if detail.get('running') else 200
+
+
+@backups_bp.route('/backups/runs/<run_id>/stop', methods=['POST'])
+@require_auth
+def api_backups_stop(run_id):
+    """Stop a "Back up now" that is copying. Copies it already finished stay."""
+    if not _engine().stop_backup(run_id):
+        return _fail('That backup is not copying any more.', 409)
+    return jsonify({'status': 'success', 'message': 'Stopping.'})
+
+
+# ===========================================================================
 # The Backup Engine's runs
 # ===========================================================================
 
