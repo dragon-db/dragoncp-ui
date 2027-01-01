@@ -289,13 +289,14 @@ class OneLayerOnlyTests(unittest.TestCase):
     # Files that may format a clock time themselves, each for a stated reason.
     MAY_FORMAT = {
         'timeutil.py': 'the layer',
-        'logging_setup.py': 'log files stay server local, 24-hour, by decision',
+        'telemetry/lines.py': 'log files stay server local, 24-hour, by decision',
         'services/connectors/adapters/discord.py': 'the ISO timestamp field Discord requires',
         'services/prowlarr/service.py': 'an ISO query parameter sent to Prowlarr',
         'services/prowlarr/arr.py': 'an ISO query parameter sent to Sonarr and Radarr',
         'services/seerr/titles.py': 'an ISO value stored, not shown',
         'services/seerr/views.py': 'an ISO value stored, not shown',
         'services/seerr/arrivals.py': 'SQLite UTC text for a query, not shown',
+        'telemetry/meters.py': 'the hour a total is stored under, not shown',
         'models/activity.py': 'SQLite UTC text for a query, not shown',
     }
 

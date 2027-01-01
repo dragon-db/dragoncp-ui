@@ -320,7 +320,7 @@ class DiscordConnector(NotifyingConnector):
         payload = self.render(event, mentions)
         result = transport.send(
             'POST', credential,
-            json=payload,
+            service=self.id, json=payload,
             headers={'Content-Type': 'application/json'},
             # A Discord webhook answers 204 and nothing else on success. A 200
             # would mean the URL is not the endpoint it claims to be.

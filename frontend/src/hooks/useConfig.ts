@@ -49,17 +49,59 @@ export interface RuntimeStatusResponse {
 export type BackendLogLevel = "ERROR" | "WARNING" | "INFO" | "DEBUG" | "ALL";
 export type BackendLogEntryLevel = "CRITICAL" | Exclude<BackendLogLevel, "ALL">;
 
+/** One line of the log for programs. What is empty is left out. */
+export interface LogEntry {
+  at: string;
+  level: BackendLogEntryLevel;
+  service: string;
+  /** Who is speaking, in words: "Integration: Sonarr". */
+  tag: string;
+  message: string;
+  reason?: string;
+  job?: string;
+  trace?: string;
+  event?: string;
+  outcome?: "ok" | "failed" | "skipped";
+  source?: string;
+  version?: string;
+  facts?: Record<string, unknown>;
+  error?: { type: string; trace: string; handled?: boolean };
+}
+
+export interface LogService {
+  id: string;
+  tag: string;
+  group: string;
+  about: string;
+}
+
 export interface BackendLogResponse {
   status: string;
   log_file: string;
-  level: BackendLogLevel;
-  limit: number;
-  line_count: number;
-  size_bytes?: number;
-  last_modified?: string;
-  message?: string;
-  lines: Array<{ level: BackendLogEntryLevel; text: string }>;
+  /** Oldest first. */
+  entries: LogEntry[];
+  /** The oldest line that was looked at. */
+  looked_back_to: string | null;
+  /** False when older lines were not looked at. */
+  everything: boolean;
+  last_modified: string | null;
+  services: LogService[];
 }
+
+/** One record in the story of a job. */
+export interface ChainEntry {
+  at: string;
+  service: string;
+  tag: string;
+  event: string | null;
+  outcome: "ok" | "failed" | "skipped";
+  message: string;
+  reason: string | null;
+  job: string | null;
+  facts: Record<string, unknown> | null;
+}
+
+export type LogDownload = "people" | "programs" | "report";
 
 interface LegacyDebugResponse {
   status: string;
@@ -317,29 +359,50 @@ export function useWebSocketStatus() {
 
 export function useBackendLogs({
   level,
+  service,
   search,
   autoRefresh,
 }: {
   level: BackendLogLevel;
+  service: string;
   search: string;
   autoRefresh: boolean;
 }) {
   return useQuery({
-    queryKey: ["backend-logs", level, search],
+    queryKey: ["backend-logs", level, service, search],
     queryFn: async () => {
       const response = await api.get<BackendLogResponse>("/logs", {
-        params: { level, search: search || undefined, limit: 300 },
+        params: { level, service: service || undefined, search: search || undefined, limit: 300 },
       });
       return response.data;
     },
+    placeholderData: (previous) => previous,
     refetchInterval: autoRefresh ? 5000 : false,
   });
 }
 
+/** Everything recorded about one job and what it belongs to. */
+export function useLogChain(job: string | null) {
+  return useQuery({
+    queryKey: ["log-chain", job],
+    enabled: !!job,
+    queryFn: async () => {
+      const response = await api.get<{ entries: ChainEntry[]; cut: boolean }>("/logs/chain", {
+        params: { id: job },
+      });
+      return response.data;
+    },
+  });
+}
+
+/** The log for people, the one for programs, or the report of the last week. */
 export function useDownloadBackendLogs() {
   return useMutation({
-    mutationFn: async () => {
-      const response = await api.get<Blob>("/logs/download", { responseType: "blob" });
+    mutationFn: async (what: LogDownload) => {
+      const response = await api.get<Blob>(what === "report" ? "/logs/report" : "/logs/download", {
+        params: what === "report" ? { days: 7, download: 1 } : { for: what },
+        responseType: "blob",
+      });
       const disposition = String(response.headers["content-disposition"] ?? "");
       const match = disposition.match(
         /filename\*?=(?:UTF-8'')?["']?([^"';]+)|filename=["']?([^"';]+)/i

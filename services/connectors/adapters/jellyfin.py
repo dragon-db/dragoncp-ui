@@ -119,7 +119,7 @@ class JellyfinConnector(Connector):
         url = f"{self._base()}{path}"
         if params:
             url = f"{url}?{urlencode(params)}"
-        return transport.send('GET', url, headers=self._headers(), timeout=timeout,
+        return transport.send('GET', url, service=self.id, headers=self._headers(), timeout=timeout,
                               max_retries=0)
 
     def _post(self, path: str, params: Optional[Dict[str, Any]] = None,
@@ -127,7 +127,7 @@ class JellyfinConnector(Connector):
         url = f"{self._base()}{path}"
         if params:
             url = f"{url}?{urlencode(params)}"
-        return transport.send('POST', url, headers=self._headers(), timeout=timeout,
+        return transport.send('POST', url, service=self.id, headers=self._headers(), timeout=timeout,
                               max_retries=0)
 
     def libraries(self) -> Tuple[bool, List[Dict[str, Any]], str]:
@@ -261,5 +261,5 @@ class JellyfinConnector(Connector):
         """One of an item's images, scaled down by Jellyfin before it is sent."""
         query = urlencode({'fillWidth': width, 'quality': 85})
         url = f"{self._base()}/Items/{quote(item_id)}/Images/{quote(kind)}?{query}"
-        return transport.fetch_bytes(url, headers=self._headers(), timeout=8.0,
+        return transport.fetch_bytes(url, service=self.id, headers=self._headers(), timeout=8.0,
                                      max_bytes=4 * 1024 * 1024)

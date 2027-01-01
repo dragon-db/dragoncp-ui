@@ -24,10 +24,13 @@ import logging
 import threading
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 import timeutil
+import telemetry
+from telemetry import afresh
 
 log = logging.getLogger('dragoncp.scheduler')
 
@@ -56,6 +59,10 @@ class Job:
     first_run_delay: Optional[float] = 60.0
 
 
+#: A job that runs more often than this gets a record only when its result changes.
+OFTEN_SECONDS = 300
+
+
 @dataclass
 class _State:
     running: bool = False
@@ -65,6 +72,8 @@ class _State:
     last_result: Dict[str, Any] = field(default_factory=dict)
     consecutive_failures: int = 0
     next_run_at: Optional[float] = None
+    #: The record that this run is still going when the next is due was written.
+    told_late: bool = False
 
 
 class SchedulerService:
@@ -141,8 +150,21 @@ class SchedulerService:
                 else:
                     state.next_run_at = now + interval
 
-            if now >= state.next_run_at and not state.running:
-                self._launch(job, interval)
+            if now >= state.next_run_at:
+                if state.running:
+                    self._say_still_running(job, state)
+                else:
+                    self._launch(job, interval)
+
+    def _say_still_running(self, job: Job, state: _State) -> None:
+        """Once for each run that takes longer than its interval, not on every tick."""
+        if state.told_late:
+            return
+        state.told_late = True
+        telemetry.event(
+            log, 'job.skipped', f'{job.label}: due again while still running', telemetry.SKIPPED,
+            reason='The run before it has not ended',
+            facts={'job': job.name, 'running_seconds': round(self.clock() - state.last_run_at)})
 
     def run_now(self, name: str) -> bool:
         """Run a job now, whatever its schedule. False when it is already running."""
@@ -166,17 +188,23 @@ class SchedulerService:
             if state.running:
                 return
             state.running = True
+            state.told_late = False
             state.last_run_at = self.clock()
             state.next_run_at = state.last_run_at + interval if interval else None
         if self.inline:
             self._execute(job)
         else:
-            threading.Thread(target=self._execute, args=(job,), daemon=True,
+            threading.Thread(target=afresh(self._execute), args=(job,), daemon=True,
                              name=f"job-{job.name}").start()
 
     def _execute(self, job: Job) -> None:
+        with telemetry.working_on(job=f'job_{job.name}_{uuid.uuid4().hex[:6]}'):
+            self._run(job)
+
+    def _run(self, job: Job) -> None:
         state = self._state[job.name]
         ok, result = False, {}
+        ok_before = state.last_ok
         try:
             result = job.run() or {}
             ok = bool(result.get('ok', True))
@@ -191,6 +219,7 @@ class SchedulerService:
             state.last_result = result
             state.consecutive_failures = 0 if ok else state.consecutive_failures + 1
             self._save(job.name, state)
+            self._record(job, state, ok_before)
 
         if self.alerts is not None:
             if not ok and state.consecutive_failures >= FAILURES_BEFORE_ALERT:
@@ -199,6 +228,24 @@ class SchedulerService:
                                         state.consecutive_failures)
             elif ok:
                 self.alerts.job_recovered(job.name)
+
+    @staticmethod
+    def _record(job: Job, state: _State, ok_before: Optional[bool]) -> None:
+        due_in = (state.next_run_at or 0) - (state.last_run_at or 0)
+        if 0 < due_in < OFTEN_SECONDS and state.last_ok == ok_before:
+            # Every few seconds, and the same as the last time: only counted.
+            telemetry.tally('job.finished', 'scheduler',
+                            telemetry.OK if state.last_ok else telemetry.FAILED)
+            return
+        said = str(state.last_result.get('summary') or state.last_result.get('error') or '')
+        telemetry.event(
+            log, 'job.finished', f'{job.label}: {said or "done"}',
+            telemetry.OK if state.last_ok else telemetry.FAILED,
+            reason=None if state.last_ok else said or 'No reason given',
+            level=None if state.last_ok else logging.WARNING,
+            facts={'job': job.name, 'took_ms': round(
+                       1000 * ((state.last_finished_at or 0) - (state.last_run_at or 0))),
+                   'failures_in_a_row': state.consecutive_failures})
 
     # --------------------------------------------------------------- status
 

@@ -17,6 +17,7 @@ whether the numbers can be used and whose `error` is a sentence for a person.
 import os
 import re
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Dict, Optional
 
 SOURCE_LOCAL = 'local'
@@ -165,7 +166,7 @@ def read_disk_api(endpoint: str, token: str = '', send=None) -> Reading:
         return failed(SOURCE_API, 'No disk API is configured')
     if send is None:
         from services.connectors import transport
-        send = transport.send
+        send = partial(transport.send, service='disk_api')
     headers = {'Authorization': f"Bearer {token}"} if token else {}
     try:
         response = send('GET', endpoint, headers=headers, timeout=10)

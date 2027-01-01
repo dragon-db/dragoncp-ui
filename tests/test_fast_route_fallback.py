@@ -354,7 +354,8 @@ class StartRegistersTheFallbackTests(unittest.TestCase):
                 os.path.join(self.tmp.name, 'Example Show', 'Season 01'), 'folder',
                 os.path.join(self.tmp.name, 'staging', 't1'))
         self.assertTrue(started)
-        self.assertEqual(thread.call_args[1]['target'], service._monitor_transfer)
+        self.assertEqual(thread.call_args[1]['target'].__wrapped__,
+                         service._monitor_transfer)
         self.assertIsNotNone(service.current_attempt('t1').ssh_fallback)
 
     def test_a_copy_that_starts_on_ssh_has_nothing_to_fall_back_to(self):

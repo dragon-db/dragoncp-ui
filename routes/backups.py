@@ -13,6 +13,7 @@ the client sends is an identifier looked up in the index — no path from a
 request is ever joined onto the filesystem directly.
 """
 
+import logging
 from typing import Any, Dict, List, Optional
 
 from flask import Blueprint, jsonify, request
@@ -25,6 +26,8 @@ from services.backup_engine import stages as S
 from services.backups.identity import library_for_media_type
 from services.backups.reporting import summarise, summary_line
 from services.sizes import size_words
+
+logger = logging.getLogger(__name__)
 
 backups_bp = Blueprint('backups', __name__)
 
@@ -74,7 +77,7 @@ def _body() -> Dict:
 
 def _error(what: str, error: Exception):
     """An answer for something that broke on the server, with the reason."""
-    print(f"❌ {what}: {error}")
+    logger.error(f"{what}: {error}")
     return _fail(f"{what}: {error}", 500)
 
 
@@ -156,7 +159,7 @@ def api_backups_overview():
         overview['links'] = _engine().link_counts()
         return jsonify({'status': 'success', **overview})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error building the backups overview: {error}")
+        logger.error(f"Error building the backups overview: {error}")
         return _fail(f'Failed to load the overview: {error}', 500)
 
 
@@ -279,7 +282,7 @@ def api_backups_for_media():
         return jsonify({'status': 'success', **_engine().versions_for(
             library, folder, request.args.get('season', type=int))})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error listing the kept versions of {folder!r}: {error}")
+        logger.error(f"Error listing the kept versions of {folder!r}: {error}")
         return _fail(f'Failed to list the kept versions: {error}', 500)
 
 
@@ -306,7 +309,7 @@ def api_backups_compare(capture_id):
         status = getattr(error, 'status', 500)
         message = getattr(error, 'message', None) or str(error)
         if status >= 500:
-            print(f"❌ Error comparing {capture_id}: {error}")
+            logger.error(f"Error comparing {capture_id}: {error}")
         return _fail(message if status < 500 else f'Could not read the files: {message}',
                      status)
 
@@ -344,7 +347,7 @@ def api_backups_plan_many():
     try:
         return jsonify({'status': 'success', 'plan': _engine().plan_restore(ids, files)})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error planning a restore: {error}")
+        logger.error(f"Error planning a restore: {error}")
         return _fail(f'Failed to plan the restore: {error}', 500)
 
 
@@ -369,7 +372,7 @@ def api_backups_restore_many():
         return _restore_answer(*_engine().restore(
             ids, files, ignore_playback=payload.get('ignore_playback') is True))
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error restoring {ids}: {error}")
+        logger.error(f"Error restoring {ids}: {error}")
         return _fail(f'Failed to restore: {error}', 500)
 
 
@@ -389,7 +392,7 @@ def api_backups_plan(capture_id):
     try:
         return jsonify({'status': 'success', 'plan': _engine().plan_restore([capture_id], files)})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error planning a restore for {capture_id}: {error}")
+        logger.error(f"Error planning a restore for {capture_id}: {error}")
         return _fail(f'Failed to plan the restore: {error}', 500)
 
 
@@ -406,7 +409,7 @@ def api_backups_restore(capture_id):
         return _restore_answer(*_engine().restore(
             [capture_id], files, ignore_playback=body.get('ignore_playback') is True))
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error restoring {capture_id}: {error}")
+        logger.error(f"Error restoring {capture_id}: {error}")
         return _fail(f'Failed to restore: {error}', 500)
 
 
@@ -427,7 +430,7 @@ def api_backups_undo(run_id):
             return jsonify({'status': 'error', 'message': message, **detail}), 400
         return jsonify({'status': 'success', 'message': message, **detail})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error undoing {run_id}: {error}")
+        logger.error(f"Error undoing {run_id}: {error}")
         return _fail(f'Failed to undo: {error}', 500)
 
 
@@ -654,7 +657,7 @@ def api_backups_delete_many():
                                            'backup_run': result.get('run_id')}))
         return jsonify({'status': 'success', 'message': _deleted_message(result), **result})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error deleting backups: {error}")
+        logger.error(f"Error deleting backups: {error}")
         return _fail(f'Failed to delete: {error}', 500)
 
 
@@ -693,7 +696,7 @@ def api_backups_rebuild():
             **result,
         })
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error rebuilding the backup index: {error}")
+        logger.error(f"Error rebuilding the backup index: {error}")
         return _fail(f'Failed to rebuild the index: {error}', 500)
 
 
@@ -743,7 +746,7 @@ def api_backups_index():
             titles_limit=request.args.get('titles_limit', type=int),
             titles_offset=request.args.get('titles_offset', 0, type=int))})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error reading the backups index: {error}")
+        logger.error(f"Error reading the backups index: {error}")
         return _fail(f'Failed to read the index: {error}', 500)
 
 
@@ -759,7 +762,7 @@ def api_backups_review():
         _engine().check_quietly()
         return jsonify({'status': 'success', **_engine().review()})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error building the backups review: {error}")
+        logger.error(f"Error building the backups review: {error}")
         return _fail(f'Failed to build the review: {error}', 500)
 
 
@@ -787,7 +790,7 @@ def api_backups_check():
         return jsonify({'status': 'success' if result['ok'] else 'error',
                         'message': result['summary'], **result}), (200 if result['ok'] else 409)
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error checking the backups index: {error}")
+        logger.error(f"Error checking the backups index: {error}")
         return _fail(f'The check failed: {error}', 500)
 
 
@@ -836,7 +839,7 @@ def api_backups_remove_leftovers():
             message = f"Nothing was removed: {first}"
         return jsonify({'status': 'success', 'message': message, **result})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error removing leftovers: {error}")
+        logger.error(f"Error removing leftovers: {error}")
         return _fail(f'Failed to remove the leftovers: {error}', 500)
 
 

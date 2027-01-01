@@ -36,8 +36,10 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from ssh import FAILED_AUTH, FAILED_HOST_KEY, SSHManager
+import telemetry
 import timeutil
+from ssh import FAILED_AUTH, FAILED_HOST_KEY, SSHManager
+from telemetry.meters import logged_in
 
 log = logging.getLogger('dragoncp.remote_session')
 
@@ -168,6 +170,7 @@ class RemoteSession:
             answer = self._try(manual)
             changed = self.paused != before
         if changed:
+            self._say_hold()
             self._hold_changed()
         return answer
 
@@ -185,8 +188,11 @@ class RemoteSession:
                 return
             before = self.paused
             self._note_failure(kind, message, by_sync)
-        log.warning('The remote server refused a login: %s', message)
+        telemetry.event(log, 'login.refused', 'The remote server refused a login',
+                        telemetry.FAILED, reason=message or kind, level=logging.WARNING,
+                        facts={'kind': kind, 'login_of': 'sync' if by_sync else 'fast transfer set-up'})
         if not before:
+            self._say_hold()
             self._hold_changed()
 
     def _try(self, manual: bool) -> Tuple[bool, str]:
@@ -222,15 +228,21 @@ class RemoteSession:
             host_key_policy=self.config.get('SSH_HOST_KEY_CHECKING', 'accept-new'),
             known_hosts_file=self.config.get('SSH_KNOWN_HOSTS_FILE', ''))
         how = 'by hand' if manual else 'automatically'
-        if not manager.connect():
+        began = time.monotonic()
+        connected = manager.connect()
+        logged_in('browse session', ok=connected, seconds=time.monotonic() - began)
+        if not connected:
             self._note_failure(getattr(manager, 'last_error_kind', None),
                                getattr(manager, 'last_error', ''))
-            log.warning('Could not connect to the remote server %s (%s, failure %d): %s',
-                        host, how, self.failures, self.last_error)
+            telemetry.event(
+                log, 'login.failed', f'Could not connect to the remote server ({how})',
+                telemetry.FAILED, reason=self.last_error, level=logging.WARNING,
+                facts={'how': how, 'kind': self.last_error_kind, 'failure_number': self.failures,
+                       'stops_automatic_tries': self.paused})
             return False, self._failure_text()
 
         previous, self.manager = self.manager, manager
-        self.failures = 0
+        failed_before, self.failures = self.failures, 0
         self.last_failure_at = None
         self.last_error = ''
         self.last_error_kind = None
@@ -243,7 +255,9 @@ class RemoteSession:
                 previous.disconnect()
             except Exception:  # noqa: BLE001 - already closed
                 pass
-        log.info('Connected to the remote server %s (%s)', host, how)
+        telemetry.event(log, 'login.opened', f'Connected to the remote server ({how})',
+                        facts={'how': how, 'failures_before': failed_before,
+                               'replaced_a_session': previous is not None})
         self._changed()
         return True, 'Connected'
 
@@ -267,9 +281,17 @@ class RemoteSession:
                     manager.disconnect()
                 except Exception:  # noqa: BLE001 - already closed
                     pass
+        log.info('The session with the remote server was closed by hand')
         self._changed()
 
     # ------------------------------------------------------------ helpers
+
+    def _say_hold(self) -> None:
+        if self.paused:
+            telemetry.event(log, 'login.hold_started', 'No more logins until a person connects',
+                            telemetry.FAILED, reason=self._failure_text(), level=logging.WARNING)
+        else:
+            telemetry.event(log, 'login.hold_ended', 'Logins are allowed again')
 
     def _manual_allowed_at(self) -> float:
         if self.last_failure_at is None:

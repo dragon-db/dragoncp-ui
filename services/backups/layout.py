@@ -39,6 +39,7 @@ tree. See security.py.
 """
 
 import hashlib
+import logging
 import os
 import re
 import tempfile
@@ -59,6 +60,8 @@ from .identity import (
     SlotIdentity,
     parse_capture_id,
 )
+
+logger = logging.getLogger(__name__)
 
 # Top-level names inside BACKUP_PATH that are not libraries.
 STAGING_DIR = '.staging'
@@ -377,7 +380,7 @@ class BackupLayout:
         try:
             return sorted(os.listdir(path))
         except OSError as error:
-            print(f"⚠️  Skipping unreadable backup directory {path}: {error}")
+            logger.warning(f"Skipping unreadable backup directory {path}: {error}")
             return []
 
     def scan(self) -> Iterator[CaptureLocation]:

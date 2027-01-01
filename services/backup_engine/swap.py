@@ -22,6 +22,7 @@ restore either happens whole or changes nothing.
 """
 
 import filecmp
+import logging
 import os
 import shutil
 import threading
@@ -43,9 +44,12 @@ from services.backups.indexer import CARRIED_FIELDS, GONE, HOLDS, UNKNOWN
 from services.backups.layout import LIBRARIES, UNSORTED_DIR
 from services.explore.identity import EpisodeKey, season_number_from_folder
 from services.media_files import recorder as media_files_recorder
+from telemetry import carry
 
 from . import stages as S
 from .intake import KEEP
+
+logger = logging.getLogger(__name__)
 
 PLACE = 'place'
 RETURN = 'return'
@@ -819,7 +823,8 @@ class SwapMixin:
 
         if same:
             return work()
-        threading.Thread(target=work, daemon=True, name=f"restore-{handle.id}").start()
+        threading.Thread(target=carry(work, job=handle.id), daemon=True,
+                         name=f"restore-{handle.id}").start()
         return True, f"Restoring {plan.label}. Copying between disks takes a while.", dict(
             payload, state=S.RUNNING_STATE, running=True)
 
@@ -1109,7 +1114,7 @@ class SwapMixin:
             try:
                 write(item, reason, **fields)
             except Exception as error:  # noqa: BLE001 - tried once more below
-                print(f"⚠️  Could not write down what happened to {item['from_path']}: {error}")
+                logger.warning(f"Could not write down what happened to {item['from_path']}: {error}")
                 unwritten.append(item)
 
         homes = [item['from_path'] for item in moved]
@@ -1162,7 +1167,7 @@ class SwapMixin:
         try:
             self._index_as_on_disk(handle, items, snapshots)
         except Exception as error:  # noqa: BLE001 - the index can be rebuilt
-            print(f"⚠️  Could not update the index after a failed {what}: {error}")
+            logger.warning(f"Could not update the index after a failed {what}: {error}")
         text = f"The {what} did not happen: {why}. " + self._back_words(items)
         self._close_whatever(handle, S.FAILED_STATE, text, S.MOVE)
         return text
@@ -1186,14 +1191,14 @@ class SwapMixin:
                 return True, (closed or {}).get('outcome_message') or '', \
                     dict(payload, state=state)
             except Exception as problem:  # noqa: BLE001 - tried again, then said plainly
-                print(f"⚠️  Could not finish writing down {handle.id}: {problem}")
+                logger.warning(f"Could not finish writing down {handle.id}: {problem}")
         text = (f"The files of {label} were swapped, but not everything could be written "
                 f"down: {error}. Check the index on the Backups page.")
         try:
             self._index_as_on_disk(handle, self.store.items(handle.id),
                                    self._known_versions(self.store.get(handle.id) or {}))
         except Exception as problem:  # noqa: BLE001 - the index can be rebuilt
-            print(f"⚠️  Could not update the index after a swap: {problem}")
+            logger.warning(f"Could not update the index after a swap: {problem}")
         self._close_whatever(handle, S.PARTIAL, text)
         return True, text, dict(payload, state=S.PARTIAL)
 
@@ -1214,7 +1219,7 @@ class SwapMixin:
                 self._close(handle, state, text)
                 return
             except Exception as error:  # noqa: BLE001
-                print(f"⚠️  Could not close the backup run {handle.id}: {error}")
+                logger.warning(f"Could not close the backup run {handle.id}: {error}")
         self._release(handle)
         self._unclosed.append((handle, state, text, 0))
 
@@ -1779,7 +1784,7 @@ class SwapMixin:
             try:
                 self.indexer.reindex_capture(capture_id)
             except Exception as error:  # noqa: BLE001
-                print(f"⚠️  Could not re-read version {capture_id}: {error}")
+                logger.warning(f"Could not re-read version {capture_id}: {error}")
             handle.record('file.version_gone',
                           f"{display} is in the library now; {self._plural(len(left), 'file')} "
                           f"of that version stay in Backups.", version=capture_id,
@@ -1858,7 +1863,7 @@ class SwapMixin:
             if handle.kind and (self.store.get(handle.id) or {}).get('state') in S.LIVE_STATES:
                 handle.record('finish.told', 'Written to Activity.')
         except Exception as error:  # noqa: BLE001 - a note, never the swap
-            print(f"⚠️  Could not write the restore to Activity: {error}")
+            logger.warning(f"Could not write the restore to Activity: {error}")
 
     # --------------------------------------------------------------------- undo
 
@@ -2078,7 +2083,8 @@ class SwapMixin:
 
         if same:
             return work()
-        threading.Thread(target=work, daemon=True, name=f"undo-{handle.id}").start()
+        threading.Thread(target=carry(work, job=handle.id), daemon=True,
+                         name=f"undo-{handle.id}").start()
         return True, f"Undoing the restore of {label}. Copying between disks takes a while.", \
             dict(payload, state=S.RUNNING_STATE, running=True)
 

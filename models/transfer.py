@@ -5,11 +5,14 @@ Database model for transfer operations and metadata parsing
 """
 
 import json
+import logging
 import re
 from datetime import datetime
 from typing import List, Dict, Optional
 
 from actor import Actor, current_actor
+
+logger = logging.getLogger(__name__)
 
 
 def _starter_for(transfer_data: Dict) -> Actor:
@@ -59,8 +62,8 @@ class Transfer:
     
     def create(self, transfer_data: Dict) -> str:
         """Create a new transfer record"""
-        print(f"📝 Creating transfer record for {transfer_data['transfer_id']}")
-        print(f"📝 Transfer data: {transfer_data}")
+        logger.debug(f"Creating transfer record for {transfer_data['transfer_id']}")
+        logger.debug(f"Transfer data: {transfer_data}")
         
         # Parse metadata from folder and season names
         parsed_data = self._parse_metadata(
@@ -69,7 +72,7 @@ class Transfer:
             transfer_data.get('media_type', '')
         )
         
-        print(f"📝 Parsed metadata: {parsed_data}")
+        logger.debug(f"Parsed metadata: {parsed_data}")
 
         starter = _starter_for(transfer_data)
 
@@ -119,12 +122,10 @@ class Transfer:
                     transfer_data.get('sync_run_id'),
                 ))
                 conn.commit()
-                print(f"✅ Transfer record created successfully for {transfer_data['transfer_id']}")
+                logger.info(f"Transfer record created successfully for {transfer_data['transfer_id']}")
                 return transfer_data['transfer_id']
         except Exception as e:
-            print(f"❌ Error creating transfer record: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error creating transfer record: {e}")
             raise
     
     def update(self, transfer_id: str, updates: Dict) -> bool:
@@ -458,7 +459,7 @@ class Transfer:
 
                 deleted_count = cursor.rowcount or 0
                 total_deleted += deleted_count
-                print(f"🧹 Cleaned up {deleted_count} duplicate transfers for path: {dest_path} (kept id {keep_id})")
+                logger.info(f"Cleaned up {deleted_count} duplicate transfers for path: {dest_path} (kept id {keep_id})")
 
             conn.commit()
             return total_deleted

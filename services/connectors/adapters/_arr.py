@@ -12,6 +12,7 @@ downloading?" (`InFlight`, `classify_row`). Which downloads count is decided
 here; how long to wait is decided by the engine.
 """
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,6 +26,8 @@ from services.connectors.base import (
     ConfigField,
     Connector,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Queue states that mean something is genuinely still on its way.
 #:
@@ -261,7 +264,7 @@ class ArrConnector(Connector):
 
         result = transport.send(
             'GET', f"{base}{self.status_path}",
-            headers={'X-Api-Key': self.api_key()},
+            service=self.id, headers={'X-Api-Key': self.api_key()},
             timeout=8,
         )
 
@@ -312,11 +315,11 @@ class ArrConnector(Connector):
         verb = (method or '').upper()
         if verb not in READ_ONLY_METHODS:
             if test_mode_enabled():
-                print(f"🧪 TEST_MODE: refused {verb} {path} to {self.display_name} "
-                      f"— these connectors are read-only")
+                logger.info(f"TEST_MODE: refused {verb} {path} to {self.display_name} "
+                      f"— these connectors are read-only", extra={'service': self.id})
             else:
-                print(f"⛔ Refused {verb} {path} to {self.display_name} "
-                      f"— these connectors are read-only")
+                logger.warning(f"Refused {verb} {path} to {self.display_name} "
+                      f"— these connectors are read-only", extra={'service': self.id})
             return False, None
 
         base = self.base_url()
@@ -332,7 +335,7 @@ class ArrConnector(Connector):
                                      if v not in (None, '', [])}, doseq=True)
         result = transport.send(
             verb, f"{base}{path}{query}",
-            headers={'X-Api-Key': self.api_key()}, timeout=timeout,
+            service=self.id, headers={'X-Api-Key': self.api_key()}, timeout=timeout,
         )
         if not result.ok:
             return False, None
@@ -355,11 +358,11 @@ class ArrConnector(Connector):
         command sent twice is queued twice.
         """
         if name not in self.allowed_commands:
-            print(f"⛔ Refused command {name} to {self.display_name} "
-                  f"— not one DragonCP may send")
+            logger.warning(f"Refused command {name} to {self.display_name} "
+                  f"— not one DragonCP may send", extra={'service': self.id})
             return False, None, f"DragonCP never asks {self.display_name} to run {name}"
         if test_mode_enabled():
-            print(f"🧪 TEST_MODE: did not send {name} to {self.display_name}")
+            logger.info(f"TEST_MODE: did not send {name} to {self.display_name}", extra={'service': self.id})
             return False, None, f"Test mode: {self.display_name} was not asked"
         base = self.base_url()
         if not base or not self.api_key():
@@ -367,7 +370,7 @@ class ArrConnector(Connector):
         payload = dict(body or {})
         payload['name'] = name
         result = transport.send(
-            'POST', f"{base}/api/v3/command", json=payload,
+            'POST', f"{base}/api/v3/command", service=self.id, json=payload,
             headers={'X-Api-Key': self.api_key()}, timeout=15.0, max_retries=0,
         )
         if not result.ok:
@@ -390,17 +393,17 @@ class ArrConnector(Connector):
         verb = (method or '').upper()
         if not any(verb == allowed and re.fullmatch(pattern, path or '')
                    for allowed, pattern in self.allowed_writes):
-            print(f"⛔ Refused {verb} {path} to {self.display_name} "
-                  f"— not a change DragonCP may make")
+            logger.warning(f"Refused {verb} {path} to {self.display_name} "
+                  f"— not a change DragonCP may make", extra={'service': self.id})
             return False, None, f"DragonCP never sends that change to {self.display_name}"
         if test_mode_enabled():
-            print(f"🧪 TEST_MODE: did not send {verb} {path} to {self.display_name}")
+            logger.info(f"TEST_MODE: did not send {verb} {path} to {self.display_name}", extra={'service': self.id})
             return False, None, f"Test mode: {self.display_name} was not changed"
         base = self.base_url()
         if not base or not self.api_key():
             return False, None, f"{self.display_name} is not set up"
         result = transport.send(
-            verb, f"{base}{path}", json=body,
+            verb, f"{base}{path}", service=self.id, json=body,
             headers={'X-Api-Key': self.api_key()}, timeout=timeout, max_retries=0,
         )
         if not result.ok:

@@ -4,6 +4,7 @@ DragonCP Transfer Coordinator
 Main orchestrator that coordinates transfer, backup, webhook, and notification services
 """
 
+import logging
 import os
 import time
 import threading
@@ -30,7 +31,6 @@ from services.backup_engine.intake import WATCHED as LEFT_WATCHED
 from models.alert import AlertStore
 from models.sync_run import SyncRunStore
 from models.backup_run import BackupRunStore
-from services.sync_logger import log_sync
 from services.queue_manager import QueueManager
 from services.path_service import PathService
 from services.settings_service import SettingsService
@@ -38,6 +38,8 @@ from services.remote_daemon import RemoteDaemonService
 from services.media_files import recorder as media_files_recorder
 
 from services.simulation_service import simulation_staging_dir
+
+logger = logging.getLogger(__name__)
 
 # How long a pause, a resume or a retry waits for the copy before it to be
 # gone and tidied up after. rsync normally stops within a second, and the wait
@@ -47,13 +49,16 @@ SETTLE_WAIT_SECONDS = 10.0
 # The model owns the definition of "active"; importing it here keeps one list
 # rather than two that can drift.
 from models.transfer import Transfer as _Transfer
+import telemetry
+from services.transfer_records import could_not_start, for_copy
+from telemetry import carry
 
 
 class TransferCoordinator:
     """Main coordinator that orchestrates all transfer-related operations"""
     
     def __init__(self, config, db_manager, socketio=None):
-        print("🔄 Initializing TransferCoordinator")
+        logger.debug("Initializing TransferCoordinator")
         self.config = config
         self.db = db_manager
         self.socketio = socketio
@@ -143,7 +148,7 @@ class TransferCoordinator:
         self._op_locks: Dict[str, threading.Lock] = {}
         self._op_guard = threading.Lock()
 
-        print("✅ TransferCoordinator initialized")
+        logger.debug("TransferCoordinator initialized")
 
         # Clean up stale transfer tracking before resuming. Nothing is started
         # here: the sync engine first looks at what the restart interrupted
@@ -177,7 +182,7 @@ class TransferCoordinator:
         try:
             self.backup_engine.start()
         except Exception as error:  # noqa: BLE001 - start-up must survive this
-            print(f"⚠️  The Backup Engine could not start its housekeeping: {error}")
+            logger.warning(f"The Backup Engine could not start its housekeeping: {error}")
         for transfer_id in self._resumed_transfer_ids or []:
             self._watch(transfer_id)
         # Half-copied pieces of old failed copies that nobody retried.
@@ -187,7 +192,7 @@ class TransferCoordinator:
         try:
             self.remote_daemon.resume_idle_stop(self._transfers_still_active)
         except Exception as error:  # noqa: BLE001 - housekeeping only
-            print(f"⚠️  Could not pick up the pending transfer server stop: {error}")
+            logger.warning(f"Could not pick up the pending transfer server stop: {error}")
         # After recovery: a transfer started now goes through the engine's
         # hooks like any other, instead of being mistaken for an interrupted one.
         self.queue_manager.promote_waiting()
@@ -201,11 +206,10 @@ class TransferCoordinator:
         try:
             getattr(engine, name)(*args)
         except Exception as error:  # noqa: BLE001 - bookkeeping must not break a transfer
-            print(f"⚠️  Sync engine hook {name} failed: {error}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Sync engine hook {name} failed: {error}")
     
     # Transfer Operations
+    @for_copy
     def start_transfer(self, transfer_id: str, source_path: str, dest_path: str,
                       operation_type: str = "folder", media_type: str = "",
                       folder_name: str = "", season_name: str = None,
@@ -224,23 +228,10 @@ class TransferCoordinator:
         """
         extra_fields = extra_fields or {}
         
-        log_sync("TransferCoordinator", "start_transfer() called",
-                icon="🎯", transfer_id=transfer_id)
-        log_sync("TransferCoordinator", f"dest_path: {dest_path}", 
-                icon="📁", transfer_id=transfer_id, indent=1)
-        
         # STRICT VALIDATION: Check for duplicate destination BEFORE creating transfer
-        log_sync("TransferCoordinator", "Checking for duplicate destination...",
-                icon="🔍", transfer_id=transfer_id)
         is_duplicate, existing_transfer_id = self.queue_manager.check_duplicate_destination(dest_path, transfer_id)
-        log_sync("TransferCoordinator", f"is_duplicate={is_duplicate}, existing={existing_transfer_id}", 
-                icon="📋", transfer_id=transfer_id, indent=1)
         
         if is_duplicate:
-            print("🚫 PATH CONFLICT DETECTED - QUEUING!")
-            print(f"   Transfer {transfer_id} -> {dest_path}")
-            print(f"   Existing transfer {existing_transfer_id} already syncing to this path")
-            
             # Get the existing transfer details for a better message
             existing_transfer = self.transfer_model.get(existing_transfer_id)
             if existing_transfer:
@@ -276,7 +267,7 @@ class TransferCoordinator:
             # Update webhook notification status to QUEUED_PATH if this is from a webhook
             # This will be handled by the calling service (the sync engine)
             
-            print(f"✅ Transfer {transfer_id} queued (QUEUED_PATH) - will start when path is free")
+            self.queue_manager.say_waits(transfer_id, 'folder', existing_transfer_id)
             
             # Emit WebSocket notification
             if self.socketio:
@@ -292,9 +283,9 @@ class TransferCoordinator:
             return (True, 'QUEUED_PATH')  # Transfer queued due to path conflict
         
         # Register transfer with queue manager
-        print("📝 Registering transfer with queue manager...")
+        logger.debug("Registering transfer with queue manager...")
         can_start, queue_status = self.queue_manager.register_transfer(transfer_id, dest_path)
-        print(f"   can_start: {can_start}, queue_status: {queue_status}")
+        logger.debug(f"can_start: {can_start}, queue_status: {queue_status}")
         
         # If queued, create record with 'queued' status and return
         if queue_status == 'queued':
@@ -315,7 +306,6 @@ class TransferCoordinator:
             
             transfer_data.update(extra_fields)
             self.transfer_model.create(transfer_data)
-            print(f"⏳ Transfer {transfer_id} added to queue")
             
             # Emit WebSocket notification
             if self.socketio:
@@ -328,7 +318,7 @@ class TransferCoordinator:
         
         # If can start immediately, create with 'pending' status and start transfer
         if can_start:
-            print("✅ Can start immediately, creating transfer record...")
+            logger.debug("Can start immediately, creating transfer record...")
             # Create transfer record with 'pending' status (will be updated to 'running' by start_rsync_process)
             transfer_data = {
                 'transfer_id': transfer_id,
@@ -345,7 +335,7 @@ class TransferCoordinator:
             
             transfer_data.update(extra_fields)
             self.transfer_model.create(transfer_data)
-            print("✅ Transfer record created with status 'pending'")
+            logger.debug("Transfer record created with status 'pending'")
             
             # Where rsync sends anything this transfer displaces.
             backup_dir = self._staging_dir(transfer_id)
@@ -360,15 +350,15 @@ class TransferCoordinator:
                 })
                 self.queue_manager.unregister_transfer(transfer_id, dest_path)
                 return (False, 'failed')
-            print(f"📁 Backup staging dir: {backup_dir}")
+            logger.debug(f"Backup staging dir: {backup_dir}")
 
             # Start the actual transfer process. The engine flips its run to
             # "copying" first, so a webhook arriving from here on goes to the
             # follow-up batch rather than into a copy that may have started.
-            print("🚀 Calling start_rsync_process...")
+            logger.debug("Calling start_rsync_process...")
             self._hook('before_transfer_start', transfer_id)
             success = self.transfer_service.start_rsync_process(transfer_id, source_path, dest_path, operation_type, backup_dir)
-            print(f"   start_rsync_process returned: {success}")
+            logger.debug(f"start_rsync_process returned: {success}")
 
             if success:
                 self._hook('on_transfer_started', transfer_id)
@@ -419,9 +409,10 @@ class TransferCoordinator:
             # Unsure means leave it running. A transfer server left up costs a
             # listening port; one stopped underneath a running transfer costs
             # the transfer.
-            print(f"⚠️  Could not check for active transfers: {error}")
+            logger.warning(f"Could not check for active transfers: {error}")
             return True
 
+    @for_copy
     def _on_route_fallback(self, transfer_id: str, return_code: int, reason: str) -> None:
         """A copy failed on the fast route and is running again over SSH."""
         transfer = self.transfer_model.get(transfer_id) or {}
@@ -458,7 +449,7 @@ class TransferCoordinator:
         try:
             self.remote_daemon.release(self._transfers_still_active)
         except Exception as error:  # noqa: BLE001 - housekeeping only
-            print(f"⚠️  Could not release the transfer server: {error}")
+            logger.warning(f"Could not release the transfer server: {error}")
 
     def _record_what_changed(self, transfer_id: str, status: str) -> None:
         """
@@ -470,9 +461,7 @@ class TransferCoordinator:
         try:
             self._settle_backups(transfer_id, status)
         except Exception as be:  # noqa: BLE001 - the copy already ended
-            print(f"⚠️  Backup Engine error for {transfer_id}: {be}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Backup Engine error for {transfer_id}: {be}")
 
         # The master media table: what this transfer put here, replaced or
         # removed. After the Backup Engine, so each line can point at the
@@ -483,7 +472,7 @@ class TransferCoordinator:
                 if files is not None:
                     files.transfer_finished(self.transfer_model.get(transfer_id))
             except Exception as fe:
-                print(f"⚠️  File history error for {transfer_id}: {fe}")
+                logger.warning(f"File history error for {transfer_id}: {fe}")
 
     def _settle_backups(self, transfer_id: str, status: str) -> Dict:
         """
@@ -515,10 +504,10 @@ class TransferCoordinator:
 
         result = self.backup_engine.settle_transfer(transfer_id, status, plan, say)
         if result.get('versions'):
-            print(f"💾 Backed up {result['files']} file(s) into "
+            logger.info(f"Backed up {result['files']} file(s) into "
                   f"{result['versions']} version(s)")
         for error in result.get('errors', []):
-            print(f"⚠️  Backup Engine: {error}")
+            logger.warning(f"Backup Engine: {error}")
         if not plan or not plan.get('replaced') or engine is None:
             return result
 
@@ -529,7 +518,7 @@ class TransferCoordinator:
         if waiting:
             engine.left_while_watched(transfer, waiting, plan.get('planned_at'))
         if result.get('moved'):
-            print(f"♻️  {transfer_id}: moved {len(result['moved'])} old version(s) to Backups")
+            logger.info(f"{transfer_id}: moved {len(result['moved'])} old version(s) to Backups")
         # Each line above went through the log, which also makes it the
         # transfer's last message. The last message of a finished copy is its
         # result, not the last step.
@@ -540,6 +529,7 @@ class TransferCoordinator:
         engine.note_replacements(transfer, result)
         return result
 
+    @for_copy
     def settle_backups_again(self, transfer_id: str, status: str) -> None:
         """
         The end of a copy that a crash cut off before its old files were kept.
@@ -591,7 +581,7 @@ class TransferCoordinator:
         # sync; when this run ends, the sync it closes is the one it ran for.
         sync_run_id = (self.transfer_model.get(transfer_id) or {}).get('sync_run_id')
         threading.Thread(
-            target=self._post_transfer_completion,
+            target=carry(self._post_transfer_completion),
             args=(transfer_id, attempt, sync_run_id),
             daemon=True
         ).start()
@@ -620,7 +610,7 @@ class TransferCoordinator:
             if row.get('transport') in self.queue_manager.SSH_TRANSPORTS:
                 self.queue_manager.promote_waiting()
         except Exception as error:  # noqa: BLE001 - the copy is running either way
-            print(f"⚠️  Could not look at the queue after {transfer_id} started: {error}")
+            logger.warning(f"Could not look at the queue after {transfer_id} started: {error}")
 
     def _after_failed_start(self, transfer_id: str) -> None:
         """
@@ -638,7 +628,7 @@ class TransferCoordinator:
         try:
             self.transfer_service.settle_failed_start(transfer_id)
         except Exception as error:  # noqa: BLE001 - never the reason a start report fails
-            print(f"⚠️  Could not settle the failed start of {transfer_id}: {error}")
+            logger.warning(f"Could not settle the failed start of {transfer_id}: {error}")
 
     def _previous_copy_gone(self, transfer_id: str,
                             wait: float = SETTLE_WAIT_SECONDS) -> bool:
@@ -653,14 +643,20 @@ class TransferCoordinator:
         attempt = self.transfer_service.current_attempt(transfer_id)
         if attempt is None:
             return True
-        return attempt.settled.wait(wait)
+        gone = attempt.settled.wait(wait)
+        if not gone:
+            telemetry.event(logger, 'copy.still_stopping', 'The new copy was not started',
+                            telemetry.SKIPPED, job=transfer_id, reason=(
+                                f'The copy before it did not stop in {wait:.0f} seconds'))
+        return gone
 
     def _sweep_stale_fragments(self) -> None:
         try:
             self.backups.sweep_stale_fragments()
         except Exception as error:  # noqa: BLE001 - housekeeping only
-            print(f"⚠️  Could not sweep old half-copied files: {error}")
+            logger.warning(f"Could not sweep old half-copied files: {error}")
 
+    @for_copy
     def _post_transfer_completion(self, transfer_id: str, attempt=None,
                                   sync_run_id: Optional[str] = None):
         """
@@ -715,7 +711,7 @@ class TransferCoordinator:
                 if current is not None and current is not attempt:
                     # Cannot happen while a resume waits for `settled`; if it
                     # ever does, the newer run owns the slot and the folder.
-                    print(f"↩️  {transfer_id}: a newer copy is running; nothing to "
+                    logger.info(f"{transfer_id}: a newer copy is running; nothing to "
                           f"tidy up for the one that ended ({status})")
                     return None
             else:
@@ -733,14 +729,12 @@ class TransferCoordinator:
                 # state and backup records alone - resume_transfer() starts
                 # a fresh watcher that finalizes them when it really ends.
                 # The half-copied file stays where rsync left it.
-                print(f"⏸️  Transfer {transfer_id} paused, releasing queue slot")
                 self.queue_manager.unregister_transfer(transfer_id, dest_path)
                 # A pause can last hours. Leaving the transfer server up for
                 # all of it is exactly what "only while transfers run" is
                 # supposed to prevent, and resuming starts it again anyway.
                 return self._release_fast_route
 
-            print(f"🏁 Transfer {transfer_id} finished with status: {status}")
             try:
                 # While the folder is still this transfer's: freeing it
                 # starts the next transfer waiting for the same folder,
@@ -769,7 +763,7 @@ class TransferCoordinator:
                         try:
                             self.notification_service.send_discord_notification(transfer_id, status)
                         except Exception as de:
-                            print(f"⚠️  Discord notification error for {transfer_id}: {de}")
+                            logger.warning(f"Discord notification error for {transfer_id}: {de}")
 
                 # Switch the transfer server off if nothing else needs it. Done
                 # last, and after the queue has had its chance to promote the
@@ -799,7 +793,7 @@ class TransferCoordinator:
                             and self.transfer_model.get(name):
                         ours[name] = os.path.join(root, name)
         except Exception as error:  # noqa: BLE001 - the rows may still go
-            print(f"⚠️  Could not look for half-copied files: {error}")
+            logger.warning(f"Could not look for half-copied files: {error}")
         yield
         for transfer_id, staging in ours.items():
             if self.transfer_model.get(transfer_id) is None \
@@ -810,6 +804,7 @@ class TransferCoordinator:
                 except OSError:
                     pass
 
+    @for_copy
     def cancel_transfer(self, transfer_id: str) -> bool:
         """Cancel a running or queued transfer"""
         with self._operating_on(transfer_id):
@@ -831,7 +826,7 @@ class TransferCoordinator:
                     try:
                         self._settle_backups(transfer_id, 'cancelled')
                     except Exception as error:  # noqa: BLE001 - the cancel stands
-                        print(f"⚠️  Backup Engine error for {transfer_id}: {error}")
+                        logger.warning(f"Backup Engine error for {transfer_id}: {error}")
                 if not copy_alive:
                     # Nothing is copying, so there is no watcher to wait for.
                     self.queue_manager.unregister_transfer(transfer_id)
@@ -840,6 +835,7 @@ class TransferCoordinator:
 
             return result
 
+    @for_copy
     def pause_transfer(self, transfer_id: str) -> Tuple[bool, str]:
         """
         Pause a running transfer.
@@ -870,6 +866,7 @@ class TransferCoordinator:
 
             return success, message
 
+    @for_copy
     def resume_transfer(self, transfer_id: str) -> Tuple[bool, str]:
         """
         Resume a paused transfer.
@@ -924,7 +921,6 @@ class TransferCoordinator:
                 # Not the route of the run before the pause (see `_requeue_transfer`).
                 'transport': None,
             })
-            print(f"⏳ Resumed transfer {transfer_id} added to queue")
 
             if self.socketio:
                 self.socketio.emit('transfer_queued', {
@@ -1006,6 +1002,7 @@ class TransferCoordinator:
             return f'Queued: Waiting for "{existing_info}" to complete (same destination path)'
         return f'Queued: Waiting for path to be available: {dest_path}'
 
+    @for_copy
     def requeue_transfer(self, transfer_id: str, sync_run_id: Optional[str] = None) -> Tuple[bool, str]:
         """Run an existing transfer row again, through the queue.
 
@@ -1043,6 +1040,7 @@ class TransferCoordinator:
         is_duplicate, existing_transfer_id = self.queue_manager.check_duplicate_destination(
             dest_path, transfer_id)
         if is_duplicate:
+            self.queue_manager.say_waits(transfer_id, 'folder', existing_transfer_id)
             self.transfer_model.update(transfer_id, {
                 **reset, 'status': 'queued', 'queue_reason': 'path',
                 'progress': self._path_queue_message(existing_transfer_id, dest_path)})
@@ -1101,10 +1099,10 @@ class TransferCoordinator:
                 return simulation_staging_dir(transfer_id)
             return self.backup_engine.tray(transfer_id)
         except BackupPathNotConfigured as error:
-            print(f"🛑 {error}")
+            could_not_start(transfer_id, str(error))
             return None
         except Exception as error:  # noqa: BLE001
-            print(f"🛑 Could not prepare the backup staging directory: {error}")
+            could_not_start(transfer_id, f'No place for the files it replaces: {error}')
             return None
 
     def _why_no_staging(self, otherwise: str) -> str:
@@ -1145,6 +1143,7 @@ class TransferCoordinator:
         """Get active transfers (running/pending/queued/paused)"""
         return self.transfer_model.get_active()
     
+    @for_copy
     def start_queued_transfer(self, transfer_id: str) -> bool:
         """
         Start a queued transfer (called by queue manager when promoting)
@@ -1158,7 +1157,9 @@ class TransferCoordinator:
             transfer['dest_path']
         )
         if not registered:
-            print(f"⚠️  Cannot start queued transfer {transfer_id}: queue state not ready ({register_status})")
+            telemetry.event(logger, 'queue.not_started', 'Not started after all',
+                            telemetry.SKIPPED, job=transfer_id, reason=(
+                                f'Its place in the queue is not free ({register_status})'))
             return False
 
         # It was let through when it was queued, and may have waited a long
@@ -1185,7 +1186,7 @@ class TransferCoordinator:
                 }
             )
             if updated_count > 0:
-                print(f"📋 Updated {updated_count} notification(s) linked to transfer {transfer_id} to SYNCING (transfer starting)")
+                logger.info(f"Updated {updated_count} notification(s) linked to transfer {transfer_id} to SYNCING (transfer starting)")
         
         # Refresh transfer data after update
         transfer = self.transfer_model.get(transfer_id)
@@ -1250,7 +1251,7 @@ class TransferCoordinator:
         try:
             waiting = engine.hold_at_launch(transfer_id)
         except Exception as error:  # noqa: BLE001
-            print(f"⚠️  Could not ask who is watching before starting {transfer_id}: {error}")
+            logger.warning(f"Could not ask who is watching before starting {transfer_id}: {error}")
             return None
         if not waiting:
             return None
@@ -1264,7 +1265,7 @@ class TransferCoordinator:
             # be counted by it (see `_requeue_transfer`).
             'transport': None,
         })
-        print(f"⏳ Transfer {transfer_id} waits for playback to end before starting")
+        self.queue_manager.say_waits(transfer_id, 'viewer')
         if self.socketio:
             self.socketio.emit('transfer_queued', {
                 'transfer_id': transfer_id, 'message': waiting})
@@ -1305,7 +1306,7 @@ class TransferCoordinator:
         try:
             self._settle_backups(transfer_id, 'failed')
         except Exception as error:  # noqa: BLE001 - the queue must move on
-            print(f"⚠️  Backup Engine error for {transfer_id}: {error}")
+            logger.warning(f"Backup Engine error for {transfer_id}: {error}")
         if row.get('sync_run_id') and getattr(self, 'sync_engine', None):
             self._hook('on_transfer_finished', transfer_id, 'failed')
             return
@@ -1316,7 +1317,7 @@ class TransferCoordinator:
                 transfer_id, 'failed', self.transfer_model)
             self.notification_service.send_discord_notification(transfer_id, 'failed')
         except Exception as error:  # noqa: BLE001 - bookkeeping must not break the queue
-            print(f"⚠️  Could not close {transfer_id} after it failed to start: {error}")
+            logger.warning(f"Could not close {transfer_id} after it failed to start: {error}")
     
     def get_queue_status(self) -> Dict:
         """Get current queue status"""
@@ -1352,7 +1353,7 @@ class TransferCoordinator:
                 if notification:
                     self.media_index.record_movie_notification(notification)
         except Exception as exc:  # noqa: BLE001 - indexing must never block a sync
-            print(f"⚠️  Could not index {notification_id}: {exc}")
+            logger.warning(f"Could not index {notification_id}: {exc}")
 
     def destination_for_webhook(self, table: str, notification: Dict, source_path: str,
                                 media_type: str) -> str:

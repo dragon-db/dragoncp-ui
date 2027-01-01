@@ -14,8 +14,11 @@ what it lost track of was unrecoverable.
 """
 
 import json
+import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 #: The episode half of a slot key: "shows|example_show|S01E02".
 _SLOT_CODE_RE = re.compile(r'\|S(\d{2,4})E(\d{2,4})$')
@@ -179,7 +182,7 @@ class BackupCapture:
             allowed['swap'] = _swap_text(allowed['swap'])
         rejected = set(updates or {}) - set(allowed)
         if rejected:
-            print(f"⚠️  Ignoring unknown backup_capture column(s): {', '.join(sorted(rejected))}")
+            logger.warning(f"Ignoring unknown backup_capture column(s): {', '.join(sorted(rejected))}")
         if not allowed:
             return False
         clause = ', '.join(f"{k} = ?" for k in allowed)

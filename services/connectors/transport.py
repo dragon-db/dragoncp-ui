@@ -27,6 +27,9 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
+import telemetry
+from telemetry import meters
+
 logger = logging.getLogger(__name__)
 
 #: Statuses worth trying again. 429 is rate limiting; the 5xx set is the
@@ -170,7 +173,30 @@ def _ask(method: str, url: str, **options: Any) -> Any:
     return response
 
 
-def send(method: str, url: str, *,
+def send(method: str, url: str, *, service: str, **options: Any) -> TransportResult:
+    """
+    Make one outbound request and say what happened. Options: see `_send`.
+
+    `service` is who is asked, as `telemetry/services.py` names it. Every call is
+    counted under it, and a line about it carries its tag.
+    """
+    with telemetry.working_on(service=service):
+        result = _send(method, url, **options)
+        _count(service, method, url, result)
+    return result
+
+
+def _count(service: str, method: str, url: str, result: Any, ms: Optional[int] = None) -> None:
+    """Count one call. A line only when it is news: a dead service is asked every few seconds."""
+    news = meters.called(service, ok=result.ok, status=result.status_code,
+                         ms=result.duration_ms if ms is None else ms, error=result.error)
+    meters.asked_again(service, getattr(result, 'attempts', 1) - 1)
+    if not result.ok:
+        logger.log(logging.WARNING if news else logging.DEBUG, "Outbound %s %s failed: %s",
+                   method.upper(), redact_url(url), result.error)
+
+
+def _send(method: str, url: str, *,
          json: Optional[Any] = None,
          data: Optional[Any] = None,
          headers: Optional[Dict[str, str]] = None,
@@ -259,7 +285,6 @@ def send(method: str, url: str, *,
         if last.retry_after:
             time.sleep(min(last.retry_after, MAX_RETRY_AFTER))
 
-    logger.warning("Outbound %s %s failed: %s", method.upper(), safe_url, last.error)
     return last
 
 
@@ -274,7 +299,16 @@ class BytesResult:
     error: Optional[str] = None
 
 
-def fetch_bytes(url: str, *, headers: Optional[Dict[str, str]] = None,
+def fetch_bytes(url: str, *, service: str, **options: Any) -> BytesResult:
+    """GET something that is not text. Counted like `send`; options: see `_fetch_bytes`."""
+    started = time.monotonic()
+    with telemetry.working_on(service=service):
+        result = _fetch_bytes(url, **options)
+        _count(service, 'GET', url, result, _elapsed_ms(started))
+    return result
+
+
+def _fetch_bytes(url: str, *, headers: Optional[Dict[str, str]] = None,
                 timeout: float = DEFAULT_TIMEOUT,
                 max_bytes: int = 5 * 1024 * 1024) -> BytesResult:
     """GET something that is not text, capped at `max_bytes`. Never raises.
@@ -325,7 +359,16 @@ class DownloadResult:
 MAX_DOWNLOAD_HOPS = 3
 
 
-def fetch_download(url: str, *, headers: Optional[Dict[str, str]] = None,
+def fetch_download(url: str, *, service: str, **options: Any) -> DownloadResult:
+    """GET a release file. Counted like `send`; options: see `_fetch_download`."""
+    started = time.monotonic()
+    with telemetry.working_on(service=service):
+        result = _fetch_download(url, **options)
+        _count(service, 'GET', url, result, _elapsed_ms(started))
+    return result
+
+
+def _fetch_download(url: str, *, headers: Optional[Dict[str, str]] = None,
                    timeout: float = DEFAULT_TIMEOUT,
                    max_bytes: int = 10 * 1024 * 1024) -> DownloadResult:
     """GET a .torrent or .nzb, or the magnet link it redirects to. Never raises.

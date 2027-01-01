@@ -17,6 +17,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import telemetry
 from activity_log import record
 from actor import current_actor
 from services.connectors.events import headline
@@ -164,6 +165,10 @@ class AlertService:
             existing = self.store.find_open(dedupe_key) if dedupe_key else None
             if existing is None and dedupe_key and quiet_after_dismiss and \
                     self.store.closed_by_a_person_since(dedupe_key, QUIET_AFTER_DISMISS):
+                telemetry.event(log, 'alert.kept_quiet', f'Alert not opened again: {kind}',
+                                telemetry.SKIPPED, trace=run_id,
+                                reason='A person closed it less than a day ago',
+                                facts={'kind': kind, 'title': title})
                 return None
             if existing is not None:
                 # A bump that moves the alert to another sync moves its link
@@ -173,13 +178,17 @@ class AlertService:
                 alert = self.store.bump(existing['alert_id'], message=message,
                                         data=data, run_id=run_id,
                                         link=(link or _run_link(run_id)) if moved else None)
+                telemetry.event(log, 'alert.repeated', f'Alert raised again: {kind}',
+                                trace=run_id, facts={'kind': kind, 'title': title})
                 self._emit()
                 return alert
             alert = self.store.create(kind, severity, title, message, dedupe_key=dedupe_key,
                                       run_id=run_id, transfer_id=transfer_id,
                                       unit_key=unit_key, link=link or _run_link(run_id),
                                       actions=actions, data=data)
-            log.info('Alert opened: %s — %s', kind, title)
+            telemetry.event(log, 'alert.opened', f'Alert opened: {kind} — {title}', trace=run_id,
+                            facts={'kind': kind, 'severity': severity, 'title': title,
+                                   'announced_as': announce_event})
             if announce_event:
                 topic, detail = HEADLINES.get(kind, (KINDS.get(kind, kind), ''))
                 # "Sync stopped by the safety check: Example Show — Season 04"
@@ -261,6 +270,11 @@ class AlertService:
                 self.present(alert)
 
         ok, message = self._perform(alert, action, actor)
+        telemetry.event(
+            log, 'alert.answered', f"{ACTION_LABELS.get(action, action)} on an alert",
+            telemetry.OK if ok else telemetry.FAILED, reason=None if ok else message,
+            level=None if ok else logging.WARNING, trace=alert.get('run_id'),
+            facts={'kind': alert['kind'], 'action': action, 'title': alert['title']})
         if not ok:
             return False, message, self.present(alert)
         closed = self.store.resolve(alert_id, _RESOLVES_TO.get(action, DONE), action, actor)
@@ -355,6 +369,9 @@ class AlertService:
             if existing:
                 from actor import SYSTEM_ACTOR
                 self.store.resolve(existing['alert_id'], DONE, 'auto', SYSTEM_ACTOR)
+                telemetry.event(log, 'alert.cause_ended',
+                                f"Alert closed by itself: {existing.get('kind')}",
+                                trace=existing.get('run_id'), facts={'kind': existing.get('kind')})
                 self._emit()
         except Exception:  # noqa: BLE001
             log.exception('Could not close an alert whose cause has ended')

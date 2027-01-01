@@ -56,23 +56,23 @@ or skips.
    nothing, a retry is refused until the copy ends, and Sync on an arrival already
    being copied does nothing. (`BatchTests`)
 5. A copy of named files (one file, or an Explore list) stands alone. It never
-   joins a batch and no webhook joins it, or it would grow into a whole-folder
-   copy nobody approved. Its retry and its **Sync now** repeat exactly the same
+   joins a batch and no webhook joins it, or it would grow into a
+   copy nobody approved. Its retry and its **Sync now** repeat the same
    list, and refuse when the list is gone. (`ExactCopyTests`)
-6. A dry run that did not finish never reads as "nothing to change". Files vanishing meanwhile (exit 24) is good enough to check a
+6. A dry run that did not finish never reads as "nothing to change". Files vanishing (exit 24) is good enough to check a
    folder, not to skip the copy. Explore accepts only a clean exit.
    (`test_a_dry_run_that_cannot_finish_is_unsafe_and_plans_nothing`)
 7. Only a person may go ahead after a stopped safety check. (`SafetyTests`)
 8. After a restart, a sync that was waiting or being checked becomes an alert and
-   does not start by itself. One held for a person stays held. One that waited for a
+   does not start. One held for a person stays held. One that waited for a
    login tries it again, and one in the queue carries on. A retry closes if its
-   record is deleted meanwhile. (`RecoveryTests`, `RestartTests`, `DeletedRetryTests`)
+   record is deleted. (`RecoveryTests`, `RestartTests`, `DeletedRetryTests`)
 9. A cancel wins over a late answer from Sonarr or the dry run.
    (`LateAnswerTests`)
 10. One thread works on a run at a time, so a burst of webhooks never multiplies
     questions to Sonarr. (`test_joining_asks_sonarr_nothing_extra`)
-11. A skipped stage says why.
-    (`test_every_skipped_stage_says_why`)
+11. A skipped stage says why; each line has a name.
+    (`test_every_skipped_stage_says_why`, `SyncRecordTests`)
 12. A copy proves nothing about an arrival that came after it listed the folder. One
     that joined after rsync started moves to a follow-up batch. One that joined
     during the dry run forces a real copy.

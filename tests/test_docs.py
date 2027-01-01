@@ -16,7 +16,7 @@ from scripts import build_docs, doc_pages
 
 ROOT = Path(__file__).resolve().parent.parent
 AREAS = ROOT / 'docs' / 'areas'
-CODE = ('services', 'routes', 'models', 'tests', 'scripts')
+CODE = ('services', 'routes', 'models', 'tests', 'scripts', 'telemetry')
 MAX_WORDS = 1800
 NEEDED = ('## What it is for', '## How it flows', '## Rules that must hold',
           '## Where to start', '## Proof')
@@ -138,7 +138,7 @@ class OwnerTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        folders = ('services', 'routes', 'models', 'scripts', 'deploy', 'frontend/src')
+        folders = ('services', 'routes', 'models', 'scripts', 'deploy', 'telemetry', 'frontend/src')
         found = [p for folder in folders for p in (ROOT / folder).rglob('*.*')] + list(ROOT.glob('*.py'))
         cls.files = [path.relative_to(ROOT).as_posix() for path in found if path.is_file()]
         cls.table = doc_pages.owners()

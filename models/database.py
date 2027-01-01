@@ -5,10 +5,13 @@ Provides SQLite database initialization and connection management
 """
 
 import json
+import logging
 import os
 import re
 import sqlite3
 import uuid
+
+logger = logging.getLogger(__name__)
 
 
 class DatabaseManager:
@@ -18,7 +21,7 @@ class DatabaseManager:
         # Store database path relative to script directory
         script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.db_path = os.path.join(script_dir, db_path)
-        print(f"🗄️  Database path: {self.db_path}")
+        logger.debug(f"Database path: {self.db_path}")
         self.init_database()
 
     def _ensure_column(self, conn, table_name: str, column_name: str, column_sql: str):
@@ -32,7 +35,7 @@ class DatabaseManager:
             return
 
         conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_sql}")
-        print(f"🧩 Added missing column {table_name}.{column_name}")
+        logger.info(f"Added missing column {table_name}.{column_name}")
 
     def _migrate_discord_to_connector(self, conn):
         """Move the single Discord webhook onto the connector layer.
@@ -102,7 +105,7 @@ class DatabaseManager:
         # setting two places to live, which is the exact failure the settings
         # boundary was rebuilt to end.
         conn.execute("DELETE FROM app_settings WHERE key LIKE 'DISCORD_%'")
-        print("🔌 Migrated Discord settings onto the connector layer")
+        logger.info("Migrated Discord settings onto the connector layer")
 
     # ---- the title index -------------------------------------------------
 
@@ -238,7 +241,7 @@ class DatabaseManager:
             try:
                 conn.execute(f'CREATE UNIQUE INDEX IF NOT EXISTS {name} {sql}')
             except sqlite3.IntegrityError as exc:
-                print(f"⚠️  {name} not created yet, existing rows repeat a value: {exc}")
+                logger.warning(f"{name} not created yet, existing rows repeat a value: {exc}")
 
         if 'title_link' in self._table_names(conn):
             self._fold_title_links(conn)
@@ -285,7 +288,7 @@ class DatabaseManager:
             conn.execute('ROLLBACK TO media_title_rename')
             conn.execute('RELEASE media_title_rename')
             raise
-        print(f"🧩 Renamed the title index to media_title ({moved} titles)")
+        logger.info(f"Renamed the title index to media_title ({moved} titles)")
 
     @staticmethod
     def _fill_title_facts(conn):
@@ -403,7 +406,7 @@ class DatabaseManager:
             conn.execute('RELEASE fold_title_links')
             raise
         if moved or skipped:
-            print(f"🧩 Moved {moved} TMDB picks onto their titles"
+            logger.info(f"Moved {moved} TMDB picks onto their titles"
                   + (f", {skipped} already taken" if skipped else ''))
 
     @staticmethod
@@ -569,7 +572,7 @@ class DatabaseManager:
                                 WHERE m.local_folder = backup_capture.title)
             """)
 
-        print(f"🧩 Built the title index: {made} titles, "
+        logger.info(f"Built the title index: {made} titles, "
               f"{linked} transfers by identifier, {by_name} by folder name")
 
     def _create_media_edit_tables(self, conn):
@@ -947,6 +950,79 @@ class DatabaseManager:
             )
         ''')
 
+    def _create_telemetry_tables(self, conn):
+        """
+        Records and numbers over time (2.4.8), written by `models/telemetry.py`.
+
+        `app_event_day` is kept for good. The other tables are cleaned by age.
+        """
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_event (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at TEXT NOT NULL,
+                version TEXT NOT NULL,
+                service TEXT NOT NULL,
+                event TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                reason TEXT,
+                message TEXT NOT NULL,
+                job TEXT,
+                trace TEXT,
+                rehearsal INTEGER NOT NULL DEFAULT 0,
+                facts TEXT
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_app_event_at ON app_event(at)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_app_event_name ON app_event(event, id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_app_event_job ON app_event(job)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_app_event_trace ON app_event(trace)')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_event_day (
+                day TEXT NOT NULL,
+                version TEXT NOT NULL,
+                service TEXT NOT NULL,
+                event TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                rehearsal INTEGER NOT NULL DEFAULT 0,
+                n INTEGER NOT NULL,
+                first_at TEXT NOT NULL,
+                last_at TEXT NOT NULL,
+                PRIMARY KEY (day, version, service, event, outcome, rehearsal)
+            )
+        ''')
+        # kind: 'call' to an outside service, 'web' for a request from the browser.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_meter_hour (
+                hour TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                calls INTEGER NOT NULL,
+                failed INTEGER NOT NULL,
+                slow INTEGER NOT NULL,
+                total_ms INTEGER NOT NULL,
+                max_ms INTEGER NOT NULL,
+                answers TEXT NOT NULL,
+                PRIMARY KEY (hour, kind, name)
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_health (
+                at TEXT PRIMARY KEY,
+                numbers TEXT NOT NULL
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_health_day (
+                day TEXT NOT NULL,
+                name TEXT NOT NULL,
+                low REAL NOT NULL,
+                high REAL NOT NULL,
+                total REAL NOT NULL,
+                readings INTEGER NOT NULL,
+                PRIMARY KEY (day, name)
+            )
+        ''')
+
     def _create_storage_tables(self, conn):
         """The storage monitor (2.4.0): every disk reading, and what was last said.
 
@@ -1262,12 +1338,18 @@ class DatabaseManager:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 run_id TEXT NOT NULL,
                 stage TEXT NOT NULL,
+                event TEXT,
+                outcome TEXT,
+                reason TEXT,
                 level TEXT NOT NULL DEFAULT 'info',
                 message TEXT NOT NULL,
                 data TEXT,
                 created_at TEXT NOT NULL
             )
         ''')
+        # Before 2.4.8 a line had only its sentence. Remove once both copies have these.
+        for column in ('event', 'outcome', 'reason'):
+            self._ensure_column(conn, 'sync_run_event', column, 'TEXT')
 
         # Which run a webhook rides on, and which run owns a transfer. A column
         # rather than a join table: a webhook belongs to exactly one run at a
@@ -1997,13 +2079,14 @@ class DatabaseManager:
             self._create_media_edit_tables(conn)
             self._create_media_file_tables(conn)
             self._create_storage_tables(conn)
+            self._create_telemetry_tables(conn)
 
             self._migrate_discord_to_connector(conn)
             self._backfill_media_titles(conn)
 
             conn.commit()
         
-        print(f"✅ Database initialized: {self.db_path}")
+        logger.info(f"Database initialized: {self.db_path}")
     
     def get_connection(self):
         """Get database connection with row factory"""

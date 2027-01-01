@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from models.alert import AlertStore
 from models.database import DatabaseManager
 from models.sync_run import SyncRunStore
+from models.telemetry import TelemetryStore
 from models.transfer import Transfer
 from models.webhook import SeriesWebhookNotification, WebhookNotification
 from services.alert_service import AlertService
@@ -37,6 +39,8 @@ from services.sync_engine.engine import (
     SyncEngine,
     SyncRequest,
 )
+from telemetry import recorder
+from telemetry.recorder import Recorder
 
 REMOTE_TV = '/remote/tv'
 REMOTE_MOVIES = '/remote/movies'
@@ -1520,6 +1524,52 @@ class QueueOverlapTests(unittest.TestCase):
         self.assertIn('series', queue.running_transfers,
                       'the oldest starts; the season waits behind it instead of both waiting')
         self.assertNotIn('season', queue.running_transfers)
+
+
+
+class RecordTests(EngineTestCase):
+    """What a sync leaves behind for the report (`docs/areas/logs-and-records.md`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.written = Recorder(TelemetryStore(self.db), '9.9.9')
+        recorder.configure(self.written)
+        self.addCleanup(recorder.configure, None)
+        quiet = patch.dict(os.environ, {'TEST_MODE': '0'})
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def totals(self, name):
+        self.written.flush()
+        return [(row['outcome'], row['rehearsal'], row['n']) for row in self.written.store.rows(
+            'SELECT * FROM app_event_day WHERE event = ? ORDER BY outcome', (name,))]
+
+    def test_a_request_that_names_nothing_is_closed_too(self):
+        self.engine.submit(SyncRequest(kind=S.MANUAL, source='manual', media_type='movies',
+                                       source_path='', dest_path=''))
+        self.assertEqual(self.totals('sync.closed'), [('failed', 0, 1)])
+
+    def test_a_sync_cut_short_by_a_restart_has_failed(self):
+        run_id = self.sonarr(self.series_webhook('e1', 1)).run_id
+        self.engine._set_state(run_id, S.INTERRUPTED, outcome='interrupted', outcome_message='x')
+        self.assertEqual(self.totals('sync.closed'), [('failed', 0, 1)])
+
+    def test_a_practice_sync_is_counted_apart_whoever_works_on_it(self):
+        run_id = self.sonarr(self.series_webhook('e1', 1)).run_id
+        self.store.update(run_id, is_simulation=1)
+        self.engine._event(run_id, S.TRANSFER, 'Paused', name='transfer.paused')
+        self.assertEqual(self.totals('transfer.paused'), [('ok', 1, 1)])
+
+    def test_a_scan_is_counted_when_jellyfin_was_asked(self):
+        class Refresher:
+            def request(self, _path, on_result):
+                on_result(True, 'Asked')
+                return SimpleNamespace(asked=True, message='Will be asked')
+        run_id = self.sonarr(self.series_webhook('e1', 1)).run_id
+        self.engine.jellyfin_refresh = Refresher()
+        self.engine._scan_jellyfin(self.get_run(run_id), 'completed')
+        self.assertEqual(self.totals('finish.jellyfin_scan'), [('ok', 0, 1)])
+        self.assertEqual(self.totals('finish.jellyfin_told'), [('ok', 0, 1)])
 
 
 if __name__ == '__main__':

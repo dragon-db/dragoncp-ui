@@ -23,6 +23,7 @@ now, and a stored answer would be wrong the moment a sync, a rename or a
 delete changed the library. It is worked out when it is asked for.
 """
 
+import logging
 import os
 import stat
 import shutil
@@ -47,6 +48,8 @@ from services.media_files import fingerprint
 from services.sizes import size_words
 
 from . import stages as S
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Restore links
@@ -202,7 +205,7 @@ class IndexMixin:
         try:
             return self.check(asked=False, deep=False)
         except Exception as error:  # noqa: BLE001 - the page still opens
-            print(f"⚠️  Backups index check failed: {error}")
+            logger.warning(f"Backups index check failed: {error}")
             return self._last_check or {}
 
     def last_check(self) -> Dict[str, Any]:
@@ -570,7 +573,7 @@ class IndexMixin:
                 file_facts.write_manifest(path, self._manifest_from_index(row))
                 written += 1
             except OSError as error:
-                print(f"⚠️  Could not write the manifest of {row['capture_id']}: {error}")
+                logger.warning(f"Could not write the manifest of {row['capture_id']}: {error}")
         return written
 
     def link_of(self, capture: Dict[str, Any],

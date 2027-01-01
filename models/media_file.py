@@ -27,11 +27,14 @@ Not history: filling in a checksum or metadata. The file did not change.
 """
 
 import json
+import logging
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
 from services.renames.naming import is_placeholder
+
+logger = logging.getLogger(__name__)
 
 STATE_ARRIVED = 'arrived'
 STATE_EDITED = 'edited'
@@ -402,7 +405,7 @@ class MediaFileStore:
                 conn.commit()
                 return file_id
         except sqlite3.Error as exc:
-            print(f"⚠️  media_file {kind} not recorded: {exc}")
+            logger.warning(f"media_file {kind} not recorded: {exc}")
             return None
 
     def _record(self, conn, kind, media_type, rel_path, facts, actor, summary,
@@ -527,7 +530,7 @@ class MediaFileStore:
                     added += 1
                 conn.commit()
         except sqlite3.Error as exc:
-            print(f"⚠️  media_file index batch not saved: {exc}")
+            logger.warning(f"media_file index batch not saved: {exc}")
         return added
 
     def mark_synced(self, media_type: str, prefix: str, transfer_id: Optional[str]) -> int:
@@ -545,7 +548,7 @@ class MediaFileStore:
                 conn.commit()
                 return cur.rowcount
         except sqlite3.Error as exc:
-            print(f"⚠️  media_file sync time not saved: {exc}")
+            logger.warning(f"media_file sync time not saved: {exc}")
             return 0
 
     # -- what's inside ---------------------------------------------------------------
@@ -585,5 +588,5 @@ class MediaFileStore:
                 conn.commit()
                 return True
         except sqlite3.Error as exc:
-            print(f"⚠️  media_file metadata not saved: {exc}")
+            logger.warning(f"media_file metadata not saved: {exc}")
             return False

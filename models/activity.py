@@ -10,8 +10,11 @@ bury the entries that matter under noise.
 """
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 #: Actions the application records, grouped by what they act on. Kept as a
@@ -245,7 +248,7 @@ class Activity:
                 conn.commit()
                 return cursor.lastrowid
         except Exception as error:  # noqa: BLE001 - see docstring
-            print(f"⚠️  Could not record activity '{action}': {error}")
+            logger.warning(f"Could not record activity '{action}': {error}")
             return None
 
     # ----- reading ---------------------------------------------------------

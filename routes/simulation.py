@@ -10,9 +10,12 @@ names are looked up in a fixed table rather than used to build paths, so nothing
 from the request reaches the filesystem. See services/simulation_service.py.
 """
 
+import logging
 from flask import Blueprint, jsonify, request
 from activity_log import record
 from auth import require_auth
+
+logger = logging.getLogger(__name__)
 
 simulation_bp = Blueprint('simulation', __name__)
 
@@ -33,7 +36,7 @@ def api_simulation_status():
     try:
         return jsonify({"status": "success", **simulation_service.status()})
     except Exception as e:
-        print(f"❌ Error reading simulation status: {e}")
+        logger.error(f"Error reading simulation status: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
@@ -80,9 +83,7 @@ def api_simulation_start():
                target_type='simulation', target_id=scenario)
         return jsonify({"status": "success", "message": message, **detail})
     except Exception as e:
-        print(f"❌ Error starting simulation: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error starting simulation: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
@@ -99,7 +100,7 @@ def api_simulation_stop():
             "stopped": stopped,
         })
     except Exception as e:
-        print(f"❌ Error stopping simulation: {e}")
+        logger.error(f"Error stopping simulation: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
@@ -119,5 +120,5 @@ def api_simulation_cleanup():
             **result,
         })
     except Exception as e:
-        print(f"❌ Error clearing simulation: {e}")
+        logger.error(f"Error clearing simulation: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500

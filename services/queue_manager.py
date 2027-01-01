@@ -6,9 +6,17 @@ Decides when a copy may start: one writer per folder, a few copies at once.
 Rules, reasons and where to start: `docs/areas/queue.md`.
 """
 
+import logging
 import threading
 import os
+import time
 from typing import Dict, List, Optional, Tuple
+
+import telemetry
+import timeutil
+from telemetry import afresh
+
+logger = logging.getLogger(__name__)
 
 
 class QueueManager:
@@ -27,6 +35,8 @@ class QueueManager:
     def __init__(self, transfer_model, socketio=None):
         self.transfer_model = transfer_model
         self.socketio = socketio
+        #: The limit the last look gave, to notice a change.
+        self._told_limit: Optional[int] = None
         self.coordinator = None  # Will be set by coordinator after initialization
         # "Is the fast route switched on and set up?" Asked without touching
         # the network. Set by the coordinator; None means SSH only.
@@ -46,7 +56,7 @@ class QueueManager:
         # Thread lock for thread-safe operations
         self.lock = threading.Lock()
         
-        print(f"✅ QueueManager initialized (max concurrent: {self.MAX_CONCURRENT_TRANSFERS})")
+        logger.info(f"QueueManager initialized (max concurrent: {self.MAX_CONCURRENT_TRANSFERS})")
     
     def set_coordinator(self, coordinator):
         """Set coordinator reference for starting queued transfers"""
@@ -136,7 +146,42 @@ class QueueManager:
         with self.lock:
             return self._check_duplicate_destination_internal(dest_path, proposed_transfer_id)
     
+    #: Why a copy waits, in words, by the key `say_waits` gets.
+    WAITS_FOR = {'folder': 'Another copy writes to the same folder',
+                 'slot': 'Every slot is in use',
+                 'viewer': 'Someone is watching a file it replaces'}
+
+    def say_waits(self, transfer_id: str, why: str, holder: Optional[str] = None,
+                  row: Optional[Dict] = None) -> None:
+        """
+        Write down that a copy waits. The queue itself has decided already.
+        `row`: its transfer, when the thread that asks does not work for it.
+        """
+        row = row or {}
+        reason = self.WAITS_FOR[why]
+        if why == 'slot' and self.logins_on_hold and self.logins_on_hold():
+            reason = 'The remote server refuses our login'
+        telemetry.event(logger, 'queue.waits', 'Waits in the queue', job=transfer_id,
+                        trace=row.get('sync_run_id'), rehearsal=bool(row.get('is_simulation')),
+                        reason=reason, facts={
+                            'for': why, 'behind': holder, 'running': len(self.running_transfers),
+                            'limit': self._told_limit})
+
     def slot_limit(self) -> int:
+        """How many copies may run at once now. A change is written down."""
+        limit = self._slot_limit()
+        before, self._told_limit = self._told_limit, limit
+        if before is not None and before != limit:
+            self._say_limit_changed(before, limit)
+        return limit
+
+    @afresh  # No copy's own business, whichever copy it was noticed for
+    def _say_limit_changed(self, before: int, limit: int) -> None:
+        telemetry.event(logger, 'queue.limit_changed', f'{limit} copies at once',
+                        facts={'before': before, 'limit': limit,
+                               'running': len(self.running_transfers)})
+
+    def _slot_limit(self) -> int:
         """How many copies may run at once right now (lock held by the caller).
 
         Three over SSH, two while the fast route is carrying copies. The route
@@ -156,7 +201,7 @@ class QueueManager:
         try:
             fast = bool(self.fast_route_on and self.fast_route_on())
         except Exception as error:  # noqa: BLE001 - never stall the queue over this
-            print(f"⚠️  Could not tell whether the fast route is on: {error}")
+            logger.warning(f"Could not tell whether the fast route is on: {error}")
             fast = False
         if not fast:
             return limit
@@ -167,7 +212,7 @@ class QueueManager:
         try:
             transports = self.transfer_model.transports(running)
         except Exception as error:  # noqa: BLE001
-            print(f"⚠️  Could not read the routes of the running copies: {error}")
+            logger.warning(f"Could not read the routes of the running copies: {error}")
             return fast_limit
         if all(transports.get(tid) in self.SSH_TRANSPORTS for tid in running):
             return limit
@@ -180,7 +225,7 @@ class QueueManager:
         limit = self.slot_limit()
         can_start = running_count < limit
 
-        print(f"📊 Queue status: {running_count}/{limit} running, can_start={can_start}")
+        logger.debug(f"Queue status: {running_count}/{limit} running, can_start={can_start}")
 
         return can_start
 
@@ -295,8 +340,9 @@ class QueueManager:
             # STRICT CHECK: Check for duplicate destination first (using internal method since we hold the lock)
             is_duplicate, existing_transfer = self._check_duplicate_destination_internal(dest_path, transfer_id)
             if is_duplicate:
-                print(f"🚫 DUPLICATE DETECTED: Transfer {transfer_id} -> {dest_path}")
-                print(f"   Existing transfer {existing_transfer} already syncing to this destination")
+                telemetry.event(logger, 'queue.not_started', 'Not started', telemetry.SKIPPED,
+                                job=transfer_id, reason=self.WAITS_FOR['folder'],
+                                facts={'behind': existing_transfer})
                 return (False, 'duplicate')
             
             # Check if we can start immediately or need to queue
@@ -307,18 +353,20 @@ class QueueManager:
                     enforce_capacity=False
                 )
                 if registered:
-                    print(f"✅ Transfer {transfer_id} registered as RUNNING -> {dest_path}")
+                    telemetry.event(logger, 'queue.started', 'Starts without waiting',
+                                    job=transfer_id, facts={
+                                        'running': len(self.running_transfers),
+                                        'limit': self._told_limit})
                     return (True, status)
 
-                print(f"⚠️  Failed to register transfer {transfer_id} as running: {status}")
+                telemetry.event(logger, 'queue.not_started', 'Not started', telemetry.SKIPPED,
+                                job=transfer_id, reason=f'The queue said: {status}')
                 return (False, status)
             else:
                 # Transfer should be queued
                 # IMPORTANT: Still reserve the destination to prevent duplicate queued transfers
                 self.active_destinations[normalized_dest] = transfer_id
-                print(f"⏳ Transfer {transfer_id} should be QUEUED -> {dest_path}")
-                print(f"   (Currently {len(self.running_transfers)}/{self.slot_limit()} transfers running)")
-                print("   Destination reserved to prevent duplicates")
+                self.say_waits(transfer_id, 'slot')
                 return (False, 'queued')
     
     def hold_folder(self, hold_id: str, dest_path: str,
@@ -343,8 +391,13 @@ class QueueManager:
                 self._drop_waiting_reservations(dest_path)
             is_duplicate, existing = self._check_duplicate_destination_internal(dest_path, hold_id)
             if is_duplicate:
+                telemetry.event(logger, 'queue.folder_not_held', 'The folder is busy',
+                                telemetry.SKIPPED, job=hold_id, facts={'behind': existing},
+                                reason=self.WAITS_FOR['folder'])
                 return False, existing
             self.active_destinations[self._normalize_path(dest_path)] = hold_id
+            telemetry.event(logger, 'queue.folder_held', 'Syncs are kept out of a folder',
+                            job=hold_id)
             return True, None
 
     def _drop_waiting_reservations(self, dest_path: str) -> None:
@@ -362,7 +415,9 @@ class QueueManager:
                 return
             waiting.append(folder)
         for folder in waiting:
-            del self.active_destinations[folder]
+            owner = self.active_destinations.pop(folder)
+            logger.info('A waiting copy gave its folder up to other work',
+                        extra={'job': owner})
 
     def unregister_transfer(self, transfer_id: str, dest_path: str = None):
         """
@@ -387,8 +442,7 @@ class QueueManager:
                     if self.active_destinations[stored_dest_path] == transfer_id:
                         del self.active_destinations[stored_dest_path]
                 
-                print(f"✅ Transfer {transfer_id} unregistered")
-                print(f"📊 Queue status: {len(self.running_transfers)}/{self.slot_limit()} running")
+                logger.info('Its slot and folder are free again', extra={'job': transfer_id})
             else:
                 # Handle queued/cancelled transfers that never ran
                 # Still need to remove from active_destinations
@@ -397,7 +451,7 @@ class QueueManager:
                         if not completed_dest_path:
                             completed_dest_path = stored_dest_path
                         del self.active_destinations[stored_dest_path]
-                        print(f"✅ Queued transfer {transfer_id} unregistered (freed destination)")
+                        logger.info('Its folder is free again', extra={'job': transfer_id})
                         break
             
             # After unregistering, promote queued transfers
@@ -408,6 +462,9 @@ class QueueManager:
             # Then check for general slot-based queue promotion
             self._promote_next_queued_transfer()
     
+    # Afresh: this runs at the end of another copy, whose sync and whose practice
+    # mark must not end up on the records of the one that waits.
+    @afresh
     def _promote_same_path_queued(self, dest_path: str):
         """
         Internal method to promote QUEUED_PATH transfers for a specific destination path
@@ -420,13 +477,13 @@ class QueueManager:
             dest_path: The destination path that just became available
         """
         if not self.coordinator:
-            print(f"⏸️  Cannot promote same-path queued transfers for {dest_path} without coordinator")
+            logger.info(f"Cannot promote same-path queued transfers for {dest_path} without coordinator")
             return
         
         # Check if we have capacity for another transfer
         limit = self.slot_limit()
         if len(self.running_transfers) >= limit:
-            print(f"⏸️  Path {dest_path} freed, but max transfers ({limit}) reached")
+            logger.info('A folder is free, and every slot (%s) is in use', limit)
             return
         
         # Get all queued transfers from database (both transfer records and webhook notifications)
@@ -451,7 +508,7 @@ class QueueManager:
         )
 
         if not queued_path_transfers:
-            print(f"✅ No QUEUED_PATH transfers found for {dest_path}")
+            logger.debug(f"No QUEUED_PATH transfers found for {dest_path}")
             return
 
         # Promote the oldest one that is now free. A whole-series copy may still
@@ -461,7 +518,8 @@ class QueueManager:
             is_duplicate, existing_transfer_id = self._check_duplicate_destination_internal(
                 candidate['dest_path'], candidate['transfer_id'])
             if is_duplicate:
-                print(f"⚠️  {candidate['transfer_id']} still blocked by {existing_transfer_id}")
+                logger.info('Still behind %s, which writes to the same folder',
+                            existing_transfer_id, extra={'job': candidate['transfer_id']})
                 continue
             queued_transfer = candidate
             break
@@ -476,10 +534,10 @@ class QueueManager:
             enforce_capacity=True
         )
         if not registered:
-            print(f"⚠️  Could not reserve queue state for promoted path transfer {transfer_id}: {register_status}")
+            self._say_not_started(queued_transfer, register_status)
             return
 
-        print(f"🎉 PROMOTING QUEUED_PATH: Transfer {transfer_id} for path {dest_path}")
+        self._say_promoted(queued_transfer, 'its folder is free')
         
         # Emit WebSocket event if available
         if self.socketio:
@@ -493,11 +551,27 @@ class QueueManager:
         if self.coordinator:
             import threading
             threading.Thread(
-                target=self.coordinator.start_queued_transfer,
+                target=afresh(self.coordinator.start_queued_transfer),
                 args=(transfer_id,),
                 daemon=True
             ).start()
     
+    def _say_not_started(self, row: Dict, status: str) -> None:
+        telemetry.event(logger, 'queue.not_started', 'Its turn, and not started',
+                        telemetry.SKIPPED, reason=f'The queue said: {status}',
+                        job=row['transfer_id'], trace=row.get('sync_run_id'),
+                        rehearsal=bool(row.get('is_simulation')))
+
+    def _say_promoted(self, row: Dict, why: str) -> None:
+        since = timeutil.epoch(row.get('start_time') or row.get('created_at'))
+        telemetry.event(
+            logger, 'queue.promoted', f'Its turn: {why}', job=row['transfer_id'],
+            trace=row.get('sync_run_id'), rehearsal=bool(row.get('is_simulation')),
+            facts={'waited_seconds': round(max(0.0, time.time() - since)) if since else None,
+                   'waited_for': row.get('queue_reason'),
+                   'running': len(self.running_transfers)})
+
+    @afresh
     def _promote_next_queued_transfer(self):
         """
         Internal method to promote next general queued transfer (should be called with lock held)
@@ -506,7 +580,7 @@ class QueueManager:
         It's called after path-specific promotion to fill remaining capacity.
         """
         if not self.coordinator:
-            print("⏸️  Cannot promote queued transfers without coordinator")
+            logger.info("Cannot promote queued transfers without coordinator")
             return
 
         # Check if we have capacity
@@ -536,7 +610,7 @@ class QueueManager:
             # promotion already reserved it in memory and handed it off.
             # Skip it here so we do not start the same queued transfer twice.
             if transfer_id in self.running_transfers:
-                print(f"⏭️  Skipping already-promoted transfer {transfer_id} during queue scan")
+                logger.debug(f"Skipping already-promoted transfer {transfer_id} during queue scan")
                 continue
             
             # Re-check for duplicate destination (using internal method since we hold the lock)
@@ -546,7 +620,8 @@ class QueueManager:
                     # This is a QUEUED_PATH transfer waiting for this specific path to complete
                     # Don't mark as duplicate - just skip it and keep it in queue
                     # It will be promoted by _promote_same_path_queued() when the path completes
-                    print(f"⏭️  Skipping QUEUED_PATH transfer {transfer_id} (path {dest_path} still occupied by {existing_transfer_id})")
+                    logger.debug('Still behind %s, which writes to the same folder',
+                                 existing_transfer_id, extra={'job': transfer_id})
                     continue
                 else:
                     # This is a QUEUED_SLOT transfer that now encounters a path conflict
@@ -562,7 +637,7 @@ class QueueManager:
                     else:
                         queue_message = f'Queued: Waiting for path to be available: {dest_path}'
                     
-                    print(f"🔄 Converting QUEUED_SLOT → QUEUED_PATH for {transfer_id} (destination taken by {existing_transfer_id})")
+                    self.say_waits(transfer_id, 'folder', existing_transfer_id, queued_transfer)
                     self.transfer_model.update(transfer_id, {
                         'queue_reason': 'path',  # Convert from 'slot' to 'path'
                         'progress': queue_message
@@ -579,7 +654,7 @@ class QueueManager:
                                 {'status': 'QUEUED_PATH'}
                             )
                             if updated:
-                                print(f"   ✅ Updated {updated} webhook notification(s) to QUEUED_PATH")
+                                logger.debug(f"Updated {updated} webhook notification(s) to QUEUED_PATH")
                     # The pipeline view says why it waits; keep that sentence true.
                     if self.coordinator is not None:
                         self.coordinator._hook('on_transfer_waiting', transfer_id, 'path',
@@ -595,11 +670,10 @@ class QueueManager:
                 enforce_capacity=True
             )
             if not registered:
-                print(f"⚠️  Could not reserve queue state for promoted transfer {transfer_id}: {register_status}")
+                self._say_not_started(queued_transfer, register_status)
                 continue
 
-            print(f"🎉 PROMOTED: Transfer {transfer_id} from queue")
-            print(f"📊 Queue status: {len(self.running_transfers)}/{self.slot_limit()} running")
+            self._say_promoted(queued_transfer, 'a slot is free')
             
             # Emit WebSocket event if available
             if self.socketio:
@@ -614,7 +688,7 @@ class QueueManager:
                 import threading
                 # Start in a separate thread to avoid blocking
                 threading.Thread(
-                    target=self.coordinator.start_queued_transfer,
+                    target=afresh(self.coordinator.start_queued_transfer),
                     args=(transfer_id,),
                     daemon=True
                 ).start()
@@ -651,6 +725,12 @@ class QueueManager:
                 'active_destinations': list(self.active_destinations.values())
             }
     
+    def health(self) -> Dict[str, int]:
+        """For the health check. No lock: a number one copy off does not matter."""
+        waiting = self.transfer_model.get_all(statuses=['queued'], include_logs=False)
+        return {'copies_running': len(self.running_transfers), 'copies_waiting': len(waiting),
+                'folders_held': len(self.active_destinations)}
+
     def force_unregister_stale_transfers(self, promote: bool = True):
         """
         Cleanup method to remove stale entries from tracking and rebuild queue state.
@@ -687,8 +767,8 @@ class QueueManager:
                     stale_transfers.append(transfer_id)
             
             for transfer_id in stale_transfers:
-                dest_path = self.running_transfers[transfer_id]
-                print(f"🧹 Cleaned up stale transfer tracking: {transfer_id}")
+                logger.info('Not running any more, so its place is given up',
+                            extra={'job': transfer_id})
 
             # Rebuild queue state from database so restart recovery preserves
             # running reservations and queued destination ownership.
@@ -711,18 +791,15 @@ class QueueManager:
                 if registered:
                     restored_count += 1
                 else:
-                    print(f"⚠️  Could not restore running transfer {transfer_id}: {status}")
+                    logger.warning(f"Could not restore running transfer {transfer_id}: {status}")
 
             restored_queued_count = self._restore_queued_reservations_internal(queued_records)
 
-            if stale_transfers:
-                print(f"✅ Removed {len(stale_transfers)} stale transfer entries")
-
-            if restored_count:
-                print(f"🔄 Restored {restored_count} running transfer reservation(s) from database")
-
-            if restored_queued_count:
-                print(f"🧾 Restored {restored_queued_count} queued destination reservation(s) from database")
+            telemetry.event(
+                logger, 'queue.rebuilt', 'The queue was read back from the database', facts={
+                    'running': len(running_records), 'running_kept': restored_count,
+                    'waiting': len(queued_records), 'folders_kept': restored_queued_count,
+                    'given_up': len(stale_transfers)})
 
             if promote:
                 self._promote_while_room()

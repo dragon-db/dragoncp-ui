@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from flask import request, session
 from flask_socketio import join_room, leave_room, disconnect
+import telemetry
 from auth import validate_websocket_token, websocket_identity_still_valid
 
 
@@ -242,6 +243,7 @@ def require_token_to_open(socketio):
         header = environ.get('HTTP_AUTHORIZATION', '')
         token = header[7:] if header.startswith('Bearer ') else ''
         if not token or validate_websocket_token({'token': token}) is None:
+            telemetry.tally('live.refused', 'live', telemetry.SKIPPED)
             return 'Sign in first'
         return open_it(engine_id, environ)
 
@@ -267,6 +269,7 @@ def register_websocket_handlers(socketio):
                 session_id[:8],
                 transport,
             )
+            telemetry.tally('live.refused', 'live', telemetry.SKIPPED)
             return False
         identity = validate_websocket_token(auth_data)
 
@@ -276,6 +279,7 @@ def register_websocket_handlers(socketio):
                 session_id[:8],
                 transport,
             )
+            telemetry.tally('live.refused', 'live', telemetry.SKIPPED)
             # Reject the connection
             return False
 
@@ -300,6 +304,7 @@ def register_websocket_handlers(socketio):
                 'origin': request.headers.get('Origin', ''),
             }
             active_connections = len(websocket_connections)
+        telemetry.tally('live.opened', 'live', telemetry.OK)
         logger.info(
             'WebSocket connected: sid=%s user=%s transport=%s active_connections=%s',
             session_id[:8],
@@ -374,6 +379,7 @@ def register_websocket_handlers(socketio):
             session_id, checked_snapshot, identity_only=True,
         ) is None:
             return
+        telemetry.tally('live.closed_by_us', 'live', telemetry.OK)
         _drop_subscriber(session_id)
         disconnect()
 
@@ -488,6 +494,7 @@ def reap_stale_connections(socketio, current_time=None):
         with websocket_connections_lock:
             active_connections = len(websocket_connections)
         cleaned += 1
+        telemetry.tally('live.closed_by_us', 'live', telemetry.OK)
         logger.info(
             'Cleaning stale WebSocket connection: sid=%s user=%s active_connections=%s',
             session_id[:8],

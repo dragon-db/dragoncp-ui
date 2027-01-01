@@ -57,6 +57,8 @@ from models.remote_space import DONE, RUNNING
 from services import library_compare as cmp
 from services.remote_space import checks, links
 from services.storage.service import format_size
+import telemetry
+from telemetry import carry, job_ended, job_step
 
 log = logging.getLogger('dragoncp.remote_space')
 
@@ -197,8 +199,13 @@ class RemoteSpace:
     def recover(self) -> int:
         """Close runs a restart cut short. Called once at start-up."""
         try:
-            return self.store.interrupt_running(
+            closed = self.store.interrupt_running(
                 'DragonCP restarted during this run. Nothing was resumed.')
+            if closed:
+                telemetry.event(log, 'app.job_cut_short', 'The remote clean-up that a restart cut short was '
+                                'closed', telemetry.FAILED, level=logging.WARNING,
+                                reason='DragonCP restarted during it', facts={'runs': closed})
+            return closed
         except Exception:  # noqa: BLE001 - start-up must not fail on bookkeeping
             log.exception('Could not close interrupted remote cleanup runs')
             return 0
@@ -1025,7 +1032,7 @@ class RemoteSpace:
             self._service_reads(source, reads)
         if len(titles) > 1:
             with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
-                list(pool.map(lambda pair: self._safe_reads(pair, reads), titles))
+                list(pool.map(carry(lambda pair: self._safe_reads(pair, reads)), titles))
         plans = [self._inspect(key, now, live, reads) for key in wanted]
         self._note_seeding(plans)
         return plans, self._add_links(plans, note)
@@ -1133,7 +1140,8 @@ class RemoteSpace:
             self._holders_pending = []
             self.store.create_job(job)
             self._thread = threading.Thread(
-                target=self._run, args=(job, actor, held),
+                target=carry(self._run, job=job['job_id']),
+                args=(job, actor, held),
                 name='remote-cleanup', daemon=True)
             self._thread.start()
         return job
@@ -1162,11 +1170,24 @@ class RemoteSpace:
                                        target_id=item['key'], target_label=item['label'],
                                        detail={'error': str(error)})
                     self._save(job)
+                    job_step(log, 'remote_space.item', f"Remote clean-up: {item['label']}", item['status'],
+                             item.get('message') or '', rehearsal=job['rehearsal'],
+                             key=item['key'], files=item.get('files'), bytes=item.get('bytes'),
+                             freed_bytes=item.get('freed_bytes'))
                 self._finish(job)
+                self._say_finished(job)
         finally:
             if job['status'] == RUNNING:
                 job.update(status=DONE, finished_at=self.clock().isoformat())
                 self._save(job)
+
+    @staticmethod
+    def _say_finished(job: Dict[str, Any]) -> None:
+        count = [item['status'] for item in job['items']].count
+        job_ended(log, 'remote_space.finished', 'Remote clean-up finished',
+                  done=count('deleted') + count('rehearsed'), failed=count('failed'),
+                  skipped=count('skipped'), why=job['message'], rehearsal=job['rehearsal'],
+                  freed_bytes=job['freed_bytes'])
 
     def _skip(self, item: Dict[str, Any], message: str) -> None:
         item.update(status='skipped', step=None, message=message)

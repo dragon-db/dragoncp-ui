@@ -27,6 +27,7 @@ cannot get an answer is expected to carry on exactly as it did before this
 module existed — which is what makes the whole feature safe to switch on.
 """
 
+import logging
 import os
 import threading
 import time
@@ -49,6 +50,8 @@ from services.sync_engine import stages as S
 from services.sync_engine.coverage import last_copies
 from services.sync_engine.units import unit_key
 import timeutil
+
+logger = logging.getLogger(__name__)
 
 #: How far back the Library list reads the service's imports to notice an
 #: episode that arrived after the last sync. Two weeks covers a weekly season
@@ -365,7 +368,7 @@ class MediaIndex:
                     if number is not None:
                         entry['seasons'].add(number)
         except Exception as exc:  # noqa: BLE001 - a view must not fail on a join
-            print(f"⚠️  Could not read local sync facts: {exc}")
+            logger.warning(f"Could not read local sync facts: {exc}")
         return facts
 
     def library_view(self, source: str = SOURCE_SONARR,
@@ -533,7 +536,7 @@ class MediaIndex:
         try:
             return last_copies(self.store.db)
         except Exception as exc:  # noqa: BLE001 - a view must not fail on a join
-            print(f"⚠️  Could not read when folders were last synced: {exc}")
+            logger.warning(f"Could not read when folders were last synced: {exc}")
             return {}
 
     def _exact_for(self, source: str, external_id: Any) -> Optional[Dict[str, Any]]:
@@ -807,7 +810,7 @@ class MediaIndex:
                     " ORDER BY id DESC LIMIT ?",
                     (folder_path.rstrip('/'), pattern, TITLE_HISTORY_LIMIT)).fetchall()
         except Exception as exc:  # noqa: BLE001 - a view must not fail on a query
-            print(f"⚠️  Could not read the syncs of {folder_path}: {exc}")
+            logger.warning(f"Could not read the syncs of {folder_path}: {exc}")
             return found
         for run in runs:
             found.append(_run_entry(dict(run), movie))

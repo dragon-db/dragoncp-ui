@@ -557,18 +557,15 @@ class StartupLoggingTests(unittest.TestCase):
     PLAIN = {'REMOTE_USER': 'someone', 'MOVIE_PATH': '/srv/media/movies'}
 
     def _load(self):
-        import io
-        import contextlib
-
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'test.env'
             lines = [f'{k}="{v}"' for k, v in {**self.SECRETS, **self.PLAIN}.items()]
             path.write_text('\n'.join(lines) + '\n')
-            captured = io.StringIO()
             with patch('config.os.path.dirname', return_value=folder), \
-                    contextlib.redirect_stdout(captured):
+                    self.assertLogs('config') as logged:
                 config = DragonCPConfig('test.env')
-            return config, captured.getvalue()
+            return config, ' '.join(f'{line.getMessage()} {line.facts}'
+                                    for line in logged.records)
 
     def test_no_secret_is_printed_while_reading_the_environment_file(self):
         config, printed = self._load()

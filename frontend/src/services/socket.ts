@@ -406,7 +406,16 @@ export interface SyncRunUpdate {
 /** `sync_run_event`: one new log line on a run. */
 export interface SyncRunEventUpdate {
   run_id: string;
-  event: { id: number; stage: string; level: string; message: string; created_at: string };
+  event: {
+    id: number;
+    stage: string;
+    event: string | null;
+    outcome: 'ok' | 'failed' | 'skipped' | null;
+    reason: string | null;
+    level: string;
+    message: string;
+    created_at: string;
+  };
 }
 
 /** `alerts_changed`: the open counts behind the Notifications badge. */

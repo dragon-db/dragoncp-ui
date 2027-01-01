@@ -16,6 +16,7 @@ rsync's summary output, pulling errors out of a log, and deciding which title
 and poster describe a transfer.
 """
 
+import logging
 import os
 import re
 from typing import Dict, List, Optional, Tuple
@@ -36,6 +37,8 @@ from services.connectors.events import (
     headline,
     sync_headline,
 )
+
+logger = logging.getLogger(__name__)
 
 #: How a copy reached this disk, as the transfer pages call it.
 ROUTE_LABELS = {
@@ -248,11 +251,11 @@ class NotificationService:
                         found('bytes_received', match.group(2))
                         found('avg_speed', match.group(3) + ' bytes/sec')
 
-            print(f"📊 Parsed transfer stats: {stats}")
+            logger.debug(f"Parsed transfer stats: {stats}")
             return stats
 
         except Exception as e:
-            print(f"❌ Error parsing transfer logs: {e}")
+            logger.error(f"Error parsing transfer logs: {e}")
             return {}
 
     def extract_rsync_errors(self, logs: List[str]) -> List[str]:
@@ -286,11 +289,11 @@ class NotificationService:
             if len(errors) > 10:
                 errors = errors[-10:]
 
-            print(f"🔍 Extracted {len(errors)} error messages from logs")
+            logger.debug(f"Extracted {len(errors)} error messages from logs")
             return errors
 
         except Exception as e:
-            print(f"❌ Error extracting rsync errors: {e}")
+            logger.error(f"Error extracting rsync errors: {e}")
             return []
 
     # -- announcements -------------------------------------------------------
@@ -311,7 +314,7 @@ class NotificationService:
         try:
             transfer = self.transfer_model.get(transfer_id)
             if not transfer:
-                print(f"❌ Transfer {transfer_id} not found for notification")
+                logger.error(f"Transfer {transfer_id} not found for notification")
                 return
 
             # Only completed and failed transfers are announced. Cancelled and
@@ -402,9 +405,7 @@ class NotificationService:
             ))
 
         except Exception as e:
-            print(f"❌ Error announcing transfer {transfer_id}: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error announcing transfer {transfer_id}: {e}")
 
     def _webhook_context(self, transfer_id: str, media_type: str):
         """Poster, requester, whether this ran by itself, and from where.
@@ -445,7 +446,7 @@ class NotificationService:
                     is_auto_sync = match.get('auto_sync_scheduled_at') is not None
                     source = 'SONARR'
         except Exception as e:
-            print(f"⚠️  Could not read the notification behind {transfer_id}: {e}")
+            logger.warning(f"Could not read the notification behind {transfer_id}: {e}")
 
         return poster_url, requested_by, is_auto_sync, source
 
@@ -510,9 +511,7 @@ class NotificationService:
             ))
 
         except Exception as e:
-            print(f"❌ Error announcing rename: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error announcing rename: {e}")
 
     def send_backup_retention_notification(self, summary: Dict):
         """Announce that the retention sweep deleted stored backup versions.
@@ -591,9 +590,7 @@ class NotificationService:
             ))
 
         except Exception as e:  # noqa: BLE001 - see the docstring; must not raise
-            print(f"❌ Error announcing backup retention: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error announcing backup retention: {e}")
 
     @staticmethod
     def _format_size(num_bytes) -> str:

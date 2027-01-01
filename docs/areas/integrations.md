@@ -18,6 +18,7 @@ and the auto-scanner, which finds imports nothing has synced. Elsewhere: Discord
 - **A call.** `ConnectorService.adapter` builds a fresh adapter from the database
   each time, so a changed setting works at once. Requests go out through
   `services/connectors/transport.py`, which returns a result and never raises.
+  A call passes its `service`; a new one needs a tag in `telemetry/services.py`.
 - **Asking Sonarr.** The sync engine asks what is still downloading for a season.
   The connector says which downloads count; the engine owns the waiting
   ([sync engine](sync-engine.md)). Radarr is not asked: its webhook means one

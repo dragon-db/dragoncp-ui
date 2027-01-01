@@ -19,8 +19,9 @@ plus the sentence a person reads. Every job also ends with one closing record
 that compares what was planned with what really happened (`expected_vs_actual`).
 
 This module is the format and nothing else. Each feature keeps its own table
-and writes through its own store; the Backup Engine is the first to use it
-(`services/backup_engine/`), and the Sync Engine follows.
+and writes through its own store: the Backup Engine (`services/backup_engine/stages.py`)
+and the Sync Engine (`services/sync_engine/events.py`). Everything else writes to
+`app_event` (`telemetry/events.py`).
 
 The rule for new code: no decision without a record, including "nothing done,
 because...". A feature that only acts when things go well leaves no proof that
@@ -39,9 +40,6 @@ OUTCOMES = (OK, FAILED, SKIPPED)
 #: The severity each outcome is written with. Never guessed from the wording.
 _LEVELS = {OK: 'info', SKIPPED: 'info', FAILED: 'error'}
 
-#: Facts longer than this are cut in the log line. The table keeps them whole.
-_LOG_VALUE_LIMIT = 120
-
 
 class UnknownEvent(ValueError):
     """An event name that is not in the catalogue. Names are fixed on purpose."""
@@ -55,6 +53,8 @@ class Event:
     stage: str
     #: What it means, for whoever reads the report.
     description: str
+    #: False for what should not happen in a healthy week: "never ran" is then good news.
+    expected: bool = True
 
     def as_dict(self) -> Dict[str, str]:
         return {'name': self.name, 'stage': self.stage, 'description': self.description}
@@ -126,40 +126,16 @@ def readable(value: Any) -> Any:
     return value
 
 
-def _short(value: Any) -> str:
-    text = readable(str(value))
-    if len(text) > _LOG_VALUE_LIMIT:
-        text = text[:_LOG_VALUE_LIMIT - 1] + '…'
-    return text.replace('\n', ' ')
-
-
-def log_line(feature: str, job_id: str, event: str, outcome: str,
-             reason: Optional[str] = None, facts: Optional[Dict[str, Any]] = None) -> str:
-    """
-    The same record as one line for the log file.
-
-        [backup bkr_ab12] move.kept outcome=ok files=3 bytes=1024
-
-    The job id and the event name are always first, so a search for either
-    finds every line of a run or every time a behaviour happened.
-    """
-    parts = [f"[{feature} {job_id}]", event, f"outcome={outcome}"]
-    if reason:
-        parts.append(f"reason={_short(reason)!r}")
-    for key, value in (facts or {}).items():
-        if isinstance(value, (dict, list, tuple, set)):
-            parts.append(f"{key}={len(value)}")
-        elif value is not None:
-            parts.append(f"{key}={_short(value)}")
-    return ' '.join(parts)
-
-
-def write_log(logger: logging.Logger, feature: str, job_id: str, event: str, outcome: str,
-              reason: Optional[str] = None, facts: Optional[Dict[str, Any]] = None) -> None:
-    """Send the line to the log file with the severity the outcome really has."""
+def write_log(logger: logging.Logger, job_id: str, event: str, outcome: str, message: str,
+              reason: Optional[str] = None, facts: Optional[Dict[str, Any]] = None,
+              trace: Optional[str] = None) -> None:
+    """Send a record to the log files with the severity the outcome really has."""
     level = {'info': logging.INFO, 'error': logging.ERROR}.get(level_for(outcome), logging.INFO)
+    said = f'{message} ({reason})' if reason and reason not in message else message
     try:
-        logger.log(level, log_line(feature, job_id, event, outcome, reason, facts))
+        logger.log(level, '%s', said, stacklevel=3, extra={
+            'job': job_id, 'event': event, 'outcome': outcome, 'reason': reason, 'facts': facts,
+            'trace': trace})
     except Exception:  # noqa: BLE001 - a log line never breaks the job it describes
         pass
 

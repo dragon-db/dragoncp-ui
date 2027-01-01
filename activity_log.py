@@ -18,10 +18,14 @@ caught it, and a failure to write bookkeeping must not turn into a failed
 request.
 """
 
+import logging
 from typing import Dict, Optional
 
+import telemetry
 from actor import Actor, current_actor
 from models.activity import OUTCOME_FAILED, OUTCOME_OK, OUTCOME_REFUSED
+
+logger = logging.getLogger(__name__)
 
 
 #: Set by app.py once the database exists. Left as None in tests and any context
@@ -74,9 +78,11 @@ def record(
     if _store is None:
         return
 
+    actor = actor or current_actor()
+    _tell_the_log(action, summary, target_type, target_id, detail, outcome, actor)
     try:
         _store.record(
-            actor=actor or current_actor(),
+            actor=actor,
             action=action,
             summary=summary,
             target_type=target_type,
@@ -87,7 +93,42 @@ def record(
             request_ip=_request_ip(),
         )
     except Exception as error:  # noqa: BLE001 - see module docstring
-        print(f"⚠️  Activity recording failed for '{action}': {error}")
+        logger.warning(f"Activity recording failed for '{action}': {error}")
+
+
+#: The part of the app an action belongs to, by the start of its name.
+_SERVICES = {
+    'transfer': 'copy', 'sweep': 'auto_scanner', 'scanner': 'auto_scanner', 'sync': 'sync',
+    'alert': 'notifications', 'scheduler': 'scheduler', 'storage': 'storage',
+    'files': 'file_manager', 'backup': 'backup', 'notification': 'webhooks',
+    'explore': 'explore', 'rename': 'renames', 'settings': 'settings',
+    'connector': 'integrations', 'seerr': 'seerr', 'prowlarr': 'prowlarr',
+    'ssh': 'remote_login', 'remote_transfer': 'fast_transfer', 'simulation': 'simulation',
+    'auth': 'sign_in', 'account': 'sign_in', 'media': 'media_tools', 'library': 'titles',
+}
+#: Actions that began on the Storage page and are the work of another part.
+_STARTS = {'storage.download_': 'downloads', 'storage.sabnzbd_': 'downloads',
+           'storage.qbittorrent_': 'downloads', 'storage.remote_': 'remote_space'}
+_OUTCOMES = {OUTCOME_OK: telemetry.OK, OUTCOME_FAILED: telemetry.FAILED}
+
+
+def _service_of(action: str) -> str:
+    for start, service in _STARTS.items():
+        if action.startswith(start):
+            return service
+    return _SERVICES.get(action.partition('.')[0], 'app')
+
+
+def _tell_the_log(action, summary, target_type, target_id, detail, outcome, actor) -> None:
+    """The same action for the log and the report. By a kind of actor, not by name."""
+    said = _OUTCOMES.get(outcome, telemetry.SKIPPED)
+    telemetry.event(
+        logger, 'activity.recorded', summary, said,
+        reason=None if said == telemetry.OK else summary,
+        level=logging.WARNING if said == telemetry.FAILED else None,
+        service=_service_of(action),
+        facts={'action': action, 'target_type': target_type, 'target_id': target_id,
+               'by': actor.kind, 'detail': detail})
 
 
 def record_failure(

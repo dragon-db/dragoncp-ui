@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from activity_log import record, record_failure, record_refusal
 from env_flags import test_mode_enabled
+from telemetry import carry
 from services.seerr.arrivals import arrivals_for, sqlite_time
 from services.seerr.titles import TitleCache, from_seerr
 from services.seerr.views import (
@@ -204,7 +205,7 @@ class SeerrService:
             return key, from_seerr(key[0], answer.data) if answer.ok else None
 
         with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
-            for key, row in pool.map(look, wanted):
+            for key, row in pool.map(carry(look), wanted):
                 if row is not None:
                     try:
                         known[key] = self.titles.put(key[0], key[1], row)
@@ -245,7 +246,7 @@ class SeerrService:
                 wanted.append(jid)
         if wanted:
             with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
-                for jid, counts in zip(wanted, pool.map(jellyfin.episode_counts, wanted)):
+                for jid, counts in zip(wanted, pool.map(carry(jellyfin.episode_counts), wanted)):
                     self._episodes[jid] = (now, counts)
                     found[jid] = counts
         return found

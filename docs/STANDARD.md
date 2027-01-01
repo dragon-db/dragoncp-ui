@@ -29,7 +29,7 @@ rule or an exception.
 |---|---|
 | What the app is for, the two servers, rules for the whole app, word list | `docs/architecture/purpose.md` |
 | One part of the app | `docs/areas/<area>.md` |
-| Lists of endpoints, tables and live events | `docs/generated/`, written by `scripts/build_docs.py` |
+| Lists of endpoints, tables, live events and records | `docs/generated/`, written by `scripts/build_docs.py` |
 | Running it: deploy, roll back, accounts, public address | `docs/operations/` |
 | What one file or function does | Its docstring |
 | Plans, status, open bugs, test evidence | The private task board, not the repository |
@@ -81,7 +81,7 @@ are none.
 | Want to break a rule | Ask the operator first |
 | Got caught by something surprising | Add a trap |
 | Moved or renamed something a page names | Fix the page |
-| Changed an endpoint, a table or a live event | Run `venv/bin/python scripts/build_docs.py` |
+| Changed an endpoint, a table, a live event or a record | Run `venv/bin/python scripts/build_docs.py` |
 | Found a comment that is wrong | Fix it. A wrong comment is a bug |
 | Added a code file | Give it a page in "Which page owns a file" in `docs/README.md` |
 | None of these | No documentation change is needed |

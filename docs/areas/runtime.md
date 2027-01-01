@@ -14,7 +14,8 @@ threads. The worker loads `app.py`, and loading that file is the start. In this 
 
 1. The env file is copied into the environment, then logging starts. Without
    `SECRET_KEY` it stops here.
-2. `DatabaseManager` creates missing tables and columns.
+2. `DatabaseManager` creates missing tables and columns. Then the start itself is
+   written down, and whether the run before it stopped or was killed.
 3. `TransferCoordinator` builds the queue, both engines, the alerts and the
    scheduler. Copies whose rsync is gone are marked failed, and copies that survived
    are watched again (`resume_active_transfers`). No new copy starts.
@@ -41,6 +42,8 @@ is due. Its state is in `scheduled_job`.
 | `seerr_updates` | 5 minutes | Seerr and its checks are on. Slower while Seerr does not answer |
 | `storage_check` | 15 minutes | Always |
 | `downloads_check` | 15 minutes | Always. It measures remote folders every 6 hours at most |
+| `health_check` | 5 minutes | Always. It reads only this machine |
+| `records_cleanup` | 24 hours | Always. See [logs and records](logs-and-records.md) |
 
 The scanner and Backups jobs are registered in `services/transfer_coordinator.py`,
 the rest in `app.py`. The sync engine's loop, the message sender, the live-update sweep and the
@@ -49,8 +52,8 @@ transfer watchers are threads of their own.
 **Serving the page.** `serve_frontend` sends the built page from `frontend/dist` on
 the same address as `/api` and `/socket.io`.
 
-**Stopping.** The app has no shutdown step of its own. What was going on is put
-right by the recovery at the next start.
+**Stopping.** The app writes down that it stopped (`telemetry/run_life.py`) and does
+nothing else. What was going on is put right by the recovery at the next start.
 
 ## Rules that must hold
 
@@ -94,8 +97,7 @@ right by the recovery at the next start.
 | No migration scripts and no version number in the database (operator, 2026-12-18, DCP-52) | Two databases exist, and both are brought up to date by a start. Once both have moved, the old step can go | The v1 script |
 | One scheduler for everything on a clock (2026-10-02) | Each job gets the no-overlap, the saved result and the alert without asking | A timer thread per feature |
 | Live updates start with plain requests and move up to WebSocket, anew each time | A route that breaks WebSockets must not be tried first again and again | Remembering the last upgrade |
-| Everything printed goes to the log, its level guessed from the words | Much of the code prints instead of logging | |
-| What a sync decided is kept in the database, not the log (2.3.0) | The log is cut by size, and could not be tied to one sync | |
+| What a sync decided is kept in the database, not only the log (2.3.0) | The log is cut by size | |
 
 ## Traps
 
@@ -119,19 +121,14 @@ right by the recovery at the next start.
   login and live updates on the beta.
 - This project's `websocket.py` hides a library of the same name. Run a script that
   imports the Socket.IO library from another folder.
-- `_sanitize_message` hides the value after a name with "password", "secret",
+- `clean_text` in `telemetry/redact.py` hides the value after a name with "password", "secret",
   "token" or "api key" in it. A value without quotes is hidden to the end of the
   line, so do not write "token: the reason".
 - Gunicorn's 120-second timeout does not end a slow request with this kind of
   worker, but a proxy in front of the app may give up sooner. Give work that can take a
   minute a thread and let the page ask for the result.
-- The level of a printed line is a guess: "0 failed" is stored as an ERROR.
-  Structured logging is planned (DCP-68).
-- The log screen reads at most the last 20,000 lines of the current file
-  (`MAX_SCAN_LINES`). Older files (`LOG_BACKUP_COUNT`, 10 of `LOG_MAX_BYTES`, 20 MB)
-  are only on the server. "INFO" there means only INFO; use "ALL" for a timeline.
-  To follow one sync, start from its run (`api_sync_lookup` finds it by transfer or
-  webhook), not the log.
+- To follow one sync, ask for its story by any of its ids, not for its log lines
+  ([logs and records](logs-and-records.md)).
 - After a restart a job runs early only if it is already due. A changed interval
   counts from the next run.
 - An older version started on a newer database makes the tables again that were
@@ -151,7 +148,7 @@ right by the recovery at the next start.
 | What happens to copies at a restart | `services/transfer_service.py`: `resume_active_transfers`; `services/sync_engine/recovery.py`: `recover_after_restart` |
 | A scheduled job | `services/scheduler.py`: `Job`, `tick`, `run_now` |
 | A table or column | `models/database.py`: `init_database`, `_ensure_column`; then run `scripts/build_docs.py` |
-| Logging, levels, hiding secrets | `logging_setup.py`: `configure_logging`, `_sanitize_message`, `_infer_log_level` |
+| Logging, records, hiding secrets | The [logs and records](logs-and-records.md) page |
 | The log screen | `routes/logs.py`: `api_logs` |
 | Serving the page | `frontend_serving.py`: `serve_frontend` |
 | Threads, timeouts, the service | `deploy/gunicorn.conf.py`, `deploy/dragoncp-ui.service.example` |

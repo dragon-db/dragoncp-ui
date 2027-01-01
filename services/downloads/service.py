@@ -47,6 +47,7 @@ from services.downloads import remove
 from services.downloads import trackers as t
 from services.remote_space import links
 from services.storage.service import format_size
+from telemetry import afresh, carry, event, job_ended, job_step
 import timeutil
 
 log = logging.getLogger('dragoncp.downloads')
@@ -491,8 +492,16 @@ class Downloads:
 
     def measure(self, reads: Optional[Dict[str, c.ClientRead]] = None) -> Dict[str, Any]:
         """Read the remote folders once and keep the result. Never raises."""
+        began = time.monotonic()
+        result = self._measure_once(reads)
+        job_step(log, 'downloads.measured', 'The remote folders were measured',
+                 'done' if result['ok'] else 'skipped' if result.get('busy') else 'failed',
+                 result['message'], files=result.get('files'), seconds=round(time.monotonic() - began, 1))
+        return result
+
+    def _measure_once(self, reads: Optional[Dict[str, c.ClientRead]]) -> Dict[str, Any]:
         if not self._measure_lock.acquire(blocking=False):
-            return {'ok': False, 'message': 'A measurement is already running.'}
+            return {'ok': False, 'busy': True, 'message': 'A measurement is already running.'}
         try:
             self._measure_tried = self.clock()
             reads = reads if reads is not None else self._reads()
@@ -676,6 +685,10 @@ class Downloads:
                 continue
 
             if not read.live:
+                if not mine.get('down_since'):
+                    event(log, 'downloads.client_changed', f'{read.name} does not answer',
+                          'failed', reason=read.error or 'No answer', service=client,
+                          level=logging.WARNING)
                 since = _parse(mine.get('down_since')) or now
                 mine['down_since'] = since.isoformat()
                 mine['error'] = read.error
@@ -692,6 +705,7 @@ class Downloads:
                 state[client] = mine
                 continue
 
+            was_down = bool(mine.get('down_since'))
             if mine.get('down_alerted'):
                 self._clear_alert(f"client_down:{client}")
                 if speak:
@@ -703,6 +717,9 @@ class Downloads:
 
             problem = self._problem(read)
             if problem is None:
+                if mine.get('problem') or was_down:
+                    event(log, 'downloads.client_changed', f'{read.name} is well again',
+                          service=client)
                 if mine.get('problem_alerted'):
                     self._clear_alert(f"client_problem:{client}")
                     if speak:
@@ -715,6 +732,8 @@ class Downloads:
             else:
                 kind, title, text = problem
                 if mine.get('problem') != kind:
+                    event(log, 'downloads.client_changed', title, 'failed', reason=text,
+                          service=client, level=logging.WARNING, facts={'problem': kind})
                     if mine.get('problem_alerted'):
                         self._clear_alert(f"client_problem:{client}")
                     mine.update(problem=kind, problem_since=now.isoformat(),
@@ -1189,7 +1208,8 @@ class Downloads:
             }
             held = {plan['key']: plan['seen'] for plan in can}
             self.jobs.create_job(job)
-            self._thread = threading.Thread(target=self._run, args=(job, actor, held),
+            self._thread = threading.Thread(target=carry(self._run, job=job['job_id']),
+                                            args=(job, actor, held),
                                             name='downloads-cleanup', daemon=True)
             self._thread.start()
         return job
@@ -1218,11 +1238,24 @@ class Downloads:
                                        target_label=item['label'],
                                        detail={'error': str(error)})
                     self._save(job)
+                    job_step(log, 'downloads.item', f"Leftover downloads: {item['label']}", item['status'],
+                             item.get('message') or '', rehearsal=job['rehearsal'],
+                             key=item['key'], files=item.get('files'), bytes=item.get('bytes'),
+                             freed_bytes=item.get('freed_bytes'))
                 self._finish(job)
+                self._say_finished(job)
         finally:
             if job['status'] == RUNNING:
                 job.update(status=DONE, finished_at=self.clock().isoformat())
                 self._save(job)
+
+    @staticmethod
+    def _say_finished(job: Dict[str, Any]) -> None:
+        count = [item['status'] for item in job['items']].count
+        job_ended(log, 'downloads.finished', 'Leftover downloads finished',
+                  done=count('deleted') + count('rehearsed'), failed=count('failed'),
+                  skipped=count('skipped'), why=job['message'], rehearsal=job['rehearsal'],
+                  freed_bytes=job['freed_bytes'])
 
     def _skip(self, item: Dict[str, Any], message: str) -> None:
         item.update(status='skipped', step=None, message=message)
@@ -1990,7 +2023,7 @@ class Downloads:
         self._measure_wanted = True
         self._measure_tried = None
         if self.scheduler is not None:
-            timer = threading.Timer(30.0, lambda: self.scheduler.run_now(JOB_NAME))
+            timer = threading.Timer(30.0, afresh(lambda: self.scheduler.run_now(JOB_NAME)))
             timer.daemon = True
             timer.start()
 

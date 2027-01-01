@@ -71,9 +71,12 @@ outside this application — a manual sync, a file removed on disk. Caches that
 do exist carry `refreshed_at` so a reader can see how old the answer is.
 """
 
+import logging
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 SOURCE_SONARR = 'sonarr'
 SOURCE_RADARR = 'radarr'
@@ -495,7 +498,7 @@ class MediaTitleStore:
                 conn.commit()
                 return row_id
         except sqlite3.Error as exc:
-            print(f"⚠️  media_title upsert failed for {source}:{external_id}: {exc}")
+            logger.warning(f"media_title upsert failed for {source}:{external_id}: {exc}")
             return None
 
     def forget_service_item_id(self, media_title_id: int) -> None:
@@ -564,7 +567,7 @@ class MediaTitleStore:
                 conn.commit()
                 return new_id
         except sqlite3.Error as exc:
-            print(f"⚠️  media_title local row failed for {media_type}: {exc}")
+            logger.warning(f"media_title local row failed for {media_type}: {exc}")
             return None
 
     def set_folder(self, media_title_id: int, media_type: str, folder: str) -> bool:
@@ -582,7 +585,7 @@ class MediaTitleStore:
                     'AND id != ?', (media_type, folder, media_title_id)).fetchone()
                 if holder is not None:
                     if holder['source'] != SOURCE_LOCAL or row['source'] == SOURCE_LOCAL:
-                        print(f"⚠️  media_title {media_title_id}: folder already "
+                        logger.warning(f"media_title {media_title_id}: folder already "
                               f"belongs to title {holder['id']}")
                         return False
                     self._absorb(conn, keep_id=media_title_id, drop_id=holder['id'])
@@ -593,7 +596,7 @@ class MediaTitleStore:
                 conn.commit()
                 return True
         except sqlite3.Error as exc:
-            print(f"⚠️  media_title folder update failed: {exc}")
+            logger.warning(f"media_title folder update failed: {exc}")
             return False
 
     def forget_folder(self, media_title_id: int) -> None:
@@ -613,7 +616,7 @@ class MediaTitleStore:
                                  (media_title_id,))
                 conn.commit()
         except sqlite3.Error as exc:
-            print(f"⚠️  media_title folder removal failed: {exc}")
+            logger.warning(f"media_title folder removal failed: {exc}")
 
     # -- writing: TMDB -------------------------------------------------------
 
@@ -739,7 +742,7 @@ class MediaTitleStore:
                     )
                 conn.commit()
         except sqlite3.Error as exc:
-            print(f"⚠️  media_title_season upsert failed: {exc}")
+            logger.warning(f"media_title_season upsert failed: {exc}")
 
     def seasons(self, media_title_id: int) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:
@@ -803,7 +806,7 @@ class MediaTitleStore:
             (media_type, folder, row_id)).fetchone()
         if holder is None:
             return values
-        print(f"⚠️  media_title {row_id}: that folder already belongs to title {holder[0]}")
+        logger.warning(f"media_title {row_id}: that folder already belongs to title {holder[0]}")
         kept = dict(values)
         if 'local_folder' in kept:
             kept.pop('local_folder')

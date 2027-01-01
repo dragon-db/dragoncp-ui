@@ -52,6 +52,8 @@ from services.local_files.paths import (
 from services.local_files.pictures import Pictures, is_picture
 from services.local_library import VIDEO_EXTENSIONS
 from services.renames import naming
+import telemetry
+from telemetry import carry, job_ended, job_step
 
 log = logging.getLogger('dragoncp.local_files')
 
@@ -152,8 +154,13 @@ class LocalFiles:
     def recover(self) -> int:
         """Close runs a restart cut short. Called once at start-up."""
         try:
-            return self.store.interrupt_running(
+            closed = self.store.interrupt_running(
                 'DragonCP restarted during this run. Nothing was resumed.')
+            if closed:
+                telemetry.event(log, 'app.job_cut_short', 'The file manager run that a restart cut short was '
+                                'closed', telemetry.FAILED, level=logging.WARNING,
+                                reason='DragonCP restarted during it', facts={'runs': closed})
+            return closed
         except Exception:  # noqa: BLE001 - start-up must not fail on bookkeeping
             log.exception('Could not close interrupted file manager runs')
             return 0
@@ -1199,7 +1206,8 @@ class LocalFiles:
             }
             self._stop.clear()
             self.store.create_job(job)
-            self._thread = threading.Thread(target=self._run, args=(job, plan, actor),
+            self._thread = threading.Thread(target=carry(self._run, job=job['job_id']),
+                                            args=(job, plan, actor),
                                             name='file-manager', daemon=True)
             self._thread.start()
         return job
@@ -1241,6 +1249,7 @@ class LocalFiles:
                         item.update(status='skipped',
                                     message='Stopped before this was reached. Nothing was '
                                             'changed.')
+                        self._say_step(job, item)
                         continue
                     item['status'] = 'running'
                     self._save(job)
@@ -1294,6 +1303,15 @@ class LocalFiles:
                            target_label=item['label'], detail={'error': reason})
         finally:
             self._release(held)
+            self._say_step(job, item)
+
+    @staticmethod
+    def _say_step(job: Dict[str, Any], item: Dict[str, Any]) -> None:
+        job_step(log, 'files.step', f"{job['action']}: {item['label']}", item['status'],
+                 item.get('message') or '', rehearsal=job['rehearsal'], action=job['action'],
+                 source=(item.get('from') or {}).get('text'),
+                 target=(item.get('to') or {}).get('text'), files=item.get('files'),
+                 bytes=item.get('bytes'))
 
     # -- what each kind of step does
 
@@ -1564,6 +1582,11 @@ class LocalFiles:
             if others:
                 job['message'] += f" {_plural(others, 'step')} did not run."
         self._save(job)
+        job_ended(log, 'files.finished', f"File manager: {plan['title']}", done=len(done),
+                  failed=len(failed), skipped=len(skipped), why=job['message'],
+                  rehearsal=job['rehearsal'], action=action,
+                  files=sum(step.get('files') or 0 for step in done),
+                  bytes=sum(step.get('bytes') or 0 for step in done))
         if done and not job['rehearsal'] and (action in ('delete', 'copy') or
                                               any(step.get('across') for step in done)):
             self._emit('storage_changed', {})

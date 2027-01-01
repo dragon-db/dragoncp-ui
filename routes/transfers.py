@@ -9,11 +9,14 @@ construct filesystem paths. This prevents path traversal attacks.
 See security.py for the validation implementation.
 """
 
+import logging
 from flask import Blueprint, jsonify, request
 from activity_log import record
 from auth import require_auth
 from security import validate_path_component, assert_path_within_bounds, PathTraversalError
 from services.transfer_service import build_progress_stats
+
+logger = logging.getLogger(__name__)
 
 # A page the UI would never render is a payload nobody reads; cap it so a
 # hand-written limit cannot pull the whole table back.
@@ -70,10 +73,10 @@ def api_transfer():
         folder_name = data.get('folder_name')
         season_name = data.get('season_name')
         
-        print(f"🔄 Transfer request: {data}")
+        logger.info(f"Transfer request: {data}")
         
         if not media_type or not folder_name:
-            print("❌ Missing media_type or folder_name")
+            logger.warning("Missing media_type or folder_name")
             return jsonify({"status": "error", "message": "Media type and folder name are required"})
 
         # SECURITY: Validate all path components from POST body to prevent
@@ -101,15 +104,15 @@ def api_transfer():
         base_source = source_path_map.get(media_type)
         base_dest = dest_path_map.get(media_type)
         
-        print(f"📁 Base source path for {media_type}: {base_source}")
-        print(f"📁 Base destination path for {media_type}: {base_dest}")
+        logger.debug(f"Base source path for {media_type}: {base_source}")
+        logger.debug(f"Base destination path for {media_type}: {base_dest}")
         
         if not base_source:
-            print(f"❌ Source path not configured for {media_type}")
+            logger.warning(f"Source path not configured for {media_type}")
             return jsonify({"status": "error", "message": f"Source path not configured for {media_type}"})
         
         if not base_dest:
-            print(f"❌ Destination path not configured for {media_type}")
+            logger.warning(f"Destination path not configured for {media_type}")
             return jsonify({"status": "error", "message": f"Destination path not configured for {media_type}"})
         
         # Construct source path (folder/season)
@@ -130,8 +133,8 @@ def api_transfer():
         except PathTraversalError:
             return jsonify({"status": "error", "message": "Destination path escapes configured boundary"}), 400
 
-        print(f"📁 Final source path: {source_path}")
-        print(f"📁 Final destination path: {dest_path}")
+        logger.debug(f"Final source path: {source_path}")
+        logger.debug(f"Final destination path: {dest_path}")
 
         # Through the pipeline like every other sync: the folder's batch, the
         # safety check, the queue. The transfer is created once the safety
@@ -145,9 +148,7 @@ def api_transfer():
                 title=folder_name,
             ))
         except Exception as e:
-            print(f"❌ Exception starting transfer for {folder_name}: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Exception starting transfer for {folder_name}: {e}")
             return jsonify({"status": "error", "message": f"Exception starting transfer: {str(e)}"})
 
         if not result.ok:
@@ -172,9 +173,7 @@ def api_transfer():
         })
             
     except Exception as e:
-        print(f"❌ Error in api_transfer: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error in api_transfer: {e}")
         return jsonify({"status": "error", "message": f"Internal server error: {str(e)}"})
 
 
@@ -214,7 +213,7 @@ def api_pause_transfer(transfer_id):
             return jsonify({"status": "success", "message": message})
         return jsonify({"status": "error", "message": message}), 400
     except Exception as e:
-        print(f"❌ Error pausing transfer {transfer_id}: {e}")
+        logger.error(f"Error pausing transfer {transfer_id}: {e}")
         return jsonify({"status": "error", "message": f"Failed to pause transfer: {str(e)}"}), 500
 
 
@@ -231,7 +230,7 @@ def api_resume_transfer(transfer_id):
             return jsonify({"status": "success", "message": message})
         return jsonify({"status": "error", "message": message}), 400
     except Exception as e:
-        print(f"❌ Error resuming transfer {transfer_id}: {e}")
+        logger.error(f"Error resuming transfer {transfer_id}: {e}")
         return jsonify({"status": "error", "message": f"Failed to resume transfer: {str(e)}"}), 500
 
 
@@ -328,7 +327,7 @@ def api_all_transfers():
         })
         
     except Exception as e:
-        print(f"❌ Error getting all transfers: {e}")
+        logger.error(f"Error getting all transfers: {e}")
         return jsonify({"status": "error", "message": f"Failed to get transfers: {str(e)}"})
 
 
@@ -387,7 +386,7 @@ def api_active_transfers():
         })
         
     except Exception as e:
-        print(f"❌ Error getting active transfers: {e}")
+        logger.error(f"Error getting active transfers: {e}")
         return jsonify({"status": "error", "message": f"Failed to get active transfers: {str(e)}"})
 
 
@@ -407,7 +406,7 @@ def api_restart_transfer(transfer_id):
         else:
             return jsonify({"status": "error", "message": result.message or "Failed to restart transfer"})
     except Exception as e:
-        print(f"❌ Error restarting transfer {transfer_id}: {e}")
+        logger.error(f"Error restarting transfer {transfer_id}: {e}")
         return jsonify({"status": "error", "message": f"Failed to restart transfer: {str(e)}"})
 
 
@@ -423,7 +422,7 @@ def _cancel_before_delete(transfer_ids):
         try:
             transfer_coordinator.cancel_transfer(transfer_id)
         except Exception as error:  # noqa: BLE001 - the delete still goes ahead
-            print(f"⚠️  Could not cancel {transfer_id} before deleting it: {error}")
+            logger.warning(f"Could not cancel {transfer_id} before deleting it: {error}")
 
 
 @transfers_bp.route('/transfer/<transfer_id>/delete', methods=['POST'])
@@ -455,7 +454,7 @@ def api_delete_transfer(transfer_id):
         else:
             return jsonify({"status": "error", "message": "Failed to delete transfer"})
     except Exception as e:
-        print(f"❌ Error deleting transfer {transfer_id}: {e}")
+        logger.error(f"Error deleting transfer {transfer_id}: {e}")
         return jsonify({"status": "error", "message": f"Failed to delete transfer: {str(e)}"})
 
 
@@ -516,7 +515,7 @@ def api_bulk_delete_transfers():
             "message": message,
         })
     except Exception as e:
-        print(f"❌ Error bulk deleting transfers: {e}")
+        logger.error(f"Error bulk deleting transfers: {e}")
         return jsonify({"status": "error", "message": f"Failed to delete transfers: {str(e)}"}), 500
 
 
@@ -535,5 +534,5 @@ def api_cleanup_transfers():
             "cleaned_count": cleaned
         })
     except Exception as e:
-        print(f"❌ Error cleaning up duplicate transfers: {e}")
+        logger.error(f"Error cleaning up duplicate transfers: {e}")
         return jsonify({"status": "error", "message": f"Failed to cleanup duplicate transfers: {str(e)}"})

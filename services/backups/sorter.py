@@ -21,6 +21,7 @@ Anything it cannot identify goes to `_unsorted/` with its original relative
 path rather than being dropped or guessed at.
 """
 
+import logging
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -39,6 +40,8 @@ from .identity import (
     parse_capture_id,
 )
 from .layout import BackupLayout, BackupPathNotConfigured, utc_now
+
+logger = logging.getLogger(__name__)
 
 # Files rsync leaves behind that are not displaced media.
 _FRAGMENT_DIRS = transfer_resume.FRAGMENT_DIRS
@@ -270,7 +273,7 @@ class BackupSorter:
         try:
             file_facts.write_manifest(capture.path, manifest)
         except OSError as error:
-            print(f"⚠️  Could not write the manifest of {capture.capture_id}: {error}")
+            logger.warning(f"Could not write the manifest of {capture.capture_id}: {error}")
 
     # ---- grouping ---------------------------------------------------------
 
@@ -376,7 +379,7 @@ class BackupSorter:
             parent = self.layout.slot_dir(identity)
         except (ValueError, OSError, PathTraversalError) as error:
             # Cannot place it — treat as unsorted rather than losing it.
-            print(f"⚠️  Backup sorter could not place {identity.display}: {error}")
+            logger.warning(f"Backup sorter could not place {identity.display}: {error}")
             return self._write_unsorted(
                 entries, capture_id, transfer_id, reason, identity.library, taken, result,
             )
@@ -406,7 +409,7 @@ class BackupSorter:
         try:
             parent = os.path.dirname(self.layout.extras_dir(library, title, capture_id))
         except (OSError, ValueError, PathTraversalError) as error:
-            print(f"⚠️  Backup sorter could not place extras for {title}: {error}")
+            logger.warning(f"Backup sorter could not place extras for {title}: {error}")
             return self._write_unsorted(
                 entries, capture_id, transfer_id, reason, library, taken, result,
             )
@@ -436,7 +439,7 @@ class BackupSorter:
         try:
             parent = self.layout.unsorted_root()
         except (OSError, ValueError, PathTraversalError) as error:
-            print(f"⚠️  Backup sorter could not write the unsorted bucket: {error}")
+            logger.warning(f"Backup sorter could not write the unsorted bucket: {error}")
             result.unmoved.extend({'source': e['source'], 'error': str(error)} for e in entries)
             return None
 
@@ -486,8 +489,8 @@ class BackupSorter:
                 # A rename when both are on one disk, a checked copy otherwise.
                 method = file_facts.move_file(entry['source'], target)
             except OSError as error:
-                print(records.readable(
-                    f"⚠️  Backup sorter could not move {entry['source']}: {error}"))
+                logger.warning(records.readable(
+                    f"Backup sorter could not move {entry['source']}: {error}"))
                 result.unmoved.append({'source': entry['source'], 'error': str(error)})
                 continue
             identity = entry.get('identity')

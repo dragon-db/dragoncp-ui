@@ -4,6 +4,7 @@ DragonCP Debug Routes
 Handles debug and diagnostic endpoints
 """
 
+import logging
 import os
 import subprocess
 from datetime import datetime
@@ -11,6 +12,8 @@ from typing import Any
 from flask import Blueprint, jsonify
 from auth import require_auth
 from config import APP_VERSION
+
+logger = logging.getLogger(__name__)
 
 debug_bp = Blueprint('debug', __name__)
 
@@ -207,7 +210,7 @@ def api_websocket_status():
         })
         
     except Exception as e:
-        print(f"❌ Error getting WebSocket status: {e}")
+        logger.error(f"Error getting WebSocket status: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to get WebSocket status: {str(e)}"

@@ -26,6 +26,7 @@ one series. Requests are spaced half a second apart.
 """
 
 import json
+import logging
 import os
 import threading
 import time
@@ -44,9 +45,12 @@ from services.explore.identity import EpisodeKey, is_media_file
 from services.explore.inventory import FileEntry, LocalInventory, build_entry
 from services.local_library import episode_keys, normalise, year_of
 from services.media_files import recorder as media_files_recorder
+from telemetry import carry, event, job_ended
 
 from . import naming
 from .tmdb import TmdbClient
+
+logger = logging.getLogger(__name__)
 
 #: The libraries that have episodes. Films have no titles to wait for: none of
 #: the 223 on this disk carried a placeholder when this was written.
@@ -931,6 +935,11 @@ class RenamesService:
             'trigger_kind': trigger,
             'message': _result_message(title, success, failed, dry_run),
         }
+        job_ended(logger, 'rename.finished', f'Renamed here: {title}', done=success,
+                  failed=failed, why='; '.join(sorted({str(r['message']) for r in results
+                                                       if r['status'] != 'success'})),
+                  job=notification_id, rehearsal=dry_run, asked_by=trigger, folder=folder,
+                  sonarr=sonarr.get('message'))
         # Rename all reports once, when it finishes, not once per series.
         if announce and self.socketio is not None:
             try:
@@ -1041,7 +1050,10 @@ class RenamesService:
                     if folder:
                         self.check_folder(media_type, folder)
                 except Exception as error:  # noqa: BLE001
-                    print(f"⚠️  Could not re-check {folder} after an undo: {error}")
+                    logger.warning(f"Could not re-check {folder} after an undo: {error}")
+        job_ended(logger, 'rename.undone', f'Old names put back: {folder}', done=len(restored),
+                  failed=len(failed), why='; '.join(sorted({f['error'] for f in failed})),
+                  job=notification_id, rehearsal=dry_run)
         sonarr_renamed = any(f.get('sonarr_rename') for f in files) or \
             (row.get('trigger_kind') in (None, 'webhook'))
         return {
@@ -1137,7 +1149,7 @@ class RenamesService:
                 return
             self._emit('titles_checked', {'trigger': 'webhook', 'media_type': media_type,
                                           'folder': folder, **summary})
-        threading.Thread(target=run, daemon=True, name='title-check-webhook').start()
+        threading.Thread(target=carry(run), daemon=True, name='title-check-webhook').start()
 
     def _local_twin(self, root: str, row: Dict[str, Any], path: str) -> str:
         """A path a rename recorded, as it is on this disk."""
@@ -1273,6 +1285,7 @@ class RenamesService:
             self._emit('titles_checked', {'trigger': trigger, **totals})
             sentence = (f"{totals[READY]} episode(s) in {totals['series']} series can get "
                         f"their real titles; {totals[WAITING]} still waiting")
+            event(logger, 'titles.checked', sentence, facts={'asked_by': trigger, **totals})
             return {'ok': True, 'summary': sentence, **totals}
         finally:
             self.checks_finished += 1
@@ -1367,7 +1380,7 @@ class RenamesService:
             return {'asked_sonarr': False, 'message': f"{words}. Checked again with what "
                                                       'Sonarr has now', 'summary': summary}
         command_id = (answer or {}).get('id')
-        threading.Thread(target=self._after_refresh, args=(adapter, command_id, media_type,
+        threading.Thread(target=carry(self._after_refresh), args=(adapter, command_id, media_type,
                                                            folder),
                          daemon=True, name='title-refresh').start()
         return {'asked_sonarr': True, 'message': 'Sonarr is fetching fresh titles. This '
@@ -1383,7 +1396,7 @@ class RenamesService:
         try:
             summary = self.check_folder(media_type, folder)
         except Exception as error:  # noqa: BLE001
-            print(f"⚠️  Could not re-check {folder} after a refresh: {error}")
+            logger.warning(f"Could not re-check {folder} after a refresh: {error}")
             summary = {}
         self._emit('titles_checked', {'trigger': 'refresh', 'media_type': media_type,
                                       'folder': folder, **summary})
@@ -1451,7 +1464,7 @@ class RenamesService:
         run = {'id': f"{media_type}-{int(time.time() * 1000)}", 'running': True, 'done': 0,
                'total': len(chosen), 'results': []}
         self._library_runs[media_type] = run
-        threading.Thread(target=self._run_library, args=(media_type, chosen, actor, run),
+        threading.Thread(target=carry(self._run_library, job=run['id']), args=(media_type, chosen, actor, run),
                          daemon=True, name='rename-library').start()
         return {'started': True, 'total': len(chosen), 'run_id': run['id']}
 

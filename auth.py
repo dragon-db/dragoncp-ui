@@ -24,6 +24,7 @@ both are what makes an activity trail trustworthy:
     in this application is anonymous.
 """
 
+import logging
 import os
 import jwt
 import functools
@@ -35,6 +36,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import env_file
 from actor import admin_actor
+
+logger = logging.getLogger(__name__)
 
 
 # ===== CONFIGURATION =====
@@ -96,10 +99,10 @@ def get_auth_config() -> Dict[str, Any]:
         try:
             parsed = int(str(raw).strip())
         except (TypeError, ValueError):
-            print(f"⚠️  {key}={raw!r} is not a whole number; using {default}")
+            logger.warning(f"{key}={raw!r} is not a whole number; using {default}")
             return default
         if parsed < 1:
-            print(f"⚠️  {key}={raw!r} is not a whole number; using {default}")
+            logger.warning(f"{key}={raw!r} is not a whole number; using {default}")
             return default
         return parsed
 
@@ -178,7 +181,7 @@ def env_fallback_active() -> bool:
         return _account_store.count_enabled() == 0
     except Exception:
         # A database that cannot be read must not lock everyone out.
-        print("⚠️  Could not read the account table; falling back to environment credentials")
+        logger.warning("Could not read the account table; falling back to environment credentials")
         return True
 
 
@@ -258,13 +261,13 @@ def authenticate(username: str, password: str) -> Optional[Dict[str, Any]]:
                 return env_identity
 
             _waste_time_like_a_real_check(password)
-            print(f"🔒 Sign-in refused for disabled account: {username}")
+            logger.warning(f"Sign-in refused for disabled account: {username}")
             return None
 
     if env_fallback_active():
         env_identity = _env_identity()
         if env_identity is None:
-            print("⚠️  No password configured in ENV (DRAGONCP_PASSWORD or DRAGONCP_PASSWORD_HASH)")
+            logger.warning("No password configured in ENV (DRAGONCP_PASSWORD or DRAGONCP_PASSWORD_HASH)")
             return None
 
         if username.lower() != env_identity['username'].lower():
@@ -361,16 +364,16 @@ def validate_token(token: str, token_type: str = 'access') -> Optional[Dict[str,
 
         # Verify token type
         if payload.get('type') != token_type:
-            print(f"⚠️  Token type mismatch: expected {token_type}, got {payload.get('type')}")
+            logger.warning(f"Token type mismatch: expected {token_type}, got {payload.get('type')}")
             return None
 
         return payload
 
     except jwt.ExpiredSignatureError:
-        print("⚠️  Token has expired")
+        logger.debug("Token has expired")
         return None
     except jwt.InvalidTokenError as e:
-        print(f"⚠️  Invalid token: {e}")
+        logger.warning(f"Invalid token: {e}")
         return None
 
 
@@ -496,7 +499,7 @@ def _protect(f, allow_password_change_pending: bool):
                 REASON_REVOKED: 'This session is no longer valid. Please sign in again.',
                 REASON_UNKNOWN_ACCOUNT: 'This account no longer exists',
             }
-            print(f"🔒 Rejected request from '{payload.get('sub')}': {reason}")
+            logger.warning(f"Rejected request from '{payload.get('sub')}': {reason}")
             return jsonify({
                 'status': 'error',
                 'message': messages.get(reason, 'Not authorised'),
@@ -641,6 +644,6 @@ def is_auth_configured() -> bool:
             if _account_store.count_enabled() > 0:
                 return True
         except Exception as error:  # noqa: BLE001
-            print(f"⚠️  Could not count the accounts: {error}")
+            logger.warning(f"Could not count the accounts: {error}")
 
     return _env_identity() is not None

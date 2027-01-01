@@ -4,9 +4,12 @@ DragonCP Webhook Service
 Reads the webhooks of films, series and anime, and writes how their copy ended on them
 """
 
+import logging
 from datetime import datetime
 from typing import Dict
 from services.path_service import PathService
+
+logger = logging.getLogger(__name__)
 
 
 class WebhookService:
@@ -108,13 +111,11 @@ class WebhookService:
                 'status': 'pending'
             }
             
-            print(f"📋 Parsed webhook data for movie: {title} ({year})")
+            logger.info(f"Parsed webhook data for movie: {title} ({year})")
             return parsed_data
             
         except Exception as e:
-            print(f"❌ Error parsing webhook data: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error parsing webhook data: {e}")
             raise
     
     def parse_series_webhook_data(self, webhook_json: Dict, media_type: str) -> Dict:
@@ -246,14 +247,12 @@ class WebhookService:
                 'status': 'pending'
             }
             
-            print(f"📋 Parsed {media_type} webhook data for: {series_title} Season {season_number}")
-            print(f"   Episode files: {len(episode_files)} file(s), Season path: {season_path}")
+            logger.info(f"Parsed {media_type} webhook data for: {series_title} Season {season_number}")
+            logger.debug(f"Episode files: {len(episode_files)} file(s), Season path: {season_path}")
             return parsed_data
             
         except Exception as e:
-            print(f"❌ Error parsing {media_type} webhook data: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error parsing {media_type} webhook data: {e}")
             raise
     
     def update_webhook_transfer_status(self, transfer_id: str, status: str, transfer_model):
@@ -272,7 +271,7 @@ class WebhookService:
             # Get the transfer record to determine media_type
             transfer = transfer_model.get(transfer_id)
             if not transfer:
-                print(f"⚠️  Transfer {transfer_id} not found, skipping webhook status update")
+                logger.warning(f"Transfer {transfer_id} not found, skipping webhook status update")
                 return
             
             media_type = transfer.get('media_type', '')
@@ -286,7 +285,7 @@ class WebhookService:
                 # Direct lookup using indexed transfer_id column
                 webhook_notification = self.series_webhook_model.get_by_transfer_id(transfer_id)
             else:
-                print(f"⚠️  Unknown media_type '{media_type}' for transfer {transfer_id}, skipping webhook status update")
+                logger.warning(f"Unknown media_type '{media_type}' for transfer {transfer_id}, skipping webhook status update")
                 return
             
             if webhook_notification:
@@ -316,14 +315,14 @@ class WebhookService:
                     # Transfer queued - webhook should be QUEUED_SLOT or QUEUED_PATH
                     # The specific queue type should have been set by the coordinator
                     # Don't override here, just log
-                    print(f"📋 Transfer {transfer_id} is queued, webhook should already be in QUEUED_SLOT or QUEUED_PATH")
+                    logger.info(f"Transfer {transfer_id} is queued, webhook should already be in QUEUED_SLOT or QUEUED_PATH")
                     return
                 
                 if update_data:
                     # Update the appropriate model based on media_type
                     if media_type == 'movies':
                         self.webhook_model.update(webhook_notification['notification_id'], update_data)
-                        print(f"📋 Updated movie webhook notification status to {update_data['status']} for {webhook_notification['title']}")
+                        logger.info(f"Updated movie webhook notification status to {update_data['status']} for {webhook_notification['title']}")
                     elif media_type in ['anime', 'tvshows', 'series']:
                         # For series/anime, update ALL notifications linked to this transfer
                         # This ensures batched episodes stay in sync
@@ -331,14 +330,14 @@ class WebhookService:
                             transfer_id,
                             update_data
                         )
-                        print(f"📋 Updated {updated_count} {media_type} notification(s) for transfer {transfer_id} to {update_data['status']}")
+                        logger.info(f"Updated {updated_count} {media_type} notification(s) for transfer {transfer_id} to {update_data['status']}")
                         
                         # After successful series/anime transfer, mark all SYNCING notifications linked to this transfer as COMPLETED
                         # Uses transfer_id linkage for accurate completion marking
                         if status == 'completed':
                             self._mark_notifications_completed_by_transfer(transfer_id)
             else:
-                print(f"⚠️  No webhook notification found for transfer {transfer_id} (media_type: {media_type})")
+                logger.warning(f"No webhook notification found for transfer {transfer_id} (media_type: {media_type})")
                 
                 # For manual syncs, try to use transfer_id if available
                 # Fallback to series/season matching only if needed
@@ -347,7 +346,7 @@ class WebhookService:
                     self._mark_pending_season_notifications_completed_from_transfer(transfer)
                     
         except Exception as e:
-            print(f"❌ Error updating webhook transfer status: {e}")
+            logger.error(f"Error updating webhook transfer status: {e}")
     
     def _mark_notifications_completed_by_transfer(self, transfer_id: str):
         """
@@ -359,18 +358,16 @@ class WebhookService:
         """
         try:
             if not transfer_id:
-                print("⚠️ No transfer_id provided for completion marking")
+                logger.warning("No transfer_id provided for completion marking")
                 return
             
-            print(f"🔄 Marking all notifications linked to transfer {transfer_id} as COMPLETED")
+            logger.debug(f"Marking all notifications linked to transfer {transfer_id} as COMPLETED")
             updated_count = self.series_webhook_model.mark_notifications_completed_by_transfer(transfer_id)
             
             if updated_count > 0:
-                print(f"✅ Marked {updated_count} notification(s) as COMPLETED for transfer {transfer_id}")
+                logger.info(f"Marked {updated_count} notification(s) as COMPLETED for transfer {transfer_id}")
         except Exception as e:
-            print(f"❌ Error marking notifications completed by transfer: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error marking notifications completed by transfer: {e}")
     
     def _mark_pending_season_notifications_completed_from_transfer(self, transfer: Dict):
         """
@@ -402,7 +399,7 @@ class WebhookService:
             # e.g., "Series Name (2023)" -> "Series Name"
             series_title = re.sub(r'\s*\(\d{4}\)\s*$', '', folder_name).strip()
             
-            print(f"🔄 Checking for SYNCING notifications for manual sync: {series_title} Season {season_number}")
+            logger.debug(f"Checking for SYNCING notifications for manual sync: {series_title} Season {season_number}")
             updated_count = self.series_webhook_model.mark_pending_by_series_season_completed(
                 series_title=series_title,
                 season_number=season_number,
@@ -410,8 +407,6 @@ class WebhookService:
             )
             
             if updated_count > 0:
-                print(f"✅ Marked {updated_count} SYNCING notification(s) as COMPLETED for manual sync")
+                logger.info(f"Marked {updated_count} SYNCING notification(s) as COMPLETED for manual sync")
         except Exception as e:
-            print(f"❌ Error marking SYNCING notifications from manual sync: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error marking SYNCING notifications from manual sync: {e}")

@@ -43,6 +43,7 @@ from models.media_title import (
 )
 from services.local_library import LocalLibrary, Titles, normalise, year_of
 from services.renames.tmdb import SLOW_DOWN, TmdbClient
+from telemetry import carry, job_ended
 
 log = logging.getLogger('dragoncp.media_titles')
 
@@ -182,7 +183,7 @@ class MediaTitlesService:
                 return False, dict(self._status)
             self._status = {'running': True, 'phase': 'catalogues', 'started_at': _now(),
                             'started_by': actor, 'done': 0, 'total': 0}
-            self._thread = threading.Thread(target=self._run, name='media-titles-scan',
+            self._thread = threading.Thread(target=carry(self._run), name='media-titles-scan',
                                             daemon=True)
             self._thread.start()
             return True, dict(self._status)
@@ -216,6 +217,10 @@ class MediaTitlesService:
             log.exception('Title scan failed')
             self._set(running=False, phase='failed', finished_at=_now(), result=result,
                       error=str(exc))
+        said = self._status
+        job_ended(log, 'titles.scanned', 'The title folders were matched',
+                  done=int(said['phase'] == 'done'), failed=int(said['phase'] == 'failed'),
+                  why=said.get('error') or '', result=result, started_at=said.get('started_at'))
 
     def read_catalogues(self) -> Dict[str, Any]:
         """Pass 0: what Sonarr and Radarr list, TMDB ids included. Skipped when not connected."""

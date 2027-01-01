@@ -39,6 +39,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from actor import Actor, current_actor
 from env_flags import test_mode_enabled
+import telemetry
+from telemetry import context
 from models.backup_run import (
     ITEM_DONE, ITEM_FAILED, ITEM_PLANNED, ITEM_SKIPPED, BackupRunStore, utc_now_iso,
 )
@@ -93,6 +95,8 @@ class Handle:
         self.rehearsal: bool = bool(row.get('rehearsal'))
         self.policy = S.policy(self.kind)
         self.opened: Optional[str] = row.get('created_at')
+        #: The sync this run works for. One search on its id then finds both.
+        self.trace: str = row.get('sync_run_id') or context.current().trace or self.id
         #: Folders held against syncs for this run: (hold id, path).
         self.holds: List[Tuple[str, str]] = []
         #: Another run's handle that takes these holds over when this run
@@ -159,7 +163,9 @@ class Handle:
         except Exception as problem:  # noqa: BLE001 - a record never breaks the work
             log.error('Could not write backup record %s for %s: %s', event, self.id, problem)
             row = None
-        records.write_log(log, 'backup', self.id, event, outcome, reason, clean)
+        records.write_log(log, self.id, event, outcome, message, reason, clean,
+                          trace=self.trace)
+        telemetry.tally(event, 'backup', outcome, rehearsal=self.rehearsal)
         if row is not None:
             self.engine._emit_event(self.id, row)
 

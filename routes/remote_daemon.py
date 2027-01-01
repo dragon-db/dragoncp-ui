@@ -14,12 +14,15 @@ one exception and it is deliberate: it exists so an operator can read their own
 current address in order to configure it, and it is admin-only like the rest.
 """
 
+import logging
 from flask import Blueprint, jsonify, request
 
 from activity_log import record, record_failure, record_refusal
 from auth import require_auth
 from env_flags import test_mode_enabled
 from services.remote_daemon import RemoteDaemonError
+
+logger = logging.getLogger(__name__)
 
 remote_daemon_bp = Blueprint('remote_daemon', __name__)
 
@@ -66,7 +69,7 @@ def _action(name: str, summary: str, run):
         record_failure(f'remote_transfer.{name}', f"{summary} failed: {error}")
         return jsonify({'status': 'error', 'message': str(error)}), 400
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Remote transfer server: {name} failed: {error}")
+        logger.error(f"Remote transfer server: {name} failed: {error}")
         record_failure(f'remote_transfer.{name}', f"{summary} failed")
         return jsonify({'status': 'error', 'message': str(error)}), 500
 
@@ -90,7 +93,7 @@ def api_remote_transfer_status():
         refresh = request.args.get('refresh', '1') not in ('0', 'false', 'no')
         return jsonify({'status': 'success', 'server': remote_daemon_service.status(refresh)})
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error reading remote transfer server status: {error}")
+        logger.error(f"Error reading remote transfer server status: {error}")
         return jsonify({'status': 'error', 'message': str(error)}), 500
 
 
@@ -172,7 +175,7 @@ def api_remote_transfer_detect_address():
     except RemoteDaemonError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Could not detect the connecting address: {error}")
+        logger.error(f"Could not detect the connecting address: {error}")
         return jsonify({'status': 'error', 'message': str(error)}), 500
 
     return jsonify({

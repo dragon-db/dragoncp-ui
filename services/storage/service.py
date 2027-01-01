@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from env_flags import test_mode_enabled
 from services.storage import readers
 from services.storage.readers import Reading, percent_used
+from telemetry import afresh, event, job_step
 import timeutil
 
 log = logging.getLogger('dragoncp.storage')
@@ -268,6 +269,9 @@ class StorageMonitor:
         if endpoint:
             api = readers.read_disk_api(endpoint, self._env('DISK_API_TOKEN'), send=self._send)
             if api.ok:
+                if monitor.get('api_down_since'):
+                    event(log, 'storage.reader_changed', 'The disk API answers again',
+                          service='disk_api', facts={'down_since': monitor['api_down_since']})
                 monitor['api_down_since'] = None
                 monitor['api_error'] = ''
                 monitor['api_answered_at'] = now.isoformat()
@@ -276,6 +280,8 @@ class StorageMonitor:
                     monitor['traffic'] = {**traffic, 'read_at': now.isoformat()}
                 return api
             if not monitor.get('api_down_since'):
+                event(log, 'storage.reader_changed', 'The disk API does not answer', 'failed',
+                      reason=api.error or 'No answer', service='disk_api', level=logging.WARNING)
                 monitor['api_down_since'] = now.isoformat()
             monitor['api_error'] = api.error
 
@@ -325,6 +331,9 @@ class StorageMonitor:
 
                 band = band_for(reading.percent or 0.0, previous, warning, critical)
                 if band != previous:
+                    event(log, 'storage.level_changed', f'{disk.key} is now: {band}',
+                          facts={'disk': disk.key, 'before': previous, 'now': band,
+                                 'percent': reading.percent, 'free_bytes': reading.free_bytes})
                     state['band'] = band
                     state['band_since'] = now.isoformat()
                 if speak:
@@ -340,6 +349,9 @@ class StorageMonitor:
             else:
                 since = _parse(state.get('unreadable_since'))
                 if since is None:
+                    event(log, 'storage.not_read', f'{disk.key} could not be read', 'failed',
+                          reason=reading.error or 'No reason given', level=logging.WARNING,
+                          facts={'disk': disk.key})
                     since = now
                     state['unreadable_since'] = now.isoformat()
                 if speak and not state.get('unreadable_alerted') and \
@@ -780,6 +792,12 @@ class StorageMonitor:
 
     def restart_disk_api(self) -> Tuple[bool, str]:
         """Restart the disk API on the remote server, over the shared SSH session."""
+        done, said = self._restart_disk_api()
+        job_step(log, 'storage.api_restarted', 'Restart of the disk API',
+                 'done' if done else 'skipped' if self.test_mode else 'failed', said, rehearsal=self.test_mode)
+        return done, said
+
+    def _restart_disk_api(self) -> Tuple[bool, str]:
         if self.test_mode:
             return False, 'Test mode: the disk API on the remote server was not restarted.'
         command = self._restart_command()
@@ -800,7 +818,7 @@ class StorageMonitor:
             return False, f"The restart failed on the remote server ({err or f'exit {code}'})."
         # The service needs a moment before it answers; read it again then.
         if self.scheduler is not None:
-            timer = threading.Timer(20.0, lambda: self.scheduler.run_now(JOB_NAME))
+            timer = threading.Timer(20.0, afresh(lambda: self.scheduler.run_now(JOB_NAME)))
             timer.daemon = True
             timer.start()
         return True, 'Disk API restarted. It is read again in about 20 seconds.'

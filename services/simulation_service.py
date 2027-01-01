@@ -25,12 +25,16 @@ Safety
 - Total fixture size is capped, so a simulation cannot fill the disk.
 """
 
+import logging
 import os
 import shutil
 import threading
 import uuid
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
+from telemetry import carry
+
+logger = logging.getLogger(__name__)
 
 
 # Everything a simulation writes lives under this directory, inside the app dir.
@@ -277,9 +281,7 @@ class SimulationService:
                         self._start_one(scenario, run_id, run_dir, index, transfers)
                     )
             except Exception as error:
-                print(f"❌ Simulation failed to start: {error}")
-                import traceback
-                traceback.print_exc()
+                logger.exception(f"Simulation failed to start: {error}")
                 self.cleanup()
                 return False, f"Could not start the simulation: {error}", {}
 
@@ -287,7 +289,7 @@ class SimulationService:
                 # Pull the source out from under the copy once it is moving, so
                 # rsync fails the way a genuinely broken transfer does.
                 threading.Thread(
-                    target=self._break_source, args=(run_dir,), daemon=True
+                    target=carry(self._break_source), args=(run_dir,), daemon=True
                 ).start()
 
             return True, (
@@ -360,7 +362,7 @@ class SimulationService:
             if notification_id:
                 self._link_notification(scenario, notification_id, transfer_id, state)
 
-        print(f"🎭 Simulation transfer {transfer_id} -> {state}")
+        logger.info(f"Simulation transfer {transfer_id} -> {state}")
         return transfer_id
 
     # ---------------------------------------------------------------- webhooks
@@ -411,7 +413,7 @@ class SimulationService:
             return notification_id
         except Exception as error:
             # A simulation is still useful without the notification half
-            print(f"⚠️  Simulation notification could not be created: {error}")
+            logger.warning(f"Simulation notification could not be created: {error}")
             return None
 
     def _flag_notification(self, scenario: Scenario, notification_id: str):
@@ -438,7 +440,7 @@ class SimulationService:
         try:
             model.update(notification_id, {'transfer_id': transfer_id, 'status': status})
         except Exception as error:
-            print(f"⚠️  Could not link simulation notification: {error}")
+            logger.warning(f"Could not link simulation notification: {error}")
 
     # ----------------------------------------------------------------- failure
 
@@ -452,9 +454,9 @@ class SimulationService:
             for base, _dirs, files in os.walk(source_root):
                 for name in files:
                     os.remove(os.path.join(base, name))
-            print("🎭 Simulation source removed to force a failure")
+            logger.info("Simulation source removed to force a failure")
         except Exception as error:
-            print(f"⚠️  Could not force the simulation failure: {error}")
+            logger.warning(f"Could not force the simulation failure: {error}")
 
     # ----------------------------------------------------------------- cleanup
 
@@ -493,7 +495,7 @@ class SimulationService:
             try:
                 engine.store.delete_simulation_runs()
             except Exception as error:  # noqa: BLE001
-                print(f"⚠️  Could not remove the simulation's pipeline runs: {error}")
+                logger.warning(f"Could not remove the simulation's pipeline runs: {error}")
 
         removed_files = False
         if os.path.isdir(self.root):
@@ -502,9 +504,9 @@ class SimulationService:
                 shutil.rmtree(self.root)
                 removed_files = True
             except Exception as error:
-                print(f"⚠️  Could not remove the simulation directory: {error}")
+                logger.warning(f"Could not remove the simulation directory: {error}")
 
-        print(f"🧹 Simulation cleared: {transfers} transfer(s), "
+        logger.info(f"Simulation cleared: {transfers} transfer(s), "
               f"{movies + series} notification(s), files removed: {removed_files}")
 
         return {
@@ -523,7 +525,7 @@ class SimulationService:
         try:
             leftovers = self.active()
             if leftovers or os.path.isdir(self.root):
-                print(f"🧹 Clearing {len(leftovers)} simulation row(s) from a previous run")
+                logger.info(f"Clearing {len(leftovers)} simulation row(s) from a previous run")
                 self.cleanup()
         except Exception as error:
-            print(f"⚠️  Could not clear old simulations: {error}")
+            logger.warning(f"Could not clear old simulations: {error}")

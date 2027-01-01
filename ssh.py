@@ -221,7 +221,7 @@ class SSHManager:
             if 'timeout' in str(e).lower():
                 # paramiko's word for a server too slow to answer: no answer is
                 # not a refusal, and must not stop every sync until Connect.
-                print(f"SSH connection failed: {e}")
+                logger.error(f"SSH connection failed: {e}")
                 return self._failed(FAILED_NETWORK, str(e))
             logger.error("SSH: login refused by %s: %s", self.host, e)
             return self._failed(FAILED_AUTH, f"Login refused: {e}")
@@ -232,7 +232,7 @@ class SSHManager:
                 "SSH: HOST KEY MISMATCH for %s — the server's key changed and does "
                 "not match known_hosts. Possible man-in-the-middle. %s", self.host, e
             )
-            print(f"SSH connection failed: host key verification FAILED for {self.host} "
+            logger.error(f"SSH connection failed: host key verification FAILED for {self.host} "
                   f"(possible MITM). Remove the stale entry from '{self.known_hosts_file}' "
                   f"only if you trust the new key.")
             return self._failed(FAILED_HOST_KEY, "The server's host key does not match the "
@@ -246,13 +246,13 @@ class SSHManager:
                     "Add its key to '%s' (e.g. ssh-keyscan) or use accept-new. %s",
                     self.host, self.known_hosts_file, e
                 )
-                print(f"SSH connection failed: host {self.host} not in known_hosts "
+                logger.error(f"SSH connection failed: host {self.host} not in known_hosts "
                       f"(strict mode). Provision its key in '{self.known_hosts_file}'.")
                 return self._failed(FAILED_HOST_KEY, "The server is not in known_hosts")
-            print(f"SSH connection failed: {e}")
+            logger.error(f"SSH connection failed: {e}")
             return self._failed(FAILED_NETWORK, str(e) or type(e).__name__)
         except Exception as e:
-            print(f"SSH connection failed: {e}")
+            logger.error(f"SSH connection failed: {e}")
             return self._failed(FAILED_NETWORK, str(e) or type(e).__name__)
 
     def disconnect(self):
@@ -310,6 +310,7 @@ class SSHManager:
         try:
             channel = transport.open_session(timeout=min(timeout, 15.0))
         except Exception as e:  # noqa: BLE001
+            logger.warning('The remote server opened no channel for a command: %s', e)
             return 1, "", str(e)
         out, err = bytearray(), bytearray()
         ended = None
@@ -328,6 +329,8 @@ class SSHManager:
                     err += channel.recv_stderr(65536)
                     busy = True
                 if len(out) > max_bytes or len(err) > max_bytes:
+                    logger.warning('A command on the remote server was stopped: it answered '
+                                   'more than %s bytes: %s', max_bytes, command[:120])
                     return 1, "", f"Output larger than {max_bytes} bytes; stopped"
                 if busy:
                     continue
@@ -339,6 +342,8 @@ class SSHManager:
                     if all_sent or time.monotonic() - ended >= LAST_OUTPUT_SECONDS:
                         break
                 if time.monotonic() >= deadline:
+                    logger.warning('A command on the remote server did not end in %g s: %s',
+                                   timeout, command[:120])
                     return 124, out.decode('utf-8', 'replace').strip(), \
                         f"No answer within {timeout:g} s"
                 time.sleep(0.02)
@@ -346,6 +351,7 @@ class SSHManager:
             return code, out.decode('utf-8', 'replace').strip(), \
                 err.decode('utf-8', 'replace').strip()
         except Exception as e:  # noqa: BLE001
+            logger.warning('A command on the remote server broke off: %s', e)
             return 1, "", str(e)
         finally:
             try:
@@ -371,7 +377,8 @@ class SSHManager:
             return False, "Not connected"
         try:
             sftp = self.client.open_sftp()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - whatever it is, the caller gets the reason
+            logger.warning('The remote server opened no channel for a file: %s', e)
             return False, f"Could not open a file transfer channel: {e}"
         try:
             handle = sftp.open(remote_path, 'w')
@@ -381,7 +388,9 @@ class SSHManager:
             finally:
                 handle.close()
             return True, ""
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - whatever it is, the caller gets the reason
+            logger.warning('A file could not be written on the remote server: %s: %s',
+                           remote_path, e)
             return False, str(e)
         finally:
             try:

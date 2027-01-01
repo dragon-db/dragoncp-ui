@@ -65,7 +65,7 @@ class AuthConfigParsingTests(unittest.TestCase):
     def read_config(self, values):
         env = {'JWT_SECRET_KEY': 'test-secret', **values}
         with patch.object(auth, '_load_env_file', return_value=env), \
-                patch('builtins.print') as warning:
+                patch.object(auth, 'logger') as warning:
             return auth.get_auth_config(), warning
 
     def test_nonpositive_auth_settings_use_their_defaults(self):
@@ -87,7 +87,7 @@ class AuthConfigParsingTests(unittest.TestCase):
                 config, warning = self.read_config({key: invalid for key in keys})
                 for setting, result_key in keys.items():
                     self.assertEqual(config[result_key], expected[result_key])
-                    self.assertTrue(any(setting in str(call) for call in warning.call_args_list))
+                    self.assertTrue(any(setting in str(call) for call in warning.mock_calls))
 
     def test_positive_and_blank_auth_settings_keep_existing_behavior(self):
         keys = {
@@ -98,14 +98,14 @@ class AuthConfigParsingTests(unittest.TestCase):
         }
         positive, warning = self.read_config({key: '1' for key in keys})
         self.assertTrue(all(positive[result_key] == 1 for result_key in keys.values()))
-        warning.assert_not_called()
+        self.assertEqual(warning.mock_calls, [])
 
         blank, warning = self.read_config({key: ' ' for key in keys})
         self.assertEqual(blank['jwt_expiry_hours'], 24)
         self.assertEqual(blank['login_max_attempts'], 5)
         self.assertEqual(blank['login_window_minutes'], 15)
         self.assertEqual(blank['login_lockout_minutes'], 15)
-        warning.assert_not_called()
+        self.assertEqual(warning.mock_calls, [])
 
 
 class AccountTestCase(unittest.TestCase):
@@ -115,8 +115,7 @@ class AccountTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         db_path = os.path.join(self._tmp.name, 'test.db')
 
-        with patch('builtins.print'):
-            self.db = DatabaseManager(db_path)
+        self.db = DatabaseManager(db_path)
 
         self.store = AdminAccount(self.db)
         auth.set_account_store(self.store)
@@ -124,14 +123,10 @@ class AccountTestCase(unittest.TestCase):
         self._config_patch = patch.object(auth, 'get_auth_config', return_value=dict(TEST_AUTH_CONFIG))
         self._config_patch.start()
 
-        self._print_patch = patch('builtins.print')
-        self._print_patch.start()
-
         login_guard.reset()
         login_guard.configure(max_attempts=5, window_seconds=900, lockout_seconds=900, enabled=True)
 
     def tearDown(self):
-        self._print_patch.stop()
         self._config_patch.stop()
         auth.set_account_store(None)
         login_guard.reset()

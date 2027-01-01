@@ -1,16 +1,13 @@
 import { BackendLogPanel } from "./backend-log-panel";
 import { LiveConnectionTiles, SessionsCard } from "./websocket-panel";
 
-/**
- * Where to look when something is off: the live connections first, because
- * they fit on one screen, then the backend log, which runs as long as it has to.
- */
+/** Where to look when something is off: the log first, then the live connections. */
 export function LogsTab() {
   return (
     <div className="space-y-4">
+      <BackendLogPanel />
       <LiveConnectionTiles />
       <SessionsCard />
-      <BackendLogPanel />
     </div>
   );
 }

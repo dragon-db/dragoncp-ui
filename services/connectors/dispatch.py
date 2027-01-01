@@ -19,6 +19,8 @@ import queue
 import threading
 from typing import Any, Callable, Optional
 
+import telemetry
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_QUEUE_SIZE = 500
@@ -96,17 +98,21 @@ class Dispatcher:
                 self._queue.get_nowait()
                 self._queue.task_done()
                 self._queue.put_nowait(item)
-                self.dropped += 1
-                logger.warning(
-                    "Connector dispatch queue full; dropped the oldest pending "
-                    "notification (%d dropped so far)", self.dropped
-                )
+                self._say_dropped('the oldest one')
                 return True
             except queue.Empty:
+                self._say_dropped('this one')
                 return False
             except queue.Full:
-                self.dropped += 1
+                self._say_dropped('the oldest one and this one')
                 return False
+
+    def _say_dropped(self, which: str) -> None:
+        self.dropped += 1
+        telemetry.event(
+            logger, 'notification.dropped', f'A message was thrown away: {which}',
+            telemetry.FAILED, reason='Too many messages wait to be sent', level=logging.WARNING,
+            facts={'dropped_since_start': self.dropped, 'waiting': self.pending})
 
     def join(self, timeout: Optional[float] = None) -> None:
         """Wait until everything queued has been handled. Tests only."""

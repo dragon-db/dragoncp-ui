@@ -23,6 +23,7 @@ them:
 """
 
 import hashlib
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -39,6 +40,8 @@ from services.connectors.base import (
     Connector,
 )
 from services.connectors.registry import register
+
+logger = logging.getLogger(__name__)
 
 READ_TIMEOUT = 20.0
 #: The torrent list of a busy client is a few megabytes.
@@ -144,6 +147,7 @@ class QBittorrentConnector(Connector):
 
         result = transport.send(
             'POST', f"{self._base()}/api/v2/auth/login",
+            service=self.id,
             data={'username': self.setting('username'), 'password': self.secret('password')},
             headers=self._headers(), timeout=READ_TIMEOUT, max_retries=0,
         )
@@ -207,7 +211,7 @@ class QBittorrentConnector(Connector):
 
     def _send(self, method: str, url: str, data: Optional[Dict[str, Any]],
               cookies: Dict[str, str], timeout: float) -> transport.TransportResult:
-        return transport.send(method, url, data=data, headers=self._headers(),
+        return transport.send(method, url, service=self.id, data=data, headers=self._headers(),
                               cookies=cookies, timeout=timeout, max_retries=0)
 
     def check(self) -> CheckResult:
@@ -305,7 +309,7 @@ class QBittorrentConnector(Connector):
         if not wanted:
             return False, 'No torrent was named'
         if test_mode_enabled():
-            print(f"🧪 TEST_MODE: did not {what} {len(wanted)} torrent(s) in qBittorrent")
+            logger.info(f"TEST_MODE: did not {what} {len(wanted)} torrent(s) in qBittorrent")
             return False, 'Test mode: qBittorrent was not changed'
         for start in range(0, len(wanted), REMOVE_BATCH):
             chunk = wanted[start:start + REMOVE_BATCH]
@@ -349,7 +353,7 @@ class QBittorrentConnector(Connector):
         if not wanted:
             return False, 'Nothing to remove'
         if test_mode_enabled():
-            print(f"🧪 TEST_MODE: did not remove {len(wanted)} torrent(s) from qBittorrent")
+            logger.info(f"TEST_MODE: did not remove {len(wanted)} torrent(s) from qBittorrent")
             return False, 'Test mode: qBittorrent was not changed'
         for start in range(0, len(wanted), REMOVE_BATCH):
             chunk = wanted[start:start + REMOVE_BATCH]

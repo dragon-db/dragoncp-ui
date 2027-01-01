@@ -16,6 +16,7 @@ one Backups folder, and the test server must never tidy, delete or file
 anything in it.
 """
 
+import logging
 import os
 import shutil
 import sqlite3
@@ -41,10 +42,13 @@ from services.sizes import size_words
 
 from . import stages as S
 from services.sync_engine.replacements import _EXTRA_FOLDERS, _is_extra
+from telemetry import carry
 
 from .index import LINK_OFFLINE
 from .intake import _MOVIE_EXTRA, ASIDE, KEEP, _move_name
 from .swap import ALL_MOVED, NotYet
+
+logger = logging.getLogger(__name__)
 
 REMOVE = 'remove'
 PUT_BACK = 'put_back'
@@ -678,7 +682,7 @@ class HousekeepingMixin:
                                           extra={'keep': rule['keep'],
                                                  'grace_hours': rule['grace_hours'],
                                                  'trigger': trigger, 'backup_run': handle.id}))
-            print(f"🧹 Auto-delete removed {len(result['deleted'])} old version(s) "
+            logger.info(f"Auto-delete removed {len(result['deleted'])} old version(s) "
                   f"({named}), freeing {freed}")
             self._socket('backup_retention', {
                 'deleted': len(result['deleted']), 'reclaimed': result['reclaimed'],
@@ -968,7 +972,7 @@ class HousekeepingMixin:
                     manifest['pinned'] = 1 if pinned else 0
                     file_facts.write_manifest(path, manifest)
             except Exception as error:  # noqa: BLE001 - the index holds the pin
-                print(f"⚠️  Could not write the pin of {capture_id} into its manifest: {error}")
+                logger.warning(f"Could not write the pin of {capture_id} into its manifest: {error}")
         if test_mode_enabled():
             # Said plainly, because a pin is a promise: this one is kept in the
             # test server's own index and the live server never hears of it.
@@ -1067,9 +1071,9 @@ class HousekeepingMixin:
                 try:
                     step()
                 except Exception as error:  # noqa: BLE001 - start-up must survive this
-                    print(f"⚠️  Backup Engine start-up step failed ({name}): {error}")
+                    logger.warning(f"Backup Engine start-up step failed ({name}): {error}")
 
-        threading.Thread(target=work, daemon=True, name='backup-engine-start').start()
+        threading.Thread(target=carry(work), daemon=True, name='backup-engine-start').start()
 
     @staticmethod
     def _was_swapping(run: Dict[str, Any]) -> bool:
@@ -1096,7 +1100,7 @@ class HousekeepingMixin:
                 if folders and self._hold(handle, folders, before_queued=True) is None:
                     held[run['run_id']] = handle
             except Exception as error:  # noqa: BLE001 - start-up must survive this
-                print(f"⚠️  Could not lock the folders of {run['run_id']}: {error}")
+                logger.warning(f"Could not lock the folders of {run['run_id']}: {error}")
         return held
 
     def _next_in_its_folders(self, run: Dict[str, Any], handle, runs: Sequence[Dict[str, Any]],
@@ -1157,7 +1161,7 @@ class HousekeepingMixin:
                     try:
                         self.store.update(run_id, outcome_message=text)
                     except sqlite3.Error as problem:
-                        print(f"⚠️  Could not write down why {run_id} waits: {problem}")
+                        logger.warning(f"Could not write down why {run_id} waits: {problem}")
                     self._emit(run_id)
                 return False
             except Exception as error:  # noqa: BLE001 - the run is closed all the same
@@ -1178,7 +1182,7 @@ class HousekeepingMixin:
                 if run and self._settle_swap(run):
                     settled += 1
             except Exception as error:  # noqa: BLE001 - tried again next time
-                print(f"⚠️  Could not settle {run_id}: {error}")
+                logger.warning(f"Could not settle {run_id}: {error}")
         return settled
 
     @staticmethod
@@ -1252,7 +1256,7 @@ class HousekeepingMixin:
                 try:
                     self._finish_cut_short_edit(run)
                 except Exception as error:  # noqa: BLE001 - one edit never stops the rest
-                    print(f"⚠️  Could not tidy up after the edit {run['run_id']}: {error}")
+                    logger.warning(f"Could not tidy up after the edit {run['run_id']}: {error}")
         return self.finish_cut_short()
 
     def _finish_cut_short_edit(self, run: Dict[str, Any]) -> None:

@@ -111,7 +111,7 @@ class TmdbClient:
                 if wait > 0:
                     time.sleep(wait)
                 # The transport's own retry is immediate; these tries wait.
-                result = transport.send('GET', url, headers=headers, timeout=TIMEOUT,
+                result = transport.send('GET', url, service='tmdb', headers=headers, timeout=TIMEOUT,
                                         max_retries=0)
                 _last_call[0] = time.monotonic()
                 if result.status_code == 429:

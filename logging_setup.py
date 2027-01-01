@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """
-DragonCP logging setup.
-Provides centralized, thread-safe file logging for the backend.
+Where every log line goes: two files and the systemd journal.
+
+`logs/dragoncp_backend.log` is for people, `logs/dragoncp_backend.jsonl` holds the
+same lines for programs. What a line looks like, who is speaking and what is hidden
+is in `telemetry/`. Rules: `docs/areas/logs-and-records.md`.
+
+Writing a line never waits for a disk: it goes into a queue that one thread empties.
 """
 
 import atexit
+import copy
 import io
 import inspect
 import logging
@@ -16,6 +22,8 @@ import threading
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 from typing import Optional
+
+from telemetry.lines import Annotate, JsonFormatter, TextFormatter
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -32,15 +40,6 @@ _ORIGINAL_STDERR = sys.stderr
 _STD_STREAMS_REDIRECTED = False
 _ATEXIT_REGISTERED = False
 
-# A name that holds one of these words, and its value: what stands in quotes, or
-# else the rest of the line, because a password can hold spaces.
-_SECRET_PATTERN = re.compile(
-    r"""(?i)(\b[A-Z0-9_]*(?:SECRET|PASSWORD|TOKEN|API_?KEY)[A-Z0-9_]*["']?\s*[:=]\s*)"""
-    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|.+$)""")
-# The end of a Discord webhook address is its password.
-_WEBHOOK_URL_PATTERN = re.compile(r"(?i)(/api/webhooks/\d+/)[A-Za-z0-9_\-]+")
-_AUTH_HEADER_PATTERN = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s]+")
-_BEARER_TOKEN_PATTERN = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+")
 _ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _EXTERNAL_PATH_PREFIXES = {"venv", ".venv", "env", ".env", "node_modules"}
 
@@ -109,10 +108,8 @@ class StreamToLogger(io.TextIOBase):
         if not line:
             return
 
-        clean_line = _sanitize_message(line)
-        level = self._infer_log_level(clean_line)
         logger = logging.getLogger(logger_name)
-        logger.log(level, clean_line, stacklevel=stacklevel)
+        logger.log(self._infer_log_level(line), line, stacklevel=stacklevel)
 
     def write(self, message):
         if not message:
@@ -152,31 +149,29 @@ class StreamToLogger(io.TextIOBase):
         return False
 
 
-class SanitizeLogRecordFilter(logging.Filter):
-    """Sanitize and normalize log records before writing."""
+class _Handoff(QueueHandler):
+    """Hands the record to the writing thread as it is; `Annotate` prepared it."""
 
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        message = _ANSI_ESCAPE_PATTERN.sub("", message)
-        message = _sanitize_message(message)
-        record.msg = message
+    def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
+        return copy.copy(record)
 
-        if record.exc_text:
-            exc_text = _ANSI_ESCAPE_PATTERN.sub("", record.exc_text)
-            record.exc_text = _sanitize_message(exc_text)
-            record.exc_info = None
-        elif record.exc_info:
-            exc_text = logging.Formatter().formatException(record.exc_info)
-            exc_text = _ANSI_ESCAPE_PATTERN.sub("", exc_text)
-            record.exc_text = _sanitize_message(exc_text)
-            record.exc_info = None
 
-        if record.stack_info:
-            stack_info = _ANSI_ESCAPE_PATTERN.sub("", record.stack_info)
-            record.stack_info = _sanitize_message(stack_info)
+#: Lines that could not be written, for example on a full disk.
+_lost_lines = 0
 
-        record.args = ()
-        return True
+
+def lost_lines() -> int:
+    return _lost_lines
+
+
+def _count_lost(_record: logging.LogRecord) -> None:
+    """
+    A line that cannot be written is counted, not reported in the log: standard
+    error leads back here, and each report would fail and be reported again.
+    """
+    global _lost_lines
+    _lost_lines += 1
+
 
 def _parse_bool(value: Optional[str], default: bool = False) -> bool:
     if value is None:
@@ -205,12 +200,9 @@ def get_log_file_path() -> Path:
     return DEFAULT_LOG_DIR / DEFAULT_LOG_FILE_NAME
 
 
-def _sanitize_message(message: str) -> str:
-    sanitized = _SECRET_PATTERN.sub(r"\1<redacted>", message)
-    sanitized = _WEBHOOK_URL_PATTERN.sub(r"\1<redacted>", sanitized)
-    sanitized = _AUTH_HEADER_PATTERN.sub(r"\1<redacted>", sanitized)
-    sanitized = _BEARER_TOKEN_PATTERN.sub(r"\1<redacted>", sanitized)
-    return sanitized
+def get_records_file_path() -> Path:
+    """The same lines for programs: beside the readable file, ending in .jsonl."""
+    return get_log_file_path().with_suffix('.jsonl')
 
 
 def _install_exception_hooks() -> None:
@@ -289,7 +281,19 @@ def _register_atexit_once() -> None:
     _ATEXIT_REGISTERED = True
 
 
-def configure_logging() -> Path:
+def _file_handler(path: Path, level: int, formatter: logging.Formatter) -> logging.Handler:
+    handler = RotatingFileHandler(
+        filename=path,
+        maxBytes=_parse_int(os.environ.get("LOG_MAX_BYTES"), 20 * 1024 * 1024),
+        backupCount=_parse_int(os.environ.get("LOG_BACKUP_COUNT"), 10),
+        encoding="utf-8",
+    )
+    handler.setLevel(level)
+    handler.setFormatter(formatter)
+    return handler
+
+
+def configure_logging(version: str = '', test_mode: bool = False) -> Path:
     """Configure global backend logging once for the process."""
     global _LOGGING_CONFIGURED, _LOG_QUEUE_LISTENER, _LOG_QUEUE_HANDLER
 
@@ -302,42 +306,30 @@ def configure_logging() -> Path:
     log_level_name = os.environ.get("LOG_LEVEL", "INFO").upper().strip()
     log_level = getattr(logging, log_level_name, logging.INFO)
 
-    max_bytes = _parse_int(os.environ.get("LOG_MAX_BYTES"), 20 * 1024 * 1024)
-    backup_count = _parse_int(os.environ.get("LOG_BACKUP_COUNT"), 10)
-
-    formatter = logging.Formatter(
-        fmt="%(asctime)s | %(levelname)-8s | %(process)d | %(threadName)s | %(name)s | %(module)s:%(lineno)d | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-
-    file_handler = RotatingFileHandler(
-        filename=log_file_path,
-        maxBytes=max_bytes,
-        backupCount=backup_count,
-        encoding="utf-8",
-    )
-    file_handler.setLevel(log_level)
-    file_handler.setFormatter(formatter)
-    file_handler.addFilter(SanitizeLogRecordFilter())
-
-    handlers: list[logging.Handler] = [file_handler]
+    readable = TextFormatter()
+    handlers: list[logging.Handler] = [
+        _file_handler(log_file_path, log_level, readable),
+        _file_handler(get_records_file_path(), log_level, JsonFormatter(version, test_mode)),
+    ]
 
     if _parse_bool(os.environ.get("LOG_TO_CONSOLE", "1"), default=True):
         console_handler = logging.StreamHandler(stream=sys.__stdout__)
         console_handler.setLevel(log_level)
-        console_handler.setFormatter(formatter)
-        console_handler.addFilter(SanitizeLogRecordFilter())
+        console_handler.setFormatter(readable)
         handlers.append(console_handler)
 
+    for handler in handlers:
+        handler.handleError = _count_lost
+
     log_queue: queue.Queue = queue.Queue(-1)
-    queue_handler = QueueHandler(log_queue)
+    queue_handler = _Handoff(log_queue)
+    queue_handler.addFilter(Annotate())
 
     root_logger = logging.getLogger()
     root_logger.handlers.clear()
     root_logger.setLevel(log_level)
     root_logger.addHandler(queue_handler)
     root_logger.propagate = False
-    queue_handler.addFilter(SanitizeLogRecordFilter())
     _LOG_QUEUE_HANDLER = queue_handler
 
     _LOG_QUEUE_LISTENER = QueueListener(log_queue, *handlers, respect_handler_level=True)

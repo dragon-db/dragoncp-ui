@@ -38,6 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from services.local_library import VIDEO_EXTENSIONS
 from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
+from telemetry import FAILED, event, job_step
 from services.media_tools.catalog import (
     EXTRA_SEARCH_DIRS, HELPERS, MATROSKA_EXTENSIONS, READERS, TOOLS, Tool,
     parse_version, remote_tools,
@@ -181,8 +182,11 @@ class MediaToolsService:
                 result['checked_at'] = _iso(result['_finished_at'])
                 if result['state'] != 'not_checked':
                     self._results[side] = result
-                    log.info('Media tools on the %s: %s', SIDE_LABELS[side].lower(),
-                             result['summary'])
+                    job_step(log, 'media_tools.checked', f'Media tools on the {side} server',
+                             {'ready': 'done', 'not_ready': 'failed'}.get(result['state'],
+                                                                          'limited'),
+                             result['summary'], side=side, automatic=auto,
+                             seconds=round(result['_finished_at'] - started, 1))
                 else:
                     view = self._view(side)
                     view.update({k: v for k, v in result.items() if not k.startswith('_')})
@@ -485,6 +489,7 @@ class MediaToolsService:
             read = self._read_local(entry, self._local_prefix(helpers), full)
         finally:
             self._read_locks['local'].release()
+        say_not_read('local', full, read)
         return {'side': 'local', 'path': os.path.basename(full),
                 'size': os.stat(full).st_size, **read}
 
@@ -532,6 +537,7 @@ class MediaToolsService:
         if read is None:
             prefix = self._local_prefix(result['helpers'])
             read = self._read_local(entry, prefix, full, raw)
+            say_not_read('local', full, read)
             files = media_files_recorder()
             if files is not None and read.get('ok'):
                 files.save_metadata(full, entry['name'], summary=read.get('info'),
@@ -583,6 +589,7 @@ class MediaToolsService:
                                   + ((err or '').strip()[:200] or f'exit {code}'), 502)
         rcode, body, seconds = parsed['reads'][entry['name']]
         read = _read_result(entry['name'], entry.get('version'), rcode, body, '', seconds, raw)
+        say_not_read('remote', rel, read)
         return {'side': 'remote', 'library': lib[0], 'path': rel, 'size': parsed['size'],
                 **read}
 
@@ -697,6 +704,14 @@ def _read_result(name: str, version: Optional[str], code: int, out: str, err: st
         except ValueError:
             pass
     return result
+
+
+def say_not_read(side: str, path: str, read: Dict[str, Any]) -> None:
+    """A damaged file shows here first, so the record names the file and the tool."""
+    if not read.get('ok'):
+        event(log, 'media_tools.not_read', 'A video file could not be read', FAILED,
+              reason=read.get('error') or 'The tool gave no reason', level=logging.WARNING,
+              facts={'side': side, 'tool': read.get('tool'), 'path': path})
 
 
 def _parse_remote(out: str) -> Dict[str, Any]:

@@ -52,7 +52,10 @@ looked at on a screen.
   decision or trap that changes goes on its page in the same change. No new plan files,
   no "how it was built" pages, no descriptions of screens.
 - When a page and the code disagree, quietly follow neither. The standard says who wins.
-- After you change an endpoint, a table or a live event: `venv/bin/python
+- Whatever a feature decides or does by itself leaves a record with a fixed name, also
+  "nothing done, because". No feature ships without
+  ([logs and records](docs/areas/logs-and-records.md)).
+- After you change an endpoint, a table, a live event or a record: `venv/bin/python
   scripts/build_docs.py`.
 - Run the beta, deploy or roll back only as in
   [`docs/operations/deploy.md`](docs/operations/deploy.md). Never `./start.sh` or

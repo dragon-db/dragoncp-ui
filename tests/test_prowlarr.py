@@ -159,7 +159,7 @@ class DownloadTests(unittest.TestCase):
         response.__enter__ = lambda self: self
         response.__exit__ = lambda self, *a: None
         with patch('services.connectors.transport.requests.get', return_value=response):
-            result = transport.fetch_download('https://prowlarr.example/1/download')
+            result = transport.fetch_download('https://prowlarr.example/1/download', service='prowlarr')
         self.assertTrue(result.ok)
         self.assertEqual(result.magnet, 'magnet:?xt=urn:btih:abc')
 
@@ -172,7 +172,7 @@ class DownloadTests(unittest.TestCase):
             r.__exit__ = lambda self, *a: None
         get = MagicMock(side_effect=[hop, done])
         with patch('services.connectors.transport.requests.get', get):
-            result = transport.fetch_download('https://prowlarr.example/1/download',
+            result = transport.fetch_download('https://prowlarr.example/1/download', service='prowlarr',
                                               headers={'X-Api-Key': API_KEY})
         self.assertEqual(result.content, b'd8:announce')
         self.assertEqual(get.call_args_list[0].kwargs['headers'], {'X-Api-Key': API_KEY})

@@ -43,6 +43,7 @@ from services.title_folders import TitleFolders
 from .executor import ExploreExecutor, build_execution_spec
 from .inventory import LocalInventory, RemoteInventory
 from .store import ExploreStore
+from telemetry import event, job_ended, job_step
 
 log = logging.getLogger('dragoncp.explore')
 
@@ -236,6 +237,7 @@ class ExploreService:
             cached = self._remote.get(media_type)
             if self._usable(cached, media_type, max_age):
                 return cached, False
+            began = time.monotonic()
             imports = self._imports_seen(media_type)
             manager = self._manager()
             remote = RemoteInventory(manager).read(media_type, remote_root)
@@ -245,8 +247,14 @@ class ExploreService:
                 manager = self._manager()
                 remote = RemoteInventory(manager).read(media_type, remote_root)
             if not remote.exists:
-                raise ExploreError(remote.error or 'Could not read the remote library', 502)
+                why = remote.error or 'Could not read the remote library'
+                event(log, 'explore.remote_read', f'The remote {media_type} folder was not listed',
+                      'failed', reason=why, level=logging.WARNING, facts={'library': media_type})
+                raise ExploreError(why, 502)
             read = _RemoteRead(remote, self.clock(), datetime.now().isoformat(), imports)
+            event(log, 'explore.remote_read', f'The remote {media_type} folder was listed',
+                  facts={'library': media_type, 'files': len(remote.files),
+                         'seconds': round(time.monotonic() - began, 1)})
             self._remote[media_type] = read
             return read, True
 
@@ -547,6 +555,10 @@ class ExploreService:
                 'No files would be transferred, so rsync was not run.')
 
         report.raw_tail = '\n\n'.join(tails)
+        job_step(log, 'explore.dry_run', f"Rehearsed a plan for {record['series']}",
+                 'failed' if not report.ok else 'done' if ran_any else 'nothing to do',
+                 report.error or '', job=plan_id, seasons=len(units), files=len(report.files),
+                 warnings=len(report.warnings))
         return self._dry_run_payload(record, report)
 
     def _files_from(self, plan_id: str, rels: Sequence[str], index: int = 0) -> str:
@@ -619,6 +631,11 @@ class ExploreService:
                 'That plan has expired or was already used. Re-check and try again.', 409)
 
         started, message, runs = self.executor.execute(record)
+        planned = len(record['exec'].get('units') or [])
+        job_ended(log, 'explore.plan_run', f"Explore plan: {record['series']}", done=len(runs),
+                  failed=0 if started else 1, skipped=max(0, planned - len(runs)), why=message,
+                  job=plan_id, operation=record['operation'], checks_passed=record['safe'],
+                  copies=[run.get('transfer_id') for run in runs])
         if not started:
             raise ExploreError(message, 500)
 
@@ -782,6 +799,11 @@ class ExploreService:
         if session is not None and session.run_id:
             result['backup_run_id'] = session.run_id
 
+        job_ended(log, 'explore.repaired', f'Repair: {scope}', done=len(result.get('moved', [])),
+                  failed=len(result.get('failed', [])),
+                  rehearsal=bool(result.get('dry_run')), replaced=len(result.get('replaced', [])),
+                  removed=len(result.get('deleted', [])), could_not=len(plan.blocked),
+                  backup_run=session.run_id if session is not None else None)
         result['scope'] = scope
         result['blocked'] = [b.as_dict() for b in plan.blocked]
         return result

@@ -13,9 +13,12 @@ Only arrivals since the request count: an older season that arrived last year
 says nothing about this request.
 """
 
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 #: Arrival statuses meaning "on its way here now", from the sync engine.
 SYNCING = ('READY_FOR_TRANSFER', 'QUEUED_SLOT', 'QUEUED_PATH', 'syncing')
@@ -119,7 +122,8 @@ def arrivals_for(db_manager, media_type: str, *, tvdb_id: Optional[int],
                  ORDER BY t.created_at
             ''', (source, external, since, *_NOT_A_SYNC)).fetchall()
             found.extend(_row(r, 'transfer') for r in rows)
-    except Exception:  # noqa: BLE001 - an unreadable history reads as "nothing yet"
+    except Exception as error:  # noqa: BLE001 - an unreadable history reads as "nothing yet"
+        logger.warning('What arrived for a request could not be read: %s', error)
         return []
     found.sort(key=lambda a: a['at'] or '')
     return found
