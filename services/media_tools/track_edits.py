@@ -58,8 +58,9 @@ from services.media_tools import readers
 from services.media_tools import track_names as tn
 from services.media_tools.catalog import MATROSKA_EXTENSIONS
 from services import edited_ledger
-from services.media_tools.service import LIBRARIES, _inside_local
+from services.media_tools.service import LIBRARIES, _inside_local, say_read
 from services.sizes import size_words
+from telemetry import carry, event, job_ended, job_step
 
 log = logging.getLogger('dragoncp.media_tools.edits')
 
@@ -487,6 +488,7 @@ class TrackEditService:
         if summary is None:
             result = {'error': 'mkvmerge could not read this file: '
                                + (_last_line(err, out) or f'exit {code}')}
+            say_read('local', full, {'tool': 'mkvmerge', 'error': result['error']})
         else:
             result = {'summary': summary,
                       'uids': {t.get('id'): (t.get('properties') or {}).get('uid')
@@ -581,7 +583,8 @@ class TrackEditService:
             }
             self._jobs[job_id] = state
             self._insert_job(state, plan['recipe'] if kind == 'apply' else None)
-            thread = threading.Thread(target=self._run_job, name=f'track-edit-{job_id}',
+            thread = threading.Thread(target=carry(self._run_job, job=job_id),
+                                      name=f'track-edit-{job_id}',
                                       args=(state, plan, work, holds, actor), daemon=True)
             thread.start()
         except BaseException:
@@ -611,6 +614,9 @@ class TrackEditService:
                     log.exception('Track edit failed on %s', entry['path'])
                     status, message = 'failed', f'Unexpected problem: {error}'
                 row['status'], row['message'] = status, message
+                job_step(log, 'track_edit.file', f"{state['kind']}: {entry['name']}", status,
+                         message or '', rehearsal=state['dry_run'], path=entry['path'],
+                         how=entry['action'], bytes=entry.get('size'))
                 if status == 'done':
                     self._note_in_file_history(state, plan, entry, actor, message)
                 if status in ('done', 'rehearsed'):
@@ -701,6 +707,9 @@ class TrackEditService:
                 and not self._undoable(state['undo_of']):
             # Every file is back. While one is not, Undo stays open for it.
             self._mark_undone(state['undo_of'], state['id'])
+        job_ended(log, 'track_edit.finished', summary, done=done, failed=failed, skipped=skipped,
+                  rehearsal=state['dry_run'], kind=state['kind'], undo_of=state['undo_of'],
+                  library=state['library'], folder=state['folder'])
         try:
             action = 'media.track_undo' if state['kind'] == 'undo' else 'media.track_edit'
             record_activity(
@@ -1332,7 +1341,9 @@ class TrackEditService:
                         and self._edits_of(job['id']) and not self._undoable(job['undo_of']):
                     self._mark_undone(job['undo_of'], job['id'])
             if stale:
-                log.warning('Closed %d track edit job(s) a restart interrupted', len(stale))
+                event(log, 'app.job_cut_short', 'Track edits that a restart cut short were closed',
+                      'failed', reason='DragonCP restarted during it', level=logging.WARNING,
+                      facts={'jobs': [job['id'] for job in stale]})
             return len(stale)
         except Exception:  # noqa: BLE001 - start-up must not stop on this
             log.exception('Could not close the track edit jobs a restart interrupted')

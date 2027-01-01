@@ -12,8 +12,11 @@ Everything we put on that machine is under ONE directory plus ONE service file,
 both listed here, so `uninstall` is a complete statement rather than a guess.
 """
 
+import logging
 import posixpath
 from typing import List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 #: Everything this application installs lives under the remote user's home.
 REMOTE_DIR = '.dragoncp'
@@ -110,14 +113,14 @@ def module_roots(settings) -> List[Tuple[str, str]]:
         if not root.startswith('/'):
             # A relative path means something different depending on where the
             # daemon happens to start. Never publish one.
-            print(f"⚠️  Not publishing {name}: {key} is not an absolute path")
+            logger.warning(f"Not publishing {name}: {key} is not an absolute path")
             continue
         # Not `== '/'`: POSIX gives a LEADING DOUBLE SLASH its own meaning, so
         # normpath deliberately preserves `//` — which rsync then serves as the
         # root all the same. Anything that is nothing but separators is the
         # whole filesystem however it is spelled.
         if not root.strip('/'):
-            print(f"⚠️  Not publishing {name}: {key} resolves to the whole filesystem")
+            logger.warning(f"Not publishing {name}: {key} resolves to the whole filesystem")
             continue
         roots.append((name, root))
     return roots

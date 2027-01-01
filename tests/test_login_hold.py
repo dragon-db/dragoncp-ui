@@ -569,6 +569,20 @@ class LoginsOfACopyTests(LoginHoldCase):
         self.assertIsNotNone(self.service._fall_back_to_ssh('t1', ['rsync'], 12, [], attempt),
                              'without the hold it does run again')
 
+    def test_a_practice_copy_is_not_counted_as_a_login(self):
+        for practice, counted in ((True, 0), (False, 1)):
+            name = f't{practice}'
+            self.transfers.create({'transfer_id': name, 'media_type': 'tvshows', 'folder_name': SHOW,
+                                   'source_path': '/srv/media/x', 'dest_path': self.tv_dest(SHOW),
+                                   'operation_type': 'folder', 'status': 'running'})
+            process = mock.Mock(pid=4_000_000, stdout=io.StringIO(''))
+            process.wait.return_value = 0
+            attempt = CopyAttempt(name, is_simulation=practice)
+            self.service._attempts[name] = attempt
+            with mock.patch('services.transfer_service.logged_in') as logged_in:
+                self.service._watch_run(name, process, attempt)
+            self.assertEqual(logged_in.call_count, counted, practice)
+
     def test_a_copy_that_worked_was_not_refused(self):
         self.service._note_login(0, [REFUSED], self.now())
         self.assertEqual(self.session.logins_on_hold(), '')

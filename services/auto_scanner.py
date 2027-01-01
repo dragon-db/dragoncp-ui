@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+import telemetry
 from activity_log import record
 from actor import AUTO_SCANNER, acting_as
 from models.media_title import SOURCE_RADARR, SOURCE_SONARR
@@ -204,10 +205,46 @@ class AutoScanner:
 
     def scan(self, source: str) -> Dict[str, Any]:
         """One scan of one service. The scheduler's job; never raises past here."""
+        began = time.monotonic()
         with acting_as(AUTO_SCANNER):
             result = self._scan(source)
         self._last[source] = result
+        self._say(source, result, time.monotonic() - began)
         return result
+
+    @staticmethod
+    def _say(source: str, result: Dict[str, Any], seconds: float) -> None:
+        """One record for the scan, and one for each find it did something about."""
+        outcome = (telemetry.FAILED if not result.get('ok') else
+                   telemetry.SKIPPED if result.get('skipped') else telemetry.OK)
+        telemetry.event(
+            log, 'scanner.scan', f'Looked at {source.title()}', outcome,
+            reason=None if outcome == telemetry.OK else result.get('summary'),
+            # A service that does not answer is not a fault of the scanner.
+            service=source if outcome == telemetry.FAILED else None,
+            level=logging.WARNING if outcome == telemetry.FAILED else None,
+            facts={'source': source, 'seconds': round(seconds, 1), 'said': result.get('summary'),
+                   **{key: value for key, value in result.items()
+                      if isinstance(value, (bool, int)) and key not in ('ok', 'skipped')},
+                   'mode': result.get('mode'), 'since': result.get('since')})
+        for decision in result.get('decisions') or []:
+            action = decision['action']
+            # The same find is seen again in each scan until it is settled.
+            seen_before = action in ('already_on_its_way', 'already_alerted', 'dismissed')
+            find = decision['find']
+            outcome = (telemetry.FAILED if action == 'failed' else
+                       telemetry.SKIPPED if seen_before or action in ('held_back', 'needs_a_person')
+                       else telemetry.OK)
+            telemetry.event(
+                log, 'scanner.decided', f"{find['label']}: {action.replace('_', ' ')}", outcome,
+                reason=None if outcome == telemetry.OK else
+                decision.get('detail') or action.replace('_', ' ').capitalize(),
+                code=action if outcome == telemetry.SKIPPED else None,
+                level=logging.DEBUG if seen_before else None,
+                trace=decision.get('run_id'),
+                facts={'source': source, 'action': action, 'title': find['label'],
+                       'why': find['reasons'], 'run_id': decision.get('run_id'),
+                       'alert_id': decision.get('alert_id')})
 
     def _scan(self, source: str) -> Dict[str, Any]:
         name = source.title()
@@ -285,11 +322,11 @@ class AutoScanner:
                detail={'finds': [d['find'] for d in decisions], 'since': since.isoformat()})
         if started_runs:
             self._announce(source, started_runs, held)
-        log.info('Auto-scanner · %s · %s', name, summary)
         return {'ok': True, 'summary': summary, 'source': source, 'mode': mode,
                 'found': len(finds), 'started': len(started_runs),
                 'already_on_its_way': len(on_the_way), 'held_back': len(held),
                 'needs_a_person': len(given_up), 'failed': len(failed),
+                'history_read': history_ok,
                 'since': since.isoformat(), 'decisions': decisions}
 
     def _finish_alert(self, source: str, name: str, view: Dict[str, Any], since: datetime,
@@ -321,13 +358,13 @@ class AutoScanner:
                        'since': since.isoformat()})
         if alerted:
             self._announce_missed(source, alerted)
-        log.info('Auto-scanner · %s · %s', name, summary)
         return {'ok': True, 'summary': summary, 'source': source, 'mode': MODE_ALERT,
                 'lookback_days': days,
                 'found': len(finds), 'alerted': len(alerted), 'updated': count('updated'),
                 'already_alerted': count('already_alerted'),
                 'already_on_its_way': count('already_on_its_way'),
                 'dismissed': count('dismissed'), 'failed': count('failed'),
+                'history_read': history_ok,
                 'since': since.isoformat(), 'decisions': decisions}
 
     @staticmethod
@@ -515,6 +552,7 @@ class AutoScanner:
             live = self.engine.store.find_live(find.key)
             if live is not None:
                 decision['action'] = 'already_on_its_way'
+                decision['run_id'] = live.get('run_id')
                 if self._copy_may_miss(live, find):
                     # Whether this copy caught the import is not known until it
                     # ends, so the next scan reads the same history again.
@@ -652,6 +690,18 @@ class AutoScanner:
     # ----------------------------------------------------- the library tab
 
     def sync_one(self, source: str, external_id: str) -> Dict[str, Any]:
+        answer = self._sync_one(source, external_id)
+        done = bool(answer.get('success'))
+        telemetry.event(
+            log, 'scanner.title_asked', 'Sync asked for one title in the Library tab',
+            telemetry.OK if done else telemetry.SKIPPED,
+            reason=None if done else answer.get('error') or 'Nothing was started',
+            facts={'source': source, 'external_id': external_id,
+                   'started': answer.get('transfers_started', 0),
+                   'run_ids': [run.get('run_id') for run in answer.get('runs') or []]})
+        return answer
+
+    def _sync_one(self, source: str, external_id: str) -> Dict[str, Any]:
         """An admin pressed Sync on one title in a Library tab.
 
         Every season this disk is missing or short of is fetched — a person

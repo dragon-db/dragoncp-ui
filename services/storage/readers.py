@@ -17,6 +17,7 @@ whether the numbers can be used and whose `error` is a sentence for a person.
 import os
 import re
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Dict, Optional
 
 SOURCE_LOCAL = 'local'
@@ -160,12 +161,16 @@ def parse_disk_api(payload: Any) -> Reading:
                    free_bytes=max(0, total - used), extra=extra)
 
 
+def _no_figures(answer: Any) -> str:
+    return '' if parse_disk_api(answer.json or {}).ok else 'unknown_answer'
+
+
 def read_disk_api(endpoint: str, token: str = '', send=None) -> Reading:
     if not endpoint:
         return failed(SOURCE_API, 'No disk API is configured')
     if send is None:
         from services.connectors import transport
-        send = transport.send
+        send = partial(transport.send, service='disk_api', operation='GET usage', judge=_no_figures)
     headers = {'Authorization': f"Bearer {token}"} if token else {}
     try:
         response = send('GET', endpoint, headers=headers, timeout=10)

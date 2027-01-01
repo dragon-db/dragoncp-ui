@@ -20,6 +20,7 @@ from typing import Any, Dict
 
 from models.sync_run import SERIES_TABLE, utc_now, utc_now_iso
 from services.sync_engine import stages as S
+from telemetry import event
 from services.sync_engine.units import IdentifyError, from_series_notification
 
 log = logging.getLogger('dragoncp.sync_engine.recovery')
@@ -54,8 +55,11 @@ def _keep_what_it_replaced(engine, transfer_id: str, status: str) -> None:
 def recover_after_restart(engine) -> Dict[str, int]:
     """Look at every unfinished run once, at start-up. Returns what it found."""
     found = {'interrupted': 0, 'still_queued': 0, 'reattached': 0,
-             'finished_while_down': 0, 'legacy_alerts': 0, 'waiting_for_login': 0}
+             'finished_while_down': 0, 'legacy_alerts': 0, 'waiting_for_login': 0,
+             'still_paused': 0}
     store = engine.store
+    # Read before the loops below add to them.
+    paused = store.in_states([S.PAUSED])
 
     # First, so that trouble with another sync cannot let these log in at once.
     # And not at once: systemd starts a crashing app every 10 seconds, and that
@@ -66,11 +70,19 @@ def recover_after_restart(engine) -> Dict[str, int]:
         if engine._waits_for_login(run) and restarts <= LOGIN_RESTARTS:
             store.merge_options(run['run_id'], login_restarts=restarts)
             engine._event(run['run_id'], S.SAFETY,
-                          f"DragonCP restarted. {engine._login_sentence()}")
+                          f"DragonCP restarted. {engine._login_sentence()}",
+                          name='restart.waits_for_login')
             found['waiting_for_login'] += 1
             continue
         _interrupt(engine, run)
         found['interrupted'] += 1
+
+    for run in paused:
+        # Nothing to do for it: a person paused it, and it waits for Resume. Only said.
+        if (_transfer(engine, run.get('transfer_id')) or {}).get('status') == 'paused':
+            engine._event(run['run_id'], S.TRANSFER, 'DragonCP restarted. This copy is paused '
+                          'and waits for Resume.', name='restart.still_paused')
+            found['still_paused'] += 1
 
     requeue = False
     for run in store.in_states([S.QUEUED]):
@@ -79,7 +91,7 @@ def recover_after_restart(engine) -> Dict[str, int]:
         if status == 'queued':
             engine._event(run['run_id'], S.QUEUE,
                           'DragonCP restarted. This is still in the queue and carries on '
-                          'by itself.')
+                          'by itself.', name='restart.carries_on')
             found['still_queued'] += 1
         elif status == 'pending':
             _back_in_queue(engine, run)
@@ -106,20 +118,24 @@ def recover_after_restart(engine) -> Dict[str, int]:
             else:
                 engine._event(run['run_id'], S.QUEUE,
                               'DragonCP restarted. This is still in the queue and carries '
-                              'on by itself.')
+                              'on by itself.', name='restart.carries_on')
             engine._set_state(run['run_id'], S.QUEUED, S.QUEUE)
             found['still_queued'] += 1
         elif status == 'running':
             engine._event(run['run_id'], S.TRANSFER,
                           'DragonCP restarted while this was copying. rsync was still '
-                          'running, so DragonCP is watching it again.', 'warning')
+                          'running, so DragonCP is watching it again.', 'warning',
+                          name='restart.watched_again')
             found['reattached'] += 1
         elif status in ('completed', 'failed', 'cancelled'):
             _keep_what_it_replaced(engine, run['transfer_id'], status)
             engine.on_transfer_finished(run['transfer_id'], status)
             found['finished_while_down'] += 1
         elif status == 'paused':
+            engine._event(run['run_id'], S.TRANSFER, 'DragonCP restarted. This copy is paused '
+                          'and waits for Resume.', name='restart.still_paused')
             engine._set_state(run['run_id'], S.PAUSED, S.TRANSFER)
+            found['still_paused'] += 1
         else:
             _interrupt(engine, run)
             found['interrupted'] += 1
@@ -134,7 +150,7 @@ def recover_after_restart(engine) -> Dict[str, int]:
 
     found['legacy_alerts'] = _legacy_webhooks(engine)
     if any(found.values()):
-        log.info('Sync engine recovery: %s', found)
+        event(log, 'sync.after_restart', 'Syncs that a restart found unfinished', facts=found)
     return found
 
 
@@ -148,7 +164,8 @@ def _back_in_queue(engine, run: Dict[str, Any]) -> None:
         'status': 'queued', 'queue_reason': 'slot',
         'progress': 'Back in the queue after a restart'})
     engine._event(run['run_id'], S.QUEUE,
-                  'DragonCP restarted just as this was starting; it went back into the queue.')
+                  'DragonCP restarted just as this was starting; it went back into the queue.',
+                  name='restart.carries_on')
 
 
 def _transfer(engine, transfer_id):
@@ -176,7 +193,8 @@ def _interrupt(engine, run: Dict[str, Any]) -> None:
                  'login': 'waiting for a login to the remote server'}[run['ready_mode']]
     engine._stage(run_id, stage, S.FAILED,
                   f"DragonCP restarted while this was {doing}. Nothing restarts by "
-                  f"itself — see the alert in Notifications.", level='warning')
+                  f"itself — see the alert in Notifications.", level='warning',
+                  name='restart.interrupted')
     engine._skip_rest(run_id, stage, 'Not reached: DragonCP restarted.')
     engine.store.update_webhooks(
         run_id, {'status': 'pending', 'requires_manual_sync': 1,

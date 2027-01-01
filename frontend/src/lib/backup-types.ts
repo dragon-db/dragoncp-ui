@@ -23,7 +23,8 @@ export type CaptureReason =
   | "explore_repair"
   | "restore_swap"
   | "track_edit"
-  | "file_manager_delete";
+  | "file_manager_delete"
+  | "manual_backup";
 
 export interface CaptureFile {
   relative_path: string;
@@ -172,6 +173,8 @@ export interface RestoreVersionPlan {
   blocked: string | null;
   total_size: number;
   replaces_count: number;
+  /** The library holds this very file: a restore would change nothing. */
+  same_as_library: boolean;
 }
 
 /**
@@ -732,6 +735,8 @@ export interface BackupRun {
     capture_ids?: string[];
     undone_by?: string | null;
     restore_run?: string | null;
+    /** "Back up now" only: how far the copying is. */
+    progress?: { copied: number; total: number; checking: boolean };
   } & Record<string, unknown>;
   created_at: string;
   updated_at: string;
@@ -977,12 +982,13 @@ export const HISTORY_LENS_ACTIONS: Record<HistoryLens, string[]> = {
     "backup.bulk_delete",
     "backup.clear_unsorted",
   ],
-  kept: ["backup.capture"],
+  kept: ["backup.capture", "backup.manual"],
   restored: ["backup.restore", "backup.undo"],
 };
 
 export const HISTORY_ACTION_LABELS: Record<string, string> = {
   "backup.capture": "Kept",
+  "backup.manual": "Backed up by hand",
   "backup.restore": "Restored",
   "backup.undo": "Restore undone",
   "backup.delete": "Deleted",
@@ -1039,6 +1045,7 @@ export const REASON_LABELS: Record<string, string> = {
   track_edit: "Original of an edited file",
   file_manager_delete: "Deleted in the file manager",
   restore_swap: "Swapped out by a restore",
+  manual_backup: "Backed up by hand",
 };
 
 /** A version's reason in words: the server's, or the table above. */
@@ -1069,6 +1076,7 @@ export function roleWord(role: string | null | undefined): string {
 
 /** What a run did with one file, as a word. */
 const ACTION_WORDS: Record<string, string> = {
+  copy: "Copied to Backups",
   keep: "Kept in Backups",
   aside: "Set aside",
   place: "Put back in the library",
@@ -1106,4 +1114,52 @@ export interface VersionComparison {
   current_file: string | null;
   /** Why no library file can be compared with, or which one was when there are several. */
   note?: string | null;
+}
+
+/** One video "Back up now" was asked for: `POST /api/backups/manual/plan`. */
+export interface BackUpFile {
+  path: string;
+  name: string;
+  where: string | null;
+  size: number;
+  /** Subtitles and info files that go along. */
+  others: number;
+  total: number;
+  state: "ready" | "kept" | "blocked";
+  why: string;
+  /** The copy made by hand earlier that still is this file. */
+  kept: { capture_id: string; captured_at: string | null; pinned: boolean } | null;
+}
+
+/** What "Back up now" would do. Sent back as `seen`, so only this is what runs. */
+export interface BackUpPlan {
+  library: BackupLibrary;
+  label: string;
+  seen: string;
+  files: BackUpFile[];
+  copy_bytes: number;
+  free_bytes: number | null;
+  spare_bytes: number;
+  room: boolean;
+  blocked: string | null;
+  /** Versions auto-delete would no longer keep beside this copy. */
+  pushes_out: Array<{
+    capture_id: string;
+    display: string;
+    captured_at: string;
+    total_size: number;
+    reason_label: string;
+  }>;
+  test_mode: boolean;
+  /** The backup that is being copied right now, if there is one. */
+  running: string | null;
+}
+
+export interface BackUpAnswer {
+  status: string;
+  message: string;
+  run_id: string;
+  state: string;
+  running?: boolean;
+  rehearsed?: boolean;
 }

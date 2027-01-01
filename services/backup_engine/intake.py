@@ -21,6 +21,7 @@ Engine only decides WHICH old file a new one replaces (its safety check); the
 moving, filing and recording are all here.
 """
 
+import logging
 import os
 import re
 import shutil
@@ -43,6 +44,8 @@ from services.backups.reporting import summarise_created
 from services.explore.identity import season_number_from_folder
 
 from . import stages as S
+
+logger = logging.getLogger(__name__)
 
 #: How much earlier than the plan a replacement's arrival may read. The disk
 #: and the clock are the same machine's, so this only covers rounding.
@@ -610,13 +613,13 @@ class IntakeMixin:
             try:
                 (say or (lambda _line: None))(records.readable(line))
             except Exception as error:  # noqa: BLE001 - a log line never stops the keep
-                print(f"⚠️  Could not write to the log of {transfer_id}: {error}")
+                logger.warning(f"Could not write to the log of {transfer_id}: {error}")
 
         self._settling.add(transfer_id)
         try:
             self._settle(transfer_id, status, replace_plan, tell, out, running)
         except Exception as error:  # noqa: BLE001 - recorded, closed, and tried again later
-            print(records.readable(f"⚠️  Keeping what {transfer_id} replaced stopped: {error}"))
+            logger.warning(records.readable(f"Keeping what {transfer_id} replaced stopped: {error}"))
             gone = len(out['moved']) + len(out['sidecars'])
             out['errors'].append(f"stopped by an error: {error}")
             for handle in running:
@@ -634,7 +637,7 @@ class IntakeMixin:
                 try:
                     self.store.merge_options(handle.id, stopped_by_error=True)
                 except Exception as second:  # noqa: BLE001 - only means nobody retries it
-                    print(f"⚠️  Could not mark {handle.id} for another try: {second}")
+                    logger.warning(f"Could not mark {handle.id} for another try: {second}")
         finally:
             self._settling.discard(transfer_id)
         # The plan entry goes back exactly as it came: its names are paths.
@@ -743,7 +746,7 @@ class IntakeMixin:
             try:
                 done += 1 if self.settle_unfinished(transfer_id, hold=True) else 0
             except Exception as error:  # noqa: BLE001 - one copy never stops the others
-                print(f"⚠️  Could not finish keeping what {transfer_id} replaced: {error}")
+                logger.warning(f"Could not finish keeping what {transfer_id} replaced: {error}")
         return done
 
     def finish_left_watched(self, folder: Optional[str] = None,
@@ -787,7 +790,7 @@ class IntakeMixin:
                         self._settle_once(transfer_id, 'completed')
                         done += 1
         except Exception as error:  # noqa: BLE001 - asked again at the next pickup
-            print(f"⚠️  Could not finish what was left for a viewer: {error}")
+            logger.warning(f"Could not finish what was left for a viewer: {error}")
         return done
 
     def _settle(self, transfer_id: str, status: str, replace_plan: Optional[Dict[str, Any]],
@@ -1271,7 +1274,7 @@ class IntakeMixin:
         try:
             self.sorter.sort_transfer(transfer, keep_fragments=status in ('failed', 'cancelled'))
         except Exception as error:  # noqa: BLE001 - housekeeping only
-            print(f"⚠️  Could not tidy the tray of {transfer.get('transfer_id')}: {error}")
+            logger.warning(f"Could not tidy the tray of {transfer.get('transfer_id')}: {error}")
 
     def _settle_simulation(self, transfer: Dict[str, Any]) -> None:
         """
@@ -1287,7 +1290,7 @@ class IntakeMixin:
         try:
             shutil.rmtree(simulation_staging_dir(transfer['transfer_id']), ignore_errors=True)
         except Exception as error:  # noqa: BLE001 - housekeeping only
-            print(f"⚠️  Could not clear the simulation's staging folder: {error}")
+            logger.warning(f"Could not clear the simulation's staging folder: {error}")
 
     @staticmethod
     def _moved_sentence(out: Dict[str, Any], versions: Sequence[Any]) -> str:
@@ -1756,7 +1759,7 @@ class IntakeMixin:
                 self._close(handle, S.FAILED_STATE, what or 'The edit failed.')
             return handle.id
         except Exception as error:  # noqa: BLE001 - a note never fails the edit
-            print(records.readable(f"⚠️  Could not record the in-place edit of {name}: {error}"))
+            logger.warning(records.readable(f"Could not record the in-place edit of {name}: {error}"))
             if handle is not None:
                 self._close_surely(
                     handle, S.PARTIAL if ok else S.FAILED_STATE,
@@ -1927,7 +1930,7 @@ class IntakeMixin:
         try:
             self.indexer.reindex_capture(capture_id)
         except Exception as error:  # noqa: BLE001
-            print(f"⚠️  Could not re-read version {capture_id}: {error}")
+            logger.warning(f"Could not re-read version {capture_id}: {error}")
 
     def _folder_state_of(self, folder: str) -> str:
         """
@@ -1975,10 +1978,10 @@ class IntakeMixin:
             if not items:
                 return
             with acting_as(AUTO_BACKUP):
-                activity('backup.capture', summary, target_type='backup_capture',
+                saved = activity('backup.capture', summary, target_type='backup_capture',
                          target_id=source, detail=dict(summarise_created(items),
                                                        backup_run=handle.id))
-            handle.record('finish.told', 'Written to Activity.', versions=len(ids))
+            handle.told(saved, versions=len(ids))
         except Exception as error:  # noqa: BLE001 - a note, never the keep
             handle.record('finish.told', f"Could not write to Activity: {error}",
                           records.FAILED, str(error))

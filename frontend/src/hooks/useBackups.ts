@@ -10,6 +10,8 @@ import api, { activityApi } from "@/lib/api";
 import { HISTORY_LENS_ACTIONS } from "@/lib/backup-types";
 import type {
   AutoDeleteQueue,
+  BackUpAnswer,
+  BackUpPlan,
   KeepNewestPreview,
   BackupCatalogue,
   BackupCoverage,
@@ -148,6 +150,45 @@ export function useUndoRestore() {
       return response.data;
     },
     onSettled: refresh,
+  });
+}
+
+/* ===== Back up now ===== */
+
+/** The files "Back up now" was pressed on, inside one library. */
+export interface BackUpScope {
+  library: string;
+  paths: string[];
+}
+
+/** What the copy would take, read from the disk each time the pop-up opens. */
+export function useBackUpPlan(scope: BackUpScope) {
+  return useQuery({
+    queryKey: [KEY, "manual-plan", scope.library, scope.paths],
+    queryFn: async () =>
+      (await api.post<{ status: string; plan: BackUpPlan }>("/backups/manual/plan", scope)).data
+        .plan,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    // The answer is what the admin agrees to: it must not change under their eyes.
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useBackUp() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: BackUpScope & { seen: string; pin: boolean; pin_also: string[] }) =>
+      (await api.post<BackUpAnswer>("/backups/manual", body)).data,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [KEY, "runs"] }),
+  });
+}
+
+export function useStopBackUp() {
+  return useMutation({
+    mutationFn: async (runId: string) =>
+      (await api.post(`/backups/runs/${encodeURIComponent(runId)}/stop`)).data,
   });
 }
 

@@ -55,6 +55,7 @@ and undone afterwards: there is no moment at which a wrong file is in place.
 A copy with nothing to continue runs its ordinary command alone.
 """
 
+import logging
 import os
 import shutil
 import time
@@ -63,6 +64,8 @@ from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from services.sizes import size_words
+
+logger = logging.getLogger(__name__)
 
 #: Where rsync keeps a file it was stopped in the middle of.
 PARTIAL_DIR = '.rsync-partial'
@@ -165,8 +168,9 @@ def adopt_partials(staging: str, log_lines: Optional[Iterable[str]] = None,
                     continue
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 os.replace(full, target)
+                logger.info('Kept %s of a half-copied file, to go on from', size_words(size))
             except OSError as error:
-                print(f"⚠️  Could not keep the half-copied {name} for a resume: {error}")
+                logger.warning(f"Could not keep the half-copied {name} for a resume: {error}")
 
     return resume_files(staging)
 
@@ -202,6 +206,8 @@ def drop_finished(staging: str, dest_path: str) -> int:
                     dropped += 1
             except OSError:
                 continue
+    if dropped:
+        logger.info('%s half-copied files were removed: they have arrived since', dropped)
     return dropped
 
 

@@ -12,6 +12,7 @@ one back and deleting a kept version are all the Backup Engine's
 of this class and leaves a run behind for each.
 """
 
+import logging
 import shutil
 from typing import Dict, List, Optional, Tuple
 
@@ -24,6 +25,8 @@ from .layout import BackupLayout
 from .reporting import describe_capture, describe_files
 from .retention import RetentionPolicy
 from .sorter import BackupSorter, SortedCapture
+
+logger = logging.getLogger(__name__)
 
 #: Versions a delete preview spells out file by file. The dialog lists the first
 #: hundred and summarises the rest, so reading file rows past that is work
@@ -65,8 +68,8 @@ class BackupsService:
         except Exception:  # noqa: BLE001 - startup must survive this
             inside = None
         if inside:
-            print(
-                '⚠️  BACKUP_PATH is inside a media library directory '
+            logger.warning(
+                'BACKUP_PATH is inside a media library directory '
                 f'({inside}). Stored versions will be read as library files by '
                 'Explore. Move it beside the media directories, not inside one.'
             )
@@ -110,7 +113,7 @@ class BackupsService:
             'kind': capture.kind,
             'file_count': len(capture.files),
             'total_size': capture.total_size,
-            'pinned': 0,
+            'pinned': 1 if capture.pinned else 0,
             'status': 'present',
             'media_title_id': media_title_id,
             'run_id': capture.run_id,
@@ -156,7 +159,7 @@ class BackupsService:
 
         removed = transfer_resume.sweep_stale(root, is_active)
         if removed['folders']:
-            print(f"🧹 Removed the half-copied pieces of {removed['folders']} old "
+            logger.info(f"Removed the half-copied pieces of {removed['folders']} old "
                   f"transfer(s) ({removed['bytes']} bytes)")
         return removed
 
@@ -449,4 +452,4 @@ class BackupsService:
                 'grace_hours': self.retention.grace_hours(),
             })
         except Exception as error:  # noqa: BLE001 - see docstring
-            print(f"⚠️  Could not send the backup retention notification: {error}")
+            logger.warning(f"Could not send the backup retention notification: {error}")

@@ -17,3 +17,22 @@ accesslog = "-"
 errorlog = "-"
 capture_output = True
 loglevel = os.environ.get("LOG_LEVEL", "info").lower()
+
+
+_why = "Asked to stop"
+
+
+def worker_abort(worker):
+    """The watchdog: no answer for `timeout` seconds. Runs inside a signal, so only noted."""
+    global _why
+    _why = "Did not answer in time"
+
+
+def worker_exit(server, worker):
+    """The worker ends, after the requests it was serving. A kill does not get here."""
+    try:
+        from telemetry import run_life
+
+        run_life.stopping(_why, broken=_why != "Asked to stop")
+    except Exception:  # nothing here may keep the worker from stopping
+        pass

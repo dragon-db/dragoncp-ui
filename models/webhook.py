@@ -5,10 +5,13 @@ Database models for webhook notifications (movies, series, anime, renames)
 """
 
 import json
+import logging
 from datetime import datetime
 from typing import List, Dict, Optional
 
 from models.transfer import escape_like
+
+logger = logging.getLogger(__name__)
 
 
 class WebhookNotification:
@@ -19,7 +22,7 @@ class WebhookNotification:
     
     def create(self, notification_data: Dict, raw_webhook_data: str = None) -> str:
         """Create a new webhook notification record"""
-        print(f"📝 Creating webhook notification for {notification_data.get('title', 'Unknown')}")
+        logger.debug(f"Creating webhook notification for {notification_data.get('title', 'Unknown')}")
         
         try:
             with self.db.get_connection() as conn:
@@ -50,12 +53,10 @@ class WebhookNotification:
                     raw_webhook_data
                 ))
                 conn.commit()
-                print(f"✅ Webhook notification created successfully for {notification_data['title']}")
+                logger.info(f"Webhook notification created successfully for {notification_data['title']}")
                 return notification_data['notification_id']
         except Exception as e:
-            print(f"❌ Error creating webhook notification: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error creating webhook notification: {e}")
             raise
     
     def update(self, notification_id: str, updates: Dict) -> bool:
@@ -195,7 +196,7 @@ class SeriesWebhookNotification:
     
     def create(self, notification_data: Dict, raw_webhook_data: str = None) -> str:
         """Create a new series webhook notification record"""
-        print(f"📝 Creating series webhook notification for {notification_data.get('series_title', 'Unknown')}")
+        logger.debug(f"Creating series webhook notification for {notification_data.get('series_title', 'Unknown')}")
         
         try:
             with self.db.get_connection() as conn:
@@ -237,10 +238,10 @@ class SeriesWebhookNotification:
                     raw_webhook_data
                 ))
                 conn.commit()
-                print(f"✅ Series webhook notification created successfully for {notification_data.get('series_title', 'Unknown')}")
+                logger.info(f"Series webhook notification created successfully for {notification_data.get('series_title', 'Unknown')}")
                 return notification_data['notification_id']
         except Exception as e:
-            print(f"❌ Error creating series webhook notification: {e}")
+            logger.error(f"Error creating series webhook notification: {e}")
             raise
     
     def update(self, notification_id: str, updates: Dict) -> bool:
@@ -271,7 +272,7 @@ class SeriesWebhookNotification:
                 conn.commit()
                 return cursor.rowcount > 0
         except Exception as e:
-            print(f"❌ Error updating series webhook notification: {e}")
+            logger.error(f"Error updating series webhook notification: {e}")
             return False
     
     def get(self, notification_id: str) -> Optional[Dict]:
@@ -400,13 +401,11 @@ class SeriesWebhookNotification:
                 
                 updated_count = cursor.rowcount
                 if updated_count > 0:
-                    print(f"✅ Updated {updated_count} notification(s) for transfer {transfer_id}: {updates}")
+                    logger.info(f"Updated {updated_count} notification(s) for transfer {transfer_id}: {updates}")
                 
                 return updated_count
         except Exception as e:
-            print(f"❌ Error updating notifications by transfer_id: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error updating notifications by transfer_id: {e}")
             return 0
     
     def mark_notifications_completed_by_transfer(self, transfer_id: str) -> int:
@@ -440,13 +439,11 @@ class SeriesWebhookNotification:
                 updated_count = cursor.rowcount
                 
                 if updated_count > 0:
-                    print(f"✅ Marked {updated_count} notification(s) as COMPLETED for transfer {transfer_id}")
+                    logger.info(f"Marked {updated_count} notification(s) as COMPLETED for transfer {transfer_id}")
                 
                 return updated_count
         except Exception as e:
-            print(f"❌ Error marking notifications as completed by transfer: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error marking notifications as completed by transfer: {e}")
             return 0
     
     def mark_pending_by_series_season_completed(self, series_title: str, season_number: int, media_type: str) -> int:
@@ -486,13 +483,11 @@ class SeriesWebhookNotification:
                 updated_count = cursor.rowcount
                 
                 if updated_count > 0:
-                    print(f"✅ Marked {updated_count} SYNCING notification(s) as COMPLETED for {series_title} Season {season_number}")
+                    logger.info(f"Marked {updated_count} SYNCING notification(s) as COMPLETED for {series_title} Season {season_number}")
                 
                 return updated_count
         except Exception as e:
-            print(f"❌ Error marking notifications as completed: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error marking notifications as completed: {e}")
             return 0
 
 
@@ -520,7 +515,7 @@ class RenameNotification:
     
     def create(self, notification_data: Dict, raw_webhook_data: str = None) -> str:
         """Create a new rename notification record"""
-        print(f"📝 Creating rename notification for {notification_data.get('series_title', 'Unknown')}")
+        logger.debug(f"Creating rename notification for {notification_data.get('series_title', 'Unknown')}")
         
         try:
             with self.db.get_connection() as conn:
@@ -550,12 +545,10 @@ class RenameNotification:
                     notification_data.get('sonarr_message'),
                 ))
                 conn.commit()
-                print(f"✅ Rename notification created successfully for {notification_data.get('series_title', 'Unknown')}")
+                logger.info(f"Rename notification created successfully for {notification_data.get('series_title', 'Unknown')}")
                 return notification_data['notification_id']
         except Exception as e:
-            print(f"❌ Error creating rename notification: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error creating rename notification: {e}")
             raise
     
     def update(self, notification_id: str, updates: Dict) -> bool:
@@ -583,7 +576,7 @@ class RenameNotification:
                 conn.commit()
                 return cursor.rowcount > 0
         except Exception as e:
-            print(f"❌ Error updating rename notification: {e}")
+            logger.error(f"Error updating rename notification: {e}")
             return False
     
     def get(self, notification_id: str) -> Optional[Dict]:

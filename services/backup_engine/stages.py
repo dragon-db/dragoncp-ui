@@ -137,6 +137,7 @@ PICKUP = 'pickup'
 REBUILD = 'rebuild'
 CHECK = 'check'
 LEFTOVERS = 'leftovers'
+MANUAL_BACKUP = 'manual_backup'
 
 RUN = 'run'
 DIFFERENT = 'diff'
@@ -328,6 +329,20 @@ KINDS: Dict[str, KindPolicy] = {
                               'library file is touched.'),
             FILE: (SKIP, 'Skipped: leftovers are not in the index.'),
         }),
+    MANUAL_BACKUP: KindPolicy(
+        MANUAL_BACKUP, 'Back up now',
+        'An admin asked for a copy of a library file. The file in the library '
+        'stays exactly as it is.',
+        stages={
+            GUARD: (DIFFERENT, 'Checks the free space and that the file is still the one '
+                               'the admin saw. Who is watching is not asked: the file is '
+                               'only read.'),
+            MOVE: (DIFFERENT, 'Copies: nothing leaves the library. Each copy is read back '
+                              'and compared before it counts, and one of a file that '
+                              'changed meanwhile is thrown away.'),
+            FINISH: (DIFFERENT, 'The auto-delete rule is not run, and Jellyfin has nothing '
+                                'to scan: the library did not change.'),
+        }),
 }
 
 
@@ -353,6 +368,7 @@ REASON_REPAIR = 'explore_repair'
 REASON_TRACK_EDIT = 'track_edit'
 REASON_FILE_DELETE = 'file_manager_delete'
 REASON_RESTORE = 'restore_swap'
+REASON_MANUAL = 'manual_backup'
 
 REASON_FOR_KIND = {
     SYNC: REASON_SYNC,
@@ -362,6 +378,7 @@ REASON_FOR_KIND = {
     FILE_DELETE: REASON_FILE_DELETE,
     RESTORE: REASON_RESTORE,
     UNDO: REASON_RESTORE,
+    MANUAL_BACKUP: REASON_MANUAL,
 }
 
 REASON_LABELS = {
@@ -371,6 +388,7 @@ REASON_LABELS = {
     REASON_TRACK_EDIT: 'Original of an edited file',
     REASON_FILE_DELETE: 'Deleted in the file manager',
     REASON_RESTORE: 'Swapped out by a restore',
+    REASON_MANUAL: 'Backed up by hand',
 }
 
 #: The short tag each kind writes into the id of the versions it makes. The
@@ -381,6 +399,8 @@ REF_FOR_KIND = {
     FILE_DELETE: 'fmremove',
     RESTORE: 'restore',
     UNDO: 'restore',
+    # Not "manual": a version whose cause is unknown gets that one.
+    MANUAL_BACKUP: 'byhand',
 }
 
 # ---------------------------------------------------------------------------
@@ -392,8 +412,10 @@ EVENTS = Catalogue('backup', (
     Event('request.waiting', RECEIVE, 'Opened for a copy that has not ended yet.'),
 
     Event('identify.files', IDENTIFY, 'Each file was matched to its library, path and media.'),
-    Event('identify.refused', IDENTIFY, 'A path outside the library folders was refused.'),
-    Event('identify.unidentified', IDENTIFY, 'A file could not be matched to a movie or episode.'),
+    Event('identify.refused', IDENTIFY, 'A path outside the library folders was refused.',
+          expected=False),
+    Event('identify.unidentified', IDENTIFY, 'A file could not be matched to a movie or episode.',
+          expected=False),
     Event('identify.target', IDENTIFY, 'A restore found the folder to put a version back into.'),
     Event('identify.episodes', IDENTIFY, 'A version and the files it swaps with hold different episodes.'),
     Event('identify.nothing', IDENTIFY, 'There was nothing to do.'),
@@ -402,23 +424,34 @@ EVENTS = Catalogue('backup', (
     Event('guard.playback', GUARD, 'Jellyfin was asked whether someone is watching.'),
     Event('guard.arrival', GUARD, 'Whether the new file of an upgrade really arrived.'),
     Event('guard.disk', GUARD, 'Same disk (rename) or another disk (checked copy).'),
-    Event('guard.backups_folder', GUARD, 'A rebuild was held: the Backups folder looks unmounted.'),
+    Event('guard.backups_folder', GUARD, 'A rebuild was held: the Backups folder looks unmounted.',
+          expected=False),
     Event('guard.rule', GUARD, 'Whether the auto-delete rule may run now.'),
     Event('guard.undo', GUARD, 'Whether a restore can still be undone.'),
     Event('guard.test_mode', GUARD, 'Test mode: rehearsed, nothing moved.'),
 
+    Event('guard.space', GUARD, 'Whether the Backups disk has room for the copies.'),
+    Event('guard.unchanged', GUARD, 'Whether a file is still the one the admin saw.',
+          expected=False),
+    Event('guard.already_kept', GUARD, 'A copy made by hand of this same file is in Backups.'),
+    Event('guard.one_at_a_time', GUARD, 'Another "Back up now" is copying: only one at a time.',
+          expected=False),
+
+    Event('move.copied', MOVE, 'A library file was copied into Backups and read back.'),
+    Event('move.stopped', MOVE, 'An admin stopped the copying.'),
     Event('move.kept', MOVE, 'A library file was moved into Backups.'),
     Event('move.placed', MOVE, 'A kept version was moved into the library.'),
     Event('move.set_aside', MOVE, 'A file blocking a download was set aside until it ends.'),
-    Event('move.put_back', MOVE, 'A file was returned to the library after a failed step.'),
+    Event('move.put_back', MOVE, 'A file was returned to the library after a failed step.',
+          expected=False),
     Event('move.left', MOVE, 'A file was left where it was, with the reason.'),
     Event('move.removed', MOVE, 'A kept version was deleted from Backups.'),
     Event('move.leftover', MOVE, 'A leftover that is no kept version was removed.'),
-    Event('move.failed', MOVE, 'A file could not be moved.'),
+    Event('move.failed', MOVE, 'A file could not be moved.', expected=False),
 
     Event('file.version', FILE, 'A kept version was written down: manifest and index.'),
     Event('file.version_gone', FILE, 'A version left Backups because it was restored.'),
-    Event('file.unidentified', FILE, 'Files were kept in the Unidentified area.'),
+    Event('file.unidentified', FILE, 'Files were kept in the Unidentified area.', expected=False),
     Event('file.history', FILE, "The file's history was updated."),
     Event('file.index', FILE, 'The index was rebuilt from the Backups folder.'),
     Event('check.folder', IDENTIFY, 'The Backups folder was compared with the index.'),
@@ -430,10 +463,14 @@ EVENTS = Catalogue('backup', (
     Event('finish.jellyfin_scan', FINISH, 'Jellyfin was asked to scan the folder.'),
     Event('finish.told', FINISH, 'The result was written to Activity or announced.'),
 
-    Event('pickup.interrupted', RECEIVE, 'A run cut short by a restart was closed.'),
-    Event('pickup.put_off', GUARD, 'A run cut short by a restart cannot be finished yet.'),
-    Event('pickup.leftover', IDENTIFY, 'Leftover files of an ended copy were found.'),
-    Event('pickup.not_ours', GUARD, 'Leftovers of a copy this DragonCP does not know were left alone.'),
+    Event('pickup.interrupted', RECEIVE, 'A run cut short by a restart was closed.',
+          expected=False),
+    Event('pickup.put_off', GUARD, 'A run cut short by a restart cannot be finished yet.',
+          expected=False),
+    Event('pickup.leftover', IDENTIFY, 'Leftover files of an ended copy were found.',
+          expected=False),
+    Event('pickup.not_ours', GUARD, 'Leftovers of a copy this DragonCP does not know were left alone.',
+          expected=False),
 
     Event('run.closed', FINISH, 'The run ended: expected vs actual.'),
 ))

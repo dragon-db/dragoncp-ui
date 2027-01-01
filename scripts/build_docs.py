@@ -181,7 +181,7 @@ def tables_page():
                 "SELECT type, name, tbl_name, sql FROM sqlite_master "
                 "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY tbl_name, name")]
     models = {p.relative_to(ROOT).as_posix(): p.read_text()
-              for folder in ('models', 'services') for p in sorted((ROOT / folder).rglob('*.py'))
+              for folder in ('models', 'services', 'telemetry') for p in sorted((ROOT / folder).rglob('*.py'))
               if p.name != 'database.py'}
     tables = [r for r in rows if r[0] == 'table']
     notes = _table_notes()
@@ -224,7 +224,33 @@ def events_page():
     return '\n'.join(lines) + '\n'
 
 
-PAGES = {'endpoints.md': endpoints_page, 'tables.md': tables_page, 'events.md': events_page}
+def records_page():
+    # Pages are built inside the tests too, so the project's path is already there.
+    sys.path.insert(0, str(ROOT))
+    from services.backup_engine.stages import EVENTS as BACKUP
+    from services.sync_engine.events import EVENTS as SYNC
+    from telemetry import services
+    from telemetry.events import KINDS
+    lines = ['# Records', '', HEADER,
+             'Every record DragonCP can write. "Bad" marks what should not happen in a healthy week.',
+             'How they work: [logs and records](../areas/logs-and-records.md).']
+    parts = [('Everything else (`telemetry/events.py`)', [
+        (kind.name, services.get(kind.service).tag, kind.about, kind.expected)
+        for kind in KINDS.values()])]
+    for title, tag, catalogue in (
+            ('Sync Engine (`services/sync_engine/events.py`)', 'Sync Engine', SYNC),
+            ('Backup Engine (`services/backup_engine/stages.py`)', 'Backup Engine', BACKUP)):
+        parts.append((title, [(name, tag, catalogue.get(name).description,
+                               catalogue.get(name).expected) for name in catalogue.names()]))
+    for title, rows in parts:
+        lines += ['', f'## {title}', '', '| Name | Tag | What it says | |', '|---|---|---|---|']
+        lines += [f"| `{name}` | {tag} | {about} | {'' if expected else 'Bad'} |"
+                  for name, tag, about, expected in rows]
+    return '\n'.join(lines) + '\n'
+
+
+PAGES = {'endpoints.md': endpoints_page, 'tables.md': tables_page, 'events.md': events_page,
+         'records.md': records_page}
 
 
 def out_of_date():

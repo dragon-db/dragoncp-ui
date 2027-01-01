@@ -19,6 +19,9 @@ import queue
 import threading
 from typing import Any, Callable, Optional
 
+import telemetry
+from telemetry import context
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_QUEUE_SIZE = 500
@@ -93,20 +96,29 @@ class Dispatcher:
             # Drop the oldest rather than the newest: what just happened is
             # more useful than what happened while the service was down.
             try:
-                self._queue.get_nowait()
+                oldest = self._queue.get_nowait()
                 self._queue.task_done()
-                self._queue.put_nowait(item)
-                self.dropped += 1
-                logger.warning(
-                    "Connector dispatch queue full; dropped the oldest pending "
-                    "notification (%d dropped so far)", self.dropped
-                )
-                return True
             except queue.Empty:
-                return False
+                oldest = None  # the worker took it meanwhile, so there is room
+            self._say_dropped(oldest)
+            try:
+                self._queue.put_nowait(item)
+                return True
             except queue.Full:
-                self.dropped += 1
+                self._say_dropped(item)
                 return False
+
+    def _say_dropped(self, item: Any) -> None:
+        """Under the job the lost message was about, not the one that pushed it out."""
+        if item is None or item is _SENTINEL:
+            return
+        self.dropped += 1
+        about = getattr(getattr(item, 'event', None), 'key', None)
+        context.adopt(getattr(item, 'scope', None) or context.current(), telemetry.event)(
+            logger, 'notification.dropped', 'A message was thrown away', telemetry.FAILED,
+            reason='Too many messages wait to be sent', code='queue_full',
+            level=logging.WARNING, facts={
+                'about': about, 'dropped_since_start': self.dropped, 'waiting': self.pending})
 
     def join(self, timeout: Optional[float] = None) -> None:
         """Wait until everything queued has been handled. Tests only."""

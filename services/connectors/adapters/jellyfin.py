@@ -119,16 +119,16 @@ class JellyfinConnector(Connector):
         url = f"{self._base()}{path}"
         if params:
             url = f"{url}?{urlencode(params)}"
-        return transport.send('GET', url, headers=self._headers(), timeout=timeout,
-                              max_retries=0)
+        return transport.send('GET', url, service=self.id, headers=self._headers(), timeout=timeout,
+                              max_retries=0, operation=transport.operation('GET', path))
 
     def _post(self, path: str, params: Optional[Dict[str, Any]] = None,
               timeout: float = 10.0) -> transport.TransportResult:
         url = f"{self._base()}{path}"
         if params:
             url = f"{url}?{urlencode(params)}"
-        return transport.send('POST', url, headers=self._headers(), timeout=timeout,
-                              max_retries=0)
+        return transport.send('POST', url, service=self.id, headers=self._headers(), timeout=timeout,
+                              max_retries=0, operation=transport.operation('POST', path))
 
     def libraries(self) -> Tuple[bool, List[Dict[str, Any]], str]:
         """Jellyfin's libraries: (ok, [{id, name, kind, folders}], what went wrong).
@@ -261,5 +261,6 @@ class JellyfinConnector(Connector):
         """One of an item's images, scaled down by Jellyfin before it is sent."""
         query = urlencode({'fillWidth': width, 'quality': 85})
         url = f"{self._base()}/Items/{quote(item_id)}/Images/{quote(kind)}?{query}"
-        return transport.fetch_bytes(url, headers=self._headers(), timeout=8.0,
+        return transport.fetch_bytes(url, service=self.id, headers=self._headers(), timeout=8.0,
+                                     operation='GET /Items/*/Images',
                                      max_bytes=4 * 1024 * 1024)

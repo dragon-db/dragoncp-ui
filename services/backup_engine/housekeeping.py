@@ -16,6 +16,7 @@ one Backups folder, and the test server must never tidy, delete or file
 anything in it.
 """
 
+import logging
 import os
 import shutil
 import sqlite3
@@ -41,10 +42,13 @@ from services.sizes import size_words
 
 from . import stages as S
 from services.sync_engine.replacements import _EXTRA_FOLDERS, _is_extra
+from telemetry import carry
 
 from .index import LINK_OFFLINE
 from .intake import _MOVIE_EXTRA, ASIDE, KEEP, _move_name
 from .swap import ALL_MOVED, NotYet
+
+logger = logging.getLogger(__name__)
 
 REMOVE = 'remove'
 PUT_BACK = 'put_back'
@@ -241,7 +245,10 @@ class HousekeepingMixin:
 
     def _select_by_rule(self, rule: Dict[str, Any], at: Optional[datetime] = None,
                         held: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
-                        only: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+                        only: Optional[Sequence[str]] = None,
+                        coming: Optional[Dict[Tuple[str, str], int]] = None,
+                        coming_bytes: int = 0
+                        ) -> List[Dict[str, Any]]:
         """
         The versions the rule removes, each with the part of the rule that chose it.
 
@@ -260,11 +267,16 @@ class HousekeepingMixin:
         carries what each folder holds from one such question to the next, so
         the disk is read once. Each choice says since when it holds (`since`).
 
+        `coming` asks "and if these arrived": how many newer versions to count
+        on top, per movie or episode and what they hold. `coming_bytes` is
+        their size, for the size limit.
+
         `only` names the versions that may be chosen (an admin's selection).
         Every version is still counted, so "N newer ones exist" means the
         same thing whether or not the newer ones were selected.
         """
         allowed = None if only is None else set(only)
+        coming = coming or {}
         now = at or utc_now()
         young = now - timedelta(hours=rule['grace_hours'])
         # The disk has the last word. Only a version whose folder was read
@@ -354,7 +366,8 @@ class HousekeepingMixin:
             keep = rule.get(f"keep_{row.get('library')}") or rule['keep']
             # A double episode sits in two slots. It goes only when it has
             # fallen out of the newest N in every one of them.
-            if mine and all(rank[key][row['capture_id']] >= keep for key in mine) and may_go(row):
+            if mine and all(rank[key][row['capture_id']] + coming.get(key, 0) >= keep
+                            for key in mine) and may_go(row):
                 thing = 'movie' if row.get('library') == 'movies' else 'episode'
                 what = ('of this one' if like[row['capture_id']] == HOLDS_VIDEO
                         else 'holding the same kind of file')
@@ -381,7 +394,7 @@ class HousekeepingMixin:
         if rule['max_gb']:
             limit = rule['max_gb'] * 1024 ** 3
             total = sum(row.get('total_size') or 0 for row in rows
-                        if row['capture_id'] not in chosen)
+                        if row['capture_id'] not in chosen) + coming_bytes
             for row in reversed(rows):                 # oldest first
                 if total <= limit:
                     break
@@ -391,7 +404,8 @@ class HousekeepingMixin:
                 # Artwork, info files and unidentified files belong to no
                 # episode, so each one is the only copy of itself: the size
                 # limit never takes them. Their own age rules do.
-                if not mine or any(rank[key][row['capture_id']] == 0 for key in mine):
+                if not mine or any(rank[key][row['capture_id']] + coming.get(key, 0) == 0
+                                   for key in mine):
                     continue                           # the newest version of a file stays
                 choose(row, RULE_CAP, f"Keep Backups under {rule['max_gb']} GB: this is the "
                                       f"oldest version that is not the newest of its file.",
@@ -678,7 +692,7 @@ class HousekeepingMixin:
                                           extra={'keep': rule['keep'],
                                                  'grace_hours': rule['grace_hours'],
                                                  'trigger': trigger, 'backup_run': handle.id}))
-            print(f"🧹 Auto-delete removed {len(result['deleted'])} old version(s) "
+            logger.info(f"Auto-delete removed {len(result['deleted'])} old version(s) "
                   f"({named}), freeing {freed}")
             self._socket('backup_retention', {
                 'deleted': len(result['deleted']), 'reclaimed': result['reclaimed'],
@@ -968,7 +982,7 @@ class HousekeepingMixin:
                     manifest['pinned'] = 1 if pinned else 0
                     file_facts.write_manifest(path, manifest)
             except Exception as error:  # noqa: BLE001 - the index holds the pin
-                print(f"⚠️  Could not write the pin of {capture_id} into its manifest: {error}")
+                logger.warning(f"Could not write the pin of {capture_id} into its manifest: {error}")
         if test_mode_enabled():
             # Said plainly, because a pin is a promise: this one is kept in the
             # test server's own index and the live server never hears of it.
@@ -1047,6 +1061,7 @@ class HousekeepingMixin:
         if self._started:
             return
         self._started = True
+        self.clear_copy_work()
         # Read now, before any new run can be opened, so a restore asked for
         # in the first second is not mistaken for one the restart interrupted.
         cut_short = self.store.live()
@@ -1067,9 +1082,9 @@ class HousekeepingMixin:
                 try:
                     step()
                 except Exception as error:  # noqa: BLE001 - start-up must survive this
-                    print(f"⚠️  Backup Engine start-up step failed ({name}): {error}")
+                    logger.warning(f"Backup Engine start-up step failed ({name}): {error}")
 
-        threading.Thread(target=work, daemon=True, name='backup-engine-start').start()
+        threading.Thread(target=carry(work), daemon=True, name='backup-engine-start').start()
 
     @staticmethod
     def _was_swapping(run: Dict[str, Any]) -> bool:
@@ -1096,7 +1111,7 @@ class HousekeepingMixin:
                 if folders and self._hold(handle, folders, before_queued=True) is None:
                     held[run['run_id']] = handle
             except Exception as error:  # noqa: BLE001 - start-up must survive this
-                print(f"⚠️  Could not lock the folders of {run['run_id']}: {error}")
+                logger.warning(f"Could not lock the folders of {run['run_id']}: {error}")
         return held
 
     def _next_in_its_folders(self, run: Dict[str, Any], handle, runs: Sequence[Dict[str, Any]],
@@ -1157,7 +1172,7 @@ class HousekeepingMixin:
                     try:
                         self.store.update(run_id, outcome_message=text)
                     except sqlite3.Error as problem:
-                        print(f"⚠️  Could not write down why {run_id} waits: {problem}")
+                        logger.warning(f"Could not write down why {run_id} waits: {problem}")
                     self._emit(run_id)
                 return False
             except Exception as error:  # noqa: BLE001 - the run is closed all the same
@@ -1178,7 +1193,7 @@ class HousekeepingMixin:
                 if run and self._settle_swap(run):
                     settled += 1
             except Exception as error:  # noqa: BLE001 - tried again next time
-                print(f"⚠️  Could not settle {run_id}: {error}")
+                logger.warning(f"Could not settle {run_id}: {error}")
         return settled
 
     @staticmethod
@@ -1232,6 +1247,9 @@ class HousekeepingMixin:
             handle = self._handle_of(run)
             self._say_interrupted(handle, run)
             self._close(handle, S.INTERRUPTED,
+                        'Interrupted by a restart. The library was not touched. A file that '
+                        'is not listed as done has to be backed up again.'
+                        if run['kind'] == S.MANUAL_BACKUP else
                         'Interrupted by a restart. Each file below says whether it moved.')
             self._unclaim(run['run_id'])
             closed += 1
@@ -1252,7 +1270,7 @@ class HousekeepingMixin:
                 try:
                     self._finish_cut_short_edit(run)
                 except Exception as error:  # noqa: BLE001 - one edit never stops the rest
-                    print(f"⚠️  Could not tidy up after the edit {run['run_id']}: {error}")
+                    logger.warning(f"Could not tidy up after the edit {run['run_id']}: {error}")
         return self.finish_cut_short()
 
     def _finish_cut_short_edit(self, run: Dict[str, Any]) -> None:

@@ -94,6 +94,9 @@ Folder locks and running slots are in memory, in one process. The rows in
 - `unit_key` and `overlaps` in `services/sync_engine/units.py` are copies of
   `_normalize_path` and `_overlaps`. Change both: "same batch" and "same lock" must
   agree.
+- `queued_at` is when the copy joined the queue. Another reason to wait does not change
+  it, a resume that has to wait sets it again
+  (`test_a_queued_copy_waits_from_when_it_joined`).
 - A `pending` row is between the queue and rsync, and the rebuild at start does not
   see it. Recovery puts it back and rebuilds once more.
 - `QueueManager` cannot read a setting: it only has the callables `fast_route_on` and

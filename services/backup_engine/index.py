@@ -23,6 +23,7 @@ now, and a stored answer would be wrong the moment a sync, a rename or a
 delete changed the library. It is worked out when it is asked for.
 """
 
+import logging
 import os
 import stat
 import shutil
@@ -40,13 +41,15 @@ from services.backups.identity import (
 )
 from services.backups.indexer import GONE
 from services.backups.layout import (
-    PLANS_DIR, STAGING_DIR, TRACK_EDITS_DIR, UNSORTED_DIR, recently_touched,
-    utc_now,
+    MANUAL_COPIES_DIR, PLANS_DIR, STAGING_DIR, TRACK_EDITS_DIR, UNSORTED_DIR,
+    recently_touched, utc_now,
 )
 from services.media_files import fingerprint
 from services.sizes import size_words
 
 from . import stages as S
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Restore links
@@ -56,6 +59,7 @@ LINK_REPLACES = 'replaces'
 LINK_EMPTY = 'slot_empty'
 LINK_TITLE_FILES = 'title_files'
 LINK_SAME = 'same_as_library'
+LINK_HAND_COPY = 'hand_copy'
 LINK_TITLE_GONE = 'title_gone'
 LINK_UNIDENTIFIED = 'unidentified'
 LINK_OFFLINE = 'library_offline'
@@ -88,6 +92,11 @@ LINKS: Dict[str, Tuple[str, str, str, Optional[bool]]] = {
         'Same as the library file',
         'The library already holds this exact file. Keeping it saves nothing.',
         GROUP_RECLAIM, True),
+    LINK_HAND_COPY: (
+        'Your copy of the library file',
+        'You backed this file up by hand and the library file has not changed since. '
+        'It is not offered for removal.',
+        GROUP_OK, True),
     LINK_TITLE_GONE: (
         'Title is not in the library',
         "The title's folder is no longer in the library. A restore would create "
@@ -202,7 +211,7 @@ class IndexMixin:
         try:
             return self.check(asked=False, deep=False)
         except Exception as error:  # noqa: BLE001 - the page still opens
-            print(f"⚠️  Backups index check failed: {error}")
+            logger.warning(f"Backups index check failed: {error}")
             return self._last_check or {}
 
     def last_check(self) -> Dict[str, Any]:
@@ -570,7 +579,7 @@ class IndexMixin:
                 file_facts.write_manifest(path, self._manifest_from_index(row))
                 written += 1
             except OSError as error:
-                print(f"⚠️  Could not write the manifest of {row['capture_id']}: {error}")
+                logger.warning(f"Could not write the manifest of {row['capture_id']}: {error}")
         return written
 
     def link_of(self, capture: Dict[str, Any],
@@ -579,8 +588,8 @@ class IndexMixin:
         One version's restore link, from what the library holds right now.
 
         The first that fits wins: unidentified, library unreadable, title gone,
-        title files, same as the library file, swaps with the library file,
-        the library has no file.
+        title files, a copy made by hand of the library file, same as the
+        library file, swaps with the library file, the library has no file.
         """
         if files is None:
             files = self.captures.files(capture['capture_id'])
@@ -650,9 +659,12 @@ class IndexMixin:
             return answer(LINK_EMPTY, title_folder=folder, target=target)
         shown = {'name': current['name'], 'size': current['size'],
                  'library_path': current['library_path']}
-        if videos and self._same_file(videos[0], current, library) \
-                and self._rest_in_library(capture, files, videos[0], root, title_dir):
-            return answer(LINK_SAME, title_folder=folder, target=target, current=shown)
+        same = bool(videos) and self._same_file(videos[0], current, library)
+        if same and self._rest_in_library(capture, files, videos[0], root, title_dir):
+            # A copy made by hand is meant to be the same: it is a second copy
+            # from before the library file is changed.
+            return answer(LINK_HAND_COPY if capture.get('reason') == S.REASON_MANUAL
+                          else LINK_SAME, title_folder=folder, target=target, current=shown)
         return answer(LINK_REPLACES, title_folder=folder, target=target, current=shown)
 
     def _current_in(self, capture: Dict[str, Any], placed: Optional[str],
@@ -1056,7 +1068,7 @@ class IndexMixin:
             path = os.path.join(base, name)
             what = self._what(path)
             if name in (*LIBRARIES, UNSORTED_DIR, STAGING_DIR, PLANS_DIR,
-                        TRACK_EDITS_DIR) and what != 'folder':
+                        TRACK_EDITS_DIR, MANUAL_COPIES_DIR) and what != 'folder':
                 # One of the Backups folder's own names, and not a folder that
                 # can be looked at. Named, never offered: behind it may be
                 # every kept version of a library.
@@ -1084,6 +1096,12 @@ class IndexMixin:
                         base, path, LEFT_LOOSE, removable=False,
                         why_not='Edit tracks writes its new files here. What a stopped '
                                 'edit left is cleared when DragonCP starts.'))
+            elif name == MANUAL_COPIES_DIR:
+                if file_facts.folder_has_files(path) is not False:
+                    found.append(self._leftover(
+                        base, path, LEFT_LOOSE, removable=False,
+                        why_not='“Back up now” writes its copies here. What a stopped '
+                                'copy left is cleared when DragonCP starts.'))
             elif name in OLD_PIECE_DIRS:
                 found.append(self._leftover(base, path, LEFT_OLD_PIECES))
             else:

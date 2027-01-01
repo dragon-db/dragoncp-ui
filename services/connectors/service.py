@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import urlparse
 
+import telemetry
+from telemetry import context
 from services.connectors import registry, routing
 from services.connectors.base import (
     CAP_NOTIFY,
@@ -37,6 +39,8 @@ logger = logging.getLogger(__name__)
 class _Job:
     event: Event
     connector_id: str
+    #: The work that announced it. The worker's own thread knows none.
+    scope: context.Scope = context.Scope()
 
 
 class ConnectorService:
@@ -227,7 +231,10 @@ class ConnectorService:
             result = CheckResult(False, 'Not configured yet')
         else:
             try:
-                result = adapter.check()
+                # A form nobody has saved says nothing about the saved service.
+                with telemetry.working_on(service=connector_id, rehearsal=(
+                        self.differs_from_saved(connector_id, draft))):
+                    result = adapter.check()
             except Exception as exc:  # noqa: BLE001 - a check must not raise
                 logger.exception("Connector check failed for %s", connector_id)
                 result = CheckResult(False, f"Check failed: {type(exc).__name__}")
@@ -242,7 +249,8 @@ class ConnectorService:
         """Announce something. Returns immediately; never raises."""
         try:
             for connector_id in self._notifying_connector_ids():
-                self.dispatcher.submit(_Job(event=event, connector_id=connector_id))
+                self.dispatcher.submit(_Job(event=event, connector_id=connector_id,
+                                            scope=context.current()))
         except Exception:
             logger.exception("Failed to queue notification %s", getattr(event, 'key', '?'))
 
@@ -300,6 +308,9 @@ class ConnectorService:
 
     def _deliver_job(self, job: _Job) -> None:
         """One queued announcement. Runs on the dispatch thread."""
+        context.adopt(job.scope, self._deliver_event)(job)
+
+    def _deliver_event(self, job: _Job) -> None:
         connector_id = job.connector_id
         event = job.event
 
@@ -314,10 +325,16 @@ class ConnectorService:
 
         if not resolution.deliver:
             # A connector that was never set up is the ordinary state of a
-            # fresh install; recording every skipped notification for it would
-            # fill the log with noise nobody asked about. Everything else is
-            # a decision the operator made, and is worth being able to see.
-            if resolution.reason != routing.SKIP_CONNECTOR_OFF:
+            # fresh install; a line in the delivery list and the log for every
+            # skipped notification would be noise nobody asked about. Everything
+            # else is a decision the operator made, and is worth being able to see.
+            off = resolution.reason == routing.SKIP_CONNECTOR_OFF
+            telemetry.event(
+                logger, 'notification.not_sent', f'Not announced: {event.key}',
+                telemetry.SKIPPED, reason=resolution.reason, service=connector_id,
+                code='switched_off' if off else None, level=logging.DEBUG if off else None,
+                facts={'about': event.key, 'title': event.title})
+            if not off:
                 self.store.record_delivery(
                     connector_id, ok=False, event_key=event.key,
                     title=event.title, skipped_reason=resolution.reason,
@@ -349,6 +366,14 @@ class ConnectorService:
                 logger.exception("Delivery failed for %s", connector_id)
                 result = DeliveryResult(False, error=f"Delivery failed: {type(exc).__name__}")
 
+        telemetry.event(
+            logger, 'notification.sent', f'Announced: {event.key}',
+            telemetry.OK if result.ok else telemetry.FAILED,
+            reason=None if result.ok else result.error or 'No reason was given',
+            service=connector_id,
+            facts={'about': event.key, 'title': event.title, 'severity': event.severity,
+                   'status': result.status_code, 'took_ms': result.duration_ms,
+                   'mentions': len(mentions)})
         self.store.record_send(target.target_id, result.ok, result.error)
         self.store.record_delivery(
             connector_id, ok=result.ok, target_id=target.target_id,

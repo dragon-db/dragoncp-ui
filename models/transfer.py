@@ -5,11 +5,15 @@ Database model for transfer operations and metadata parsing
 """
 
 import json
+import logging
 import re
-from datetime import datetime
-from typing import List, Dict, Optional
+import sqlite3
+from datetime import datetime, timezone
+from typing import List, Dict, Optional, Tuple
 
 from actor import Actor, current_actor
+
+logger = logging.getLogger(__name__)
 
 
 def _starter_for(transfer_data: Dict) -> Actor:
@@ -26,6 +30,10 @@ def _starter_for(transfer_data: Dict) -> Actor:
     if isinstance(explicit, Actor):
         return explicit
     return current_actor()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
 # Backstop for a pathological log (a sync spanning tens of thousands of files).
@@ -56,11 +64,14 @@ class Transfer:
     def __init__(self, db_manager):
         self.db = db_manager
         self._list_columns = None
+        #: Which sync a copy is for, and whether it is a practice one. Kept here so a
+        #: log line never has to ask the database (`whose`).
+        self._whose: Dict[str, Tuple[Optional[str], bool]] = {}
     
     def create(self, transfer_data: Dict) -> str:
         """Create a new transfer record"""
-        print(f"📝 Creating transfer record for {transfer_data['transfer_id']}")
-        print(f"📝 Transfer data: {transfer_data}")
+        logger.debug(f"Creating transfer record for {transfer_data['transfer_id']}")
+        logger.debug(f"Transfer data: {transfer_data}")
         
         # Parse metadata from folder and season names
         parsed_data = self._parse_metadata(
@@ -69,7 +80,7 @@ class Transfer:
             transfer_data.get('media_type', '')
         )
         
-        print(f"📝 Parsed metadata: {parsed_data}")
+        logger.debug(f"Parsed metadata: {parsed_data}")
 
         starter = _starter_for(transfer_data)
 
@@ -83,8 +94,8 @@ class Transfer:
                         is_simulation, simulation_bwlimit,
                         explore_files_from, explore_mode, explore_plan_id,
                         started_by_kind, started_by_name, started_by_account_id,
-                        sync_run_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        sync_run_id, queued_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (
                     transfer_data['transfer_id'],
                     transfer_data['media_type'],
@@ -117,14 +128,15 @@ class Transfer:
                     # The sync engine's run that owns this transfer, so its
                     # pipeline can be found from the transfer and back.
                     transfer_data.get('sync_run_id'),
+                    _now() if transfer_data.get('status') == 'queued' else None,
                 ))
                 conn.commit()
-                print(f"✅ Transfer record created successfully for {transfer_data['transfer_id']}")
+                self._whose[transfer_data['transfer_id']] = (
+                    transfer_data.get('sync_run_id'), bool(transfer_data.get('is_simulation')))
+                logger.info(f"Transfer record created successfully for {transfer_data['transfer_id']}")
                 return transfer_data['transfer_id']
         except Exception as e:
-            print(f"❌ Error creating transfer record: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error creating transfer record: {e}")
             raise
     
     def update(self, transfer_id: str, updates: Dict) -> bool:
@@ -141,7 +153,12 @@ class Transfer:
         
         # Build dynamic update query
         set_clause = ', '.join([f"{key} = ?" for key in updates.keys()])
-        values = list(updates.values()) + [transfer_id]
+        values = list(updates.values())
+        if updates.get('status') == 'queued':
+            # It joins the queue now, unless it is in it: another reason is no new wait.
+            set_clause += ", queued_at = CASE WHEN status = 'queued' THEN queued_at ELSE ? END"
+            values.append(_now())
+        values.append(transfer_id)
         
         with self.db.get_connection() as conn:
             cursor = conn.execute(f'''
@@ -149,8 +166,32 @@ class Transfer:
                 WHERE transfer_id = ?
             ''', values)
             conn.commit()
+            if 'sync_run_id' in updates or 'is_simulation' in updates:
+                self._whose.pop(transfer_id, None)
             return cursor.rowcount > 0
-    
+
+    def whose(self, transfer_id: str) -> Tuple[Optional[str], bool]:
+        """
+        (its sync, whether it is a practice copy), for the label of a log line.
+
+        From memory, or else one very short question: a copy never waits for a busy
+        database only to name itself. Not known now: (None, False), and asked again.
+        """
+        if transfer_id not in self._whose:
+            try:
+                conn = sqlite3.connect(self.db.db_path, timeout=0.05)
+                try:
+                    row = conn.execute('SELECT sync_run_id, is_simulation FROM transfers '
+                                       'WHERE transfer_id = ?', (transfer_id,)).fetchone()
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                return None, False
+            if row is None:
+                return None, False
+            self._whose[transfer_id] = (row[0], bool(row[1]))
+        return self._whose[transfer_id]
+
     def get(self, transfer_id: str) -> Optional[Dict]:
         """Get transfer by ID"""
         with self.db.get_connection() as conn:
@@ -458,7 +499,7 @@ class Transfer:
 
                 deleted_count = cursor.rowcount or 0
                 total_deleted += deleted_count
-                print(f"🧹 Cleaned up {deleted_count} duplicate transfers for path: {dest_path} (kept id {keep_id})")
+                logger.info(f"Cleaned up {deleted_count} duplicate transfers for path: {dest_path} (kept id {keep_id})")
 
             conn.commit()
             return total_deleted

@@ -6,8 +6,10 @@ Handles webhook receivers for Radarr/Sonarr and webhook management
 
 import logging
 from datetime import datetime
+from functools import wraps
 from flask import Blueprint, jsonify, request, Response, g
 import json
+import telemetry
 from activity_log import record, record_failure
 from actor import AUTO_WEBHOOK_RENAME, webhook_actor
 from auth import require_auth
@@ -91,6 +93,41 @@ def notification_catalog():
 
 # ===== WEBHOOK RECEIVER ENDPOINTS =====
 
+def _recorded(source):
+    """One record for each webhook that got past the gate: what it was, what became of it."""
+    def wrap(receiver):
+        @wraps(receiver)
+        def run():
+            answer = receiver()
+            try:
+                _say_received(source, *(answer if isinstance(answer, tuple) else (answer, 200)))
+            except Exception:  # noqa: BLE001 - the webhook has been handled either way
+                logger.exception('Could not write down what became of a webhook')
+            return answer
+        return run
+    return wrap
+
+
+def _say_received(source, response, status):
+    said = response.get_json(silent=True) or {}
+    sent = request.get_json(silent=True)
+    sent = sent if isinstance(sent, dict) else {}
+    # A rename's answer has its own shape: what was done is in `result`.
+    result = said.get('result') if isinstance(said.get('result'), dict) else {}
+    good = status < 400 and said.get('status') == 'success'
+    ignored = bool(said.get('ignored'))
+    telemetry.event(
+        logger, 'webhook.received', f"{source.title()} sent {sent.get('eventType') or 'something'}",
+        telemetry.FAILED if not good else telemetry.SKIPPED if ignored else telemetry.OK,
+        reason=(None if good and not ignored else said.get('message') or result.get('message')
+                or f'Answer {status}'),
+        trace=said.get('run_id'), job=said.get('notification_id') or result.get('notification_id'),
+        facts={'source': source, 'event_type': sent.get('eventType'), 'answer': status,
+               'path': request.path, 'test': bool(said.get('is_test')),
+               'upgrade': sent.get('isUpgrade'), 'auto_sync': said.get('auto_sync'),
+               'run_id': said.get('run_id'), 'said': said.get('message')})
+
+
 #: The one Sonarr / Radarr event that means "a file was imported": On Import
 #: and On Upgrade both arrive as `Download`. Test and Rename are handled before
 #: this is asked; every other event is recorded and starts nothing.
@@ -111,7 +148,7 @@ def _not_a_download(event_type, title, media_type):
     if event_type in SYNC_EVENT_TYPES:
         return None
     shown = event_type or 'no event type'
-    print(f"↩️  {media_type} webhook with event {shown!r} for {title or 'an unknown title'} "
+    logger.info(f"{media_type} webhook with event {shown!r} for {title or 'an unknown title'} "
           f"— recorded, nothing synced")
     record(
         'notification.ignored',
@@ -131,6 +168,7 @@ def _not_a_download(event_type, title, media_type):
 
 @webhooks_bp.route('/webhook/movies', methods=['POST'])
 @require_webhook_auth
+@_recorded('radarr')
 def api_webhook_movies_receiver():
     """Webhook receiver endpoint for movie notifications from Radarr"""
     # Nobody signs in to a webhook. Naming the actor for the whole
@@ -140,7 +178,7 @@ def api_webhook_movies_receiver():
     g.current_actor = webhook_actor('movies')
 
     try:
-        print("🎬 Webhook received")
+        logger.info("Webhook received")
         
         # Validate content type
         if not request.is_json:
@@ -150,7 +188,7 @@ def api_webhook_movies_receiver():
         if not webhook_data:
             return jsonify({"status": "error", "message": "Empty JSON payload"}), 400
         
-        print(f"🎬 Webhook data received: {webhook_data.get('movie', {}).get('title', 'Unknown')}")
+        logger.debug(f"Webhook data received: {webhook_data.get('movie', {}).get('title', 'Unknown')}")
         
         # Check if this is a TEST notification first
         movie = webhook_data.get('movie', {})
@@ -165,7 +203,7 @@ def api_webhook_movies_receiver():
         )
         
         if is_test:
-            print("🧪 TEST webhook received - webhook connectivity verified")
+            logger.info("TEST webhook received - webhook connectivity verified")
             # Emit toast notification via WebSocket
             emit_socketio_event(
                 'test_webhook_received',
@@ -188,10 +226,11 @@ def api_webhook_movies_receiver():
         # no film rename replay (no film here has ever needed one), and read as
         # a download it would have synced the film again.
         if event_type == 'Rename':
-            print(f"📝 Movie RENAME notification for {title} — not replayed, nothing synced")
+            logger.info(f"Movie RENAME notification for {title} — not replayed, nothing synced")
             return jsonify({
                 "status": "success",
                 "event_type": "Rename",
+                "ignored": True,
                 "message": "Film renames are not replayed here; nothing was synced",
             })
 
@@ -242,7 +281,7 @@ def api_webhook_movies_receiver():
         result = _submit_webhook('radarr_webhook', 'radarr', 'radarr_webhook', 'movies',
                                  notification_id, auto_sync_enabled)
         if auto_sync_enabled:
-            print(f"🎬 Auto-sync enabled: {result.message}")
+            logger.info(f"Auto-sync enabled: {result.message}")
             return jsonify({
                 "status": "success" if result.ok else "warning",
                 "message": (f"Webhook received. {result.message}" if result.ok
@@ -252,7 +291,7 @@ def api_webhook_movies_receiver():
                 "run_id": result.run_id,
             })
         else:
-            print("🎬 Auto-sync disabled, holding notification for manual sync")
+            logger.info("Auto-sync disabled, holding notification for manual sync")
             return jsonify({
                 "status": "success",
                 "message": f"Webhook received for {parsed_data['title']}. Manual sync required.",
@@ -262,9 +301,7 @@ def api_webhook_movies_receiver():
             })
         
     except Exception as e:
-        print(f"❌ Error processing webhook: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error processing webhook: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to process webhook: {str(e)}"
@@ -273,6 +310,7 @@ def api_webhook_movies_receiver():
 
 @webhooks_bp.route('/webhook/series', methods=['POST'])
 @require_webhook_auth
+@_recorded('sonarr')
 def api_webhook_series_receiver():
     """Webhook receiver endpoint for series notifications from Sonarr"""
     # Nobody signs in to a webhook. Naming the actor for the whole
@@ -282,7 +320,7 @@ def api_webhook_series_receiver():
     g.current_actor = webhook_actor('series')
 
     try:
-        print("📺 Series webhook received")
+        logger.debug("Series webhook received")
         
         # Validate content type
         if not request.is_json:
@@ -292,7 +330,7 @@ def api_webhook_series_receiver():
         if not webhook_data:
             return jsonify({"status": "error", "message": "Empty JSON payload"}), 400
         
-        print(f"📺 Series webhook data received: {webhook_data.get('series', {}).get('title', 'Unknown')}")
+        logger.debug(f"Series webhook data received: {webhook_data.get('series', {}).get('title', 'Unknown')}")
         
         # Check if this is a TEST notification first
         series = webhook_data.get('series', {})
@@ -307,7 +345,7 @@ def api_webhook_series_receiver():
         )
         
         if is_test:
-            print("🧪 TEST series webhook received - webhook connectivity verified")
+            logger.info("TEST series webhook received - webhook connectivity verified")
             emit_socketio_event(
                 'test_webhook_received',
                 {
@@ -327,7 +365,7 @@ def api_webhook_series_receiver():
         
         # Check if this is a RENAME event
         if event_type == 'Rename':
-            print(f"📝 Series RENAME webhook received for {title}")
+            logger.info(f"Series RENAME webhook received for {title}")
             if rename_service:
                 # A rename arrives on the series/anime endpoint but is its own
                 # kind of automated work, with its own failure modes. Naming it
@@ -341,7 +379,7 @@ def api_webhook_series_receiver():
                     "result": result
                 }), 200 if success else 400
             else:
-                print("⚠️  Rename service not initialized, skipping rename webhook")
+                logger.warning("Rename service not initialized, skipping rename webhook")
                 return jsonify({
                     "status": "error",
                     "message": "Rename service not initialized"
@@ -391,7 +429,7 @@ def api_webhook_series_receiver():
         result = _submit_webhook('sonarr_webhook', 'sonarr', 'sonarr_webhook', 'tvshows',
                                  notification_id, auto_sync_enabled)
         if auto_sync_enabled:
-            print(f"📺 Series auto-sync: {result.message}")
+            logger.info(f"Series auto-sync: {result.message}")
             return jsonify({
                 "status": "success" if result.ok else "warning",
                 "message": f"Series webhook received for {parsed_data['series_title']} Season {parsed_data.get('season_number', 'Unknown')}. {result.message}",
@@ -400,7 +438,7 @@ def api_webhook_series_receiver():
                 "run_id": result.run_id,
             })
         else:
-            print("📺 Series auto-sync disabled, holding notification for manual sync")
+            logger.info("Series auto-sync disabled, holding notification for manual sync")
             return jsonify({
                 "status": "success",
                 "message": f"Series webhook received for {parsed_data['series_title']} Season {parsed_data.get('season_number', 'Unknown')}. Manual sync required.",
@@ -410,9 +448,7 @@ def api_webhook_series_receiver():
             })
         
     except Exception as e:
-        print(f"❌ Error processing series webhook: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error processing series webhook: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to process series webhook: {str(e)}"
@@ -421,6 +457,7 @@ def api_webhook_series_receiver():
 
 @webhooks_bp.route('/webhook/anime', methods=['POST'])
 @require_webhook_auth
+@_recorded('sonarr')
 def api_webhook_anime_receiver():
     """Webhook receiver endpoint for anime notifications from Sonarr"""
     # Nobody signs in to a webhook. Naming the actor for the whole
@@ -430,7 +467,7 @@ def api_webhook_anime_receiver():
     g.current_actor = webhook_actor('anime')
 
     try:
-        print("🍙 Anime webhook received")
+        logger.debug("Anime webhook received")
         
         # Validate content type
         if not request.is_json:
@@ -440,7 +477,7 @@ def api_webhook_anime_receiver():
         if not webhook_data:
             return jsonify({"status": "error", "message": "Empty JSON payload"}), 400
         
-        print(f"🍙 Anime webhook data received: {webhook_data.get('series', {}).get('title', 'Unknown')}")
+        logger.debug(f"Anime webhook data received: {webhook_data.get('series', {}).get('title', 'Unknown')}")
         
         # Check if this is a TEST notification first
         series = webhook_data.get('series', {})
@@ -455,7 +492,7 @@ def api_webhook_anime_receiver():
         )
         
         if is_test:
-            print("🧪 TEST anime webhook received - webhook connectivity verified")
+            logger.info("TEST anime webhook received - webhook connectivity verified")
             emit_socketio_event(
                 'test_webhook_received',
                 {
@@ -475,7 +512,7 @@ def api_webhook_anime_receiver():
         
         # Check if this is a RENAME event
         if event_type == 'Rename':
-            print(f"📝 Anime RENAME webhook received for {title}")
+            logger.info(f"Anime RENAME webhook received for {title}")
             if rename_service:
                 # A rename arrives on the series/anime endpoint but is its own
                 # kind of automated work, with its own failure modes. Naming it
@@ -489,7 +526,7 @@ def api_webhook_anime_receiver():
                     "result": result
                 }), 200 if success else 400
             else:
-                print("⚠️  Rename service not initialized, skipping rename webhook")
+                logger.warning("Rename service not initialized, skipping rename webhook")
                 return jsonify({
                     "status": "error",
                     "message": "Rename service not initialized"
@@ -539,7 +576,7 @@ def api_webhook_anime_receiver():
         result = _submit_webhook('sonarr_webhook', 'sonarr', 'sonarr_webhook', 'anime',
                                  notification_id, auto_sync_enabled)
         if auto_sync_enabled:
-            print(f"🍙 Anime auto-sync: {result.message}")
+            logger.info(f"Anime auto-sync: {result.message}")
             return jsonify({
                 "status": "success" if result.ok else "warning",
                 "message": f"Anime webhook received for {parsed_data['series_title']} Season {parsed_data.get('season_number', 'Unknown')}. {result.message}",
@@ -548,7 +585,7 @@ def api_webhook_anime_receiver():
                 "run_id": result.run_id,
             })
         else:
-            print("🍙 Anime auto-sync disabled, holding notification for manual sync")
+            logger.info("Anime auto-sync disabled, holding notification for manual sync")
             return jsonify({
                 "status": "success",
                 "message": f"Anime webhook received for {parsed_data['series_title']} Season {parsed_data.get('season_number', 'Unknown')}. Manual sync required.",
@@ -558,9 +595,7 @@ def api_webhook_anime_receiver():
             })
         
     except Exception as e:
-        print(f"❌ Error processing anime webhook: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error processing anime webhook: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to process anime webhook: {str(e)}"
@@ -613,7 +648,7 @@ def api_webhook_notifications():
         })
         
     except Exception as e:
-        print(f"❌ Error getting webhook notifications: {e}")
+        logger.error(f"Error getting webhook notifications: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to get notifications: {str(e)}"
@@ -657,7 +692,7 @@ def api_bulk_delete_notifications():
             "message": f"Deleted {deleted} notification{'s' if deleted != 1 else ''}",
         })
     except Exception as e:
-        print(f"❌ Error bulk deleting notifications: {e}")
+        logger.error(f"Error bulk deleting notifications: {e}")
         return jsonify({"status": "error", "message": f"Failed to delete notifications: {str(e)}"}), 500
 
 
@@ -686,7 +721,7 @@ def api_webhook_notification_details(notification_id):
         return jsonify({"status": "error", "message": "Notification not found"}), 404
         
     except Exception as e:
-        print(f"❌ Error getting notification details: {e}")
+        logger.error(f"Error getting notification details: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to get notification details: {str(e)}"
@@ -731,7 +766,7 @@ def api_webhook_notification_json(notification_id):
         )
         
     except Exception as e:
-        print(f"❌ Error getting webhook JSON: {e}")
+        logger.error(f"Error getting webhook JSON: {e}")
         return Response(
             json.dumps({"error": f"Failed to get webhook JSON: {str(e)}"}, indent=2),
             mimetype='application/json',
@@ -765,7 +800,7 @@ def api_webhook_sync(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error triggering webhook sync: {e}")
+        logger.error(f"Error triggering webhook sync: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to trigger sync: {str(e)}"
@@ -796,7 +831,7 @@ def api_series_webhook_sync(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error triggering series webhook sync: {e}")
+        logger.error(f"Error triggering series webhook sync: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to trigger series sync: {str(e)}"
@@ -854,9 +889,7 @@ def api_series_webhook_sync_batch():
         }), (200 if success else 400)
 
     except Exception as e:
-        print(f"❌ Error in batch webhook sync: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error in batch webhook sync: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to start batch sync: {str(e)}"
@@ -887,7 +920,7 @@ def api_anime_webhook_sync(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error triggering anime webhook sync: {e}")
+        logger.error(f"Error triggering anime webhook sync: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to trigger anime sync: {str(e)}"
@@ -917,7 +950,7 @@ def api_series_webhook_delete_notification(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error deleting series notification: {e}")
+        logger.error(f"Error deleting series notification: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to delete series notification: {str(e)}"
@@ -945,7 +978,7 @@ def api_anime_webhook_delete_notification(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error deleting anime notification: {e}")
+        logger.error(f"Error deleting anime notification: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to delete anime notification: {str(e)}"
@@ -973,7 +1006,7 @@ def api_webhook_delete_notification(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error deleting notification: {e}")
+        logger.error(f"Error deleting notification: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to delete notification: {str(e)}"
@@ -1004,7 +1037,7 @@ def api_webhook_mark_notification_complete(notification_id):
         })
         
         if success:
-            print(f"✅ Movie notification {notification_id} manually marked as complete")
+            logger.info(f"Movie notification {notification_id} manually marked as complete")
             record('notification.complete', f"Marked the movie notification {notification_id} complete",
                    target_type='notification', target_id=notification_id)
             return jsonify({
@@ -1018,7 +1051,7 @@ def api_webhook_mark_notification_complete(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error marking movie notification as complete: {e}")
+        logger.error(f"Error marking movie notification as complete: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to mark notification as complete: {str(e)}"
@@ -1048,7 +1081,7 @@ def api_series_webhook_mark_notification_complete(notification_id):
         
         if success:
             series_title = notification.get('series_title', 'Unknown')
-            print(f"✅ Series notification {notification_id} ({series_title}) manually marked as complete")
+            logger.info(f"Series notification {notification_id} ({series_title}) manually marked as complete")
             record('notification.complete', f"Marked the series notification {notification_id} complete",
                    target_type='notification', target_id=notification_id)
             return jsonify({
@@ -1062,7 +1095,7 @@ def api_series_webhook_mark_notification_complete(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error marking series notification as complete: {e}")
+        logger.error(f"Error marking series notification as complete: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to mark series notification as complete: {str(e)}"
@@ -1092,7 +1125,7 @@ def api_anime_webhook_mark_notification_complete(notification_id):
         
         if success:
             series_title = notification.get('series_title', 'Unknown')
-            print(f"✅ Anime notification {notification_id} ({series_title}) manually marked as complete")
+            logger.info(f"Anime notification {notification_id} ({series_title}) manually marked as complete")
             record('notification.complete', f"Marked the anime notification {notification_id} complete",
                    target_type='notification', target_id=notification_id)
             return jsonify({
@@ -1106,7 +1139,7 @@ def api_anime_webhook_mark_notification_complete(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error marking anime notification as complete: {e}")
+        logger.error(f"Error marking anime notification as complete: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to mark anime notification as complete: {str(e)}"
@@ -1170,7 +1203,7 @@ def api_webhook_settings():
                    target_type='setting', target_id='webhook',
                    detail={'keys': sorted(saved)})
             for key, value in saved.items():
-                print(f"⚙️  {key} updated (DB): {value}")
+                logger.info(f"{key} updated (DB): {value}")
             
             return jsonify({
                 "status": "success",
@@ -1178,7 +1211,7 @@ def api_webhook_settings():
             })
             
         except Exception as e:
-            print(f"❌ Error updating webhook settings: {e}")
+            logger.error(f"Error updating webhook settings: {e}")
             return jsonify({
                 "status": "error",
                 "message": f"Failed to update settings: {str(e)}"
@@ -1209,7 +1242,7 @@ def api_webhook_dry_run(notification_id):
                 "message": "Notification not found"
             }), 404
         
-        print(f"🔍 Manual dry-run requested for movie: {notification['title']}")
+        logger.info(f"Manual dry-run requested for movie: {notification['title']}")
         
         # Get source path
         source_path = notification['folder_path']
@@ -1229,8 +1262,8 @@ def api_webhook_dry_run(notification_id):
                 "message": str(e)
             }), 400
         
-        print(f"📁 Source: {source_path}")
-        print(f"📁 Dest: {dest_path}")
+        logger.debug(f"Source: {source_path}")
+        logger.debug(f"Dest: {dest_path}")
         
         # Perform dry-run using transfer service
         dry_run_result = transfer_coordinator.transfer_service.perform_dry_run_rsync(
@@ -1239,7 +1272,7 @@ def api_webhook_dry_run(notification_id):
             media_type='movies',
         )
         
-        print(f"✅ Dry-run completed: {dry_run_result.get('safe_to_sync', False)}")
+        logger.info(f"Dry-run completed: {dry_run_result.get('safe_to_sync', False)}")
         
         return jsonify({
             "status": "success",
@@ -1247,9 +1280,7 @@ def api_webhook_dry_run(notification_id):
         })
         
     except Exception as e:
-        print(f"❌ Error performing dry-run: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error performing dry-run: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to perform dry-run: {str(e)}"
@@ -1270,7 +1301,7 @@ def api_series_webhook_dry_run(notification_id):
                 "message": "Series notification not found"
             }), 404
         
-        print(f"🔍 Manual dry-run requested for series: {notification['series_title']} Season {notification.get('season_number', 'Unknown')}")
+        logger.info(f"Manual dry-run requested for series: {notification['series_title']} Season {notification.get('season_number', 'Unknown')}")
         
         # Extract paths
         media_type = notification['media_type']
@@ -1284,16 +1315,16 @@ def api_series_webhook_dry_run(notification_id):
             # PRIMARY: Use the actual season path from webhook notification
             # This is extracted from the episode file path and represents the real folder on disk
             source_path = season_path
-            print(f"📁 Using actual season_path from webhook: {source_path}")
+            logger.info(f"Using actual season_path from webhook: {source_path}")
         elif series_path and season_number is not None:
             # FALLBACK: Reconstruct season path if season_path is not available
             # This is a fallback only, assumes Sonarr's standard "Season XX" format
             source_path = f"{series_path.rstrip('/')}/Season {season_number:02d}"
-            print(f"⚠️  season_path not in notification, reconstructed: {source_path}")
+            logger.warning(f"season_path not in notification, reconstructed: {source_path}")
         elif series_path:
             # Whole series sync (rare case, no season specified)
             source_path = series_path
-            print(f"📁 Using series_path for whole series sync: {source_path}")
+            logger.info(f"Using series_path for whole series sync: {source_path}")
         else:
             return jsonify({
                 "status": "error",
@@ -1310,8 +1341,8 @@ def api_series_webhook_dry_run(notification_id):
                 "message": str(e)
             }), 400
         
-        print(f"📁 Source: {source_path}")
-        print(f"📁 Dest: {dest_path}")
+        logger.debug(f"Source: {source_path}")
+        logger.debug(f"Dest: {dest_path}")
         
         # Perform dry-run using transfer service
         dry_run_result = transfer_coordinator.transfer_service.perform_dry_run_rsync(
@@ -1320,7 +1351,7 @@ def api_series_webhook_dry_run(notification_id):
             media_type=media_type,
         )
         
-        print(f"✅ Dry-run completed: {dry_run_result.get('safe_to_sync', False)}")
+        logger.info(f"Dry-run completed: {dry_run_result.get('safe_to_sync', False)}")
         
         return jsonify({
             "status": "success",
@@ -1328,9 +1359,7 @@ def api_series_webhook_dry_run(notification_id):
         })
         
     except Exception as e:
-        print(f"❌ Error performing series dry-run: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception(f"Error performing series dry-run: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to perform dry-run: {str(e)}"
@@ -1374,7 +1403,7 @@ def api_rename_notifications():
         })
         
     except Exception as e:
-        print(f"❌ Error getting rename notifications: {e}")
+        logger.error(f"Error getting rename notifications: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to get rename notifications: {str(e)}"
@@ -1406,7 +1435,7 @@ def api_rename_notification_details(notification_id):
         })
         
     except Exception as e:
-        print(f"❌ Error getting rename notification details: {e}")
+        logger.error(f"Error getting rename notification details: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to get rename notification details: {str(e)}"
@@ -1452,7 +1481,7 @@ def api_rename_notification_json(notification_id):
         )
         
     except Exception as e:
-        print(f"❌ Error getting rename webhook JSON: {e}")
+        logger.error(f"Error getting rename webhook JSON: {e}")
         return Response(
             json.dumps({"error": f"Failed to get rename webhook JSON: {str(e)}"}, indent=2),
             mimetype='application/json',
@@ -1487,7 +1516,7 @@ def api_rename_notification_delete(notification_id):
             }), 400
             
     except Exception as e:
-        print(f"❌ Error deleting rename notification: {e}")
+        logger.error(f"Error deleting rename notification: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to delete rename notification: {str(e)}"
@@ -1525,7 +1554,7 @@ def api_rename_notification_verify(notification_id):
         }), 200 if success else 400
 
     except Exception as e:
-        print(f"❌ Error verifying rename notification: {e}")
+        logger.error(f"Error verifying rename notification: {e}")
         return jsonify({
             "status": "error",
             "message": f"Failed to verify rename notification: {str(e)}"

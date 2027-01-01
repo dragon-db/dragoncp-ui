@@ -22,6 +22,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from activity_log import record, record_failure, record_refusal
 from env_flags import test_mode_enabled
+import telemetry
+from telemetry import carry
 from services.seerr.arrivals import arrivals_for, sqlite_time
 from services.seerr.titles import TitleCache, from_seerr
 from services.seerr.views import (
@@ -60,7 +62,27 @@ ISSUE_FILTERS = ('open', 'resolved', 'all')
 MAX_MESSAGE = 2000
 
 #: Which tab a webhook concerns, from Seerr's notification type.
+_REQUEST_EVENTS = ('MEDIA_PENDING', 'MEDIA_APPROVED', 'MEDIA_AUTO_APPROVED', 'MEDIA_AVAILABLE',
+                   'MEDIA_DECLINED', 'MEDIA_FAILED', 'MEDIA_AUTO_REQUESTED')
 _ISSUE_EVENTS = ('ISSUE_CREATED', 'ISSUE_COMMENT', 'ISSUE_RESOLVED', 'ISSUE_REOPENED')
+
+
+def _say_received(status: int, refused: Optional[str], kind_name: str) -> None:
+    """
+    What Seerr sent, by kind only: who asked for what is Seerr's business. One that was
+    refused is only counted, because anyone who finds the address can send it.
+    """
+    facts = {'source': 'seerr', 'answer': status}
+    if status != 200:
+        telemetry.tally('webhook.received', 'seerr', telemetry.SKIPPED, facts=facts,
+                        reason=refused, code='login_refused' if status == 401 else None)
+        return
+    known = kind_name in (*_REQUEST_EVENTS, *_ISSUE_EVENTS, 'TEST_NOTIFICATION')
+    about = ('test' if kind_name == 'TEST_NOTIFICATION' else
+             'issue' if kind_name in _ISSUE_EVENTS else 'request')
+    telemetry.event(log, 'webhook.received', f'Seerr sent news about a {about}', service='seerr',
+                    facts={**facts, 'event_type': kind_name if known else 'other',
+                           'about': about})
 
 
 def _default_connectors():
@@ -204,7 +226,7 @@ class SeerrService:
             return key, from_seerr(key[0], answer.data) if answer.ok else None
 
         with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
-            for key, row in pool.map(look, wanted):
+            for key, row in pool.map(carry(look), wanted):
                 if row is not None:
                     try:
                         known[key] = self.titles.put(key[0], key[1], row)
@@ -245,7 +267,7 @@ class SeerrService:
                 wanted.append(jid)
         if wanted:
             with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
-                for jid, counts in zip(wanted, pool.map(jellyfin.episode_counts, wanted)):
+                for jid, counts in zip(wanted, pool.map(carry(jellyfin.episode_counts), wanted)):
                     self._episodes[jid] = (now, counts)
                     found[jid] = counts
         return found
@@ -645,17 +667,22 @@ class SeerrService:
     def webhook(self, authorization: str, payload: Any) -> Tuple[int, Dict[str, Any]]:
         """Seerr saying something changed. Only the password is checked; the
         body is a hint about which tab to refresh, never trusted beyond that."""
+        status, body, kind_name = self._webhook(authorization, payload)
+        _say_received(status, body.get('error'), kind_name)
+        return status, body
+
+    def _webhook(self, authorization: str, payload: Any) -> Tuple[int, Dict[str, Any], str]:
         adapter = self.adapter()
         if adapter is None:
-            return 403, {'ok': False, 'error': 'Seerr is off in DragonCP'}
+            return 403, {'ok': False, 'error': 'Seerr is off in DragonCP'}, ''
         secret = adapter.webhook_secret()
         if not secret:
-            return 403, {'ok': False, 'error': 'No webhook password is set in DragonCP'}
+            return 403, {'ok': False, 'error': 'No webhook password is set in DragonCP'}, ''
         given = (authorization or '').strip()
         if given.lower().startswith('bearer '):
             given = given[7:].strip()
         if not hmac.compare_digest(given.encode('utf-8'), secret.encode('utf-8')):
-            return 401, {'ok': False, 'error': 'Wrong webhook password'}
+            return 401, {'ok': False, 'error': 'Wrong webhook password'}, ''
         kind_name = ''
         if isinstance(payload, dict):
             kind_name = str(payload.get('notification_type') or '').strip().upper()[:40]
@@ -666,7 +693,7 @@ class SeerrService:
             self._changed('issue')
         else:
             self._changed('request')
-        return 200, {'ok': True}
+        return 200, {'ok': True}, kind_name
 
     # ----------------------------------------------------------- scheduler
 

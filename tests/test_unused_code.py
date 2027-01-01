@@ -20,15 +20,15 @@ PASSIVE = {'property', 'cached_property', 'staticmethod', 'classmethod', 'contex
 
 #: Used by the tests only, to look at or clear what the app keeps to itself.
 FOR_TESTS = {'_reset_sessions', 'StaticInventory', 'backup_rels', 'clear_cache', 'count_all',
-             'current_config', 'failure_count', 'is_editable', 'is_human', 'set_enabled',
-             'upsert_season'}
+             'current_config', 'failure_count', 'is_editable', 'is_human', 'knows_file',
+             'set_enabled', 'upsert_season'}
 #: The full list of values a column can hold; the store writes these two by a query.
 VALUES = {'PRESENCE_ARR_ONLY', 'PRESENCE_GONE'}
 ALLOWED = FOR_TESTS | VALUES
 
 
 def _app_files():
-    folders = ('models', 'routes', 'services', 'scripts')
+    folders = ('models', 'routes', 'services', 'scripts', 'telemetry')
     return sorted(ROOT.glob('*.py')) + [
         path for folder in folders for path in sorted((ROOT / folder).rglob('*.py'))]
 

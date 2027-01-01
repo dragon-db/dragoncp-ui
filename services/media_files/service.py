@@ -60,6 +60,7 @@ from services.explore.identity import parse_absolute_number
 from services.local_library import VIDEO_EXTENSIONS, LocalLibrary, year_of
 from services.media_files.fingerprint import read_file, stamp_of
 from services.media_titles import without_year
+from telemetry import carry, job_ended
 import timeutil
 
 log = logging.getLogger('dragoncp.media_files')
@@ -758,7 +759,7 @@ class MediaFilesService:
             self._stop.clear()
             self._status = {'running': True, 'phase': 'listing', 'started_at': now(),
                             'started_by': actor.name, 'done': 0, 'total': 0}
-            self._thread = threading.Thread(target=self._run_index, args=(actor,),
+            self._thread = threading.Thread(target=carry(self._run_index), args=(actor,),
                                             name='media-file-index', daemon=True)
             self._thread.start()
             return True, dict(self._status)
@@ -795,7 +796,7 @@ class MediaFilesService:
             self._stop.clear()
             self._status = {'running': True, 'phase': 'listing', 'started_at': now(),
                             'started_by': actor.name, 'done': 0, 'total': 0, 'fix': job}
-            self._thread = threading.Thread(target=self._run_fix,
+            self._thread = threading.Thread(target=carry(self._run_fix),
                                             args=(actor, job, token.strip()),
                                             name='media-file-fix', daemon=True)
             self._thread.start()
@@ -840,6 +841,19 @@ class MediaFilesService:
             self._set(running=False, phase='failed', finished_at=now(), result=result,
                       error=str(exc))
         self._save_run(filled, result, ok)
+        self._say_ended('history.indexed', 'Every video file was listed', result, ok)
+
+    def _say_ended(self, name: str, message: str, result: Dict[str, Any], ok: bool) -> None:
+        status = self._status
+        why = str(status.get('error') or (result.get('fixed') or {}).get('refused') or
+                  ('Stopped by a person' if result.get('stopped') else ''))
+        job_ended(log, name, message, done=int(ok and not why), failed=int(not ok), why=why,
+                  started_at=status.get('started_at'), listed=status.get('listed'),
+                  # Numbers only: the lists hold every title.
+                  libraries={library: {key: len(value) if isinstance(value, (list, dict))
+                                       else value for key, value in outcome.items()}
+                             for library, outcome in result['libraries'].items()},
+                  fixed=result.get('fixed'))
 
     def _run_fix(self, actor: Actor, job: Dict[str, Any], token: str) -> None:
         """Check every library, record the approved finding, then check again."""
@@ -887,15 +901,13 @@ class MediaFilesService:
             if self._stop.is_set():
                 result['stopped'] = True
             self._set(running=False, phase='done', finished_at=now(), result=result, error=None)
-            log.info('Check finding %s in %s: %d recorded, %d skipped, refused=%s (by %s)',
-                     finding, media_type, outcome['done'], outcome['skipped'],
-                     outcome['refused'], actor.name)
         except Exception as exc:  # noqa: BLE001 - shown on the screen, never raised
             ok = False
             log.exception('Recording a check finding failed')
             self._set(running=False, phase='failed', finished_at=now(), result=result,
                       error=str(exc))
         self._save_run(filled, result, ok)
+        self._say_ended('history.fixed', 'A finding of the file check was recorded', result, ok)
 
     def _fix_one(self, media_type: str, finding: str, item: Any, actor: Actor) -> bool:
         """

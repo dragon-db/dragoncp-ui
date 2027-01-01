@@ -49,6 +49,7 @@ from models.sync_run import (
 from services.connectors import routing
 from services.connectors.events import SYNC_AUTO, SYNC_MANUAL
 from services.sync_engine import stages as S
+from services.sync_engine.events import EVENTS
 from services import edited_ledger
 from services.media_files import replaced_edits
 from services.sync_engine.replacements import inherit as inherit_replacements
@@ -62,6 +63,9 @@ from services.sync_engine.units import (
     unit_key as make_unit_key,
 )
 import timeutil
+
+import telemetry
+from telemetry import FAILED, OK, SKIPPED, afresh
 
 log = logging.getLogger('dragoncp.sync_engine')
 
@@ -124,6 +128,10 @@ _TRANSFER_PREFIX = {
     S.SIMULATION: 'simulation',
     S.RESTORE: 'restore',
 }
+
+#: How a stage that ended so is counted. A refused sync was left undone on purpose.
+_OUTCOMES = {S.FAILED: FAILED, S.REFUSED: SKIPPED, S.SKIPPED: SKIPPED}
+_LOG_LEVELS = {'error': logging.ERROR, 'warning': logging.WARNING}
 
 #: Kinds an automatic process starts. One a person released — Sync, Go now, a
 #: restart joining it — is a manual sync from then on, whatever opened it.
@@ -227,6 +235,17 @@ def _duration(seconds: float) -> str:
     if minutes < 90:
         return f"{minutes} min"
     return f"{seconds // 3600} h {(seconds % 3600) // 60} min"
+
+
+def _seconds_between(start: Optional[str], end: Optional[str]) -> Optional[int]:
+    first, last = timeutil.epoch(start), timeutil.epoch(end)
+    return None if first is None or last is None else max(0, round(last - first))
+
+
+def working_on_run(run: Dict[str, Any]):
+    """Everything logged inside belongs to this sync, whoever called."""
+    return telemetry.working_on(job=run['run_id'], trace=run['run_id'],
+                                rehearsal=bool(run.get('is_simulation')))
 
 
 def _actor_from_run(run: Dict[str, Any]) -> Actor:
@@ -399,10 +418,10 @@ class SyncEngine:
                 return
             self._inflight.add(run_id)
         if self._pool is None:
-            threading.Thread(target=self._run_advance_owned, args=(run_id,),
+            threading.Thread(target=afresh(self._run_advance_owned), args=(run_id,),
                              daemon=True).start()
         else:
-            self._pool.submit(self._run_advance_owned, run_id)
+            self._pool.submit(afresh(self._run_advance_owned), run_id)
 
     def _run_advance_owned(self, run_id: str) -> None:
         try:
@@ -437,12 +456,13 @@ class SyncEngine:
         if not run:
             return
         try:
-            with acting_as(_actor_from_run(run)):
+            with acting_as(_actor_from_run(run)), working_on_run(run):
                 self._advance(run_id)
         except Exception as error:  # noqa: BLE001 - a run must fail, not the engine
             log.exception('Sync run %s failed while advancing', run_id)
             self._fail_run(run_id, run.get('current_stage') or S.READY,
-                           f"Something went wrong inside the sync engine: {error}")
+                           f"Something went wrong inside the sync engine: {error}",
+                           name='run.broken')
 
     def unit_lock(self, key: str) -> threading.RLock:
         with self._locks_guard:
@@ -471,7 +491,12 @@ class SyncEngine:
             return
         with self._run_lock(run):
             current = self.store.get(run_id)
-            yield current if current and current['state'] in states else None
+            if current and current['state'] in states:
+                yield current
+                return
+            log.info('This sync moved on meanwhile, so a late answer was not used',
+                     extra={'job': run_id})
+            yield None
 
     # -------------------------------------------------------------- helpers
 
@@ -490,24 +515,49 @@ class SyncEngine:
 
     def _stage(self, run_id: str, stage: str, status: str, summary: Optional[str] = None,
                detail: Optional[Dict[str, Any]] = None, level: Optional[str] = None,
-               event: bool = True) -> None:
-        """Set a stage's outcome and write its sentence to the stage's log."""
+               event: bool = True, *, name: str = '', outcome: Optional[str] = None,
+               facts: Optional[Dict[str, Any]] = None) -> None:
+        """
+        Set a stage's outcome and write its sentence to the stage's log.
+
+        `name` is what happened, from `events.py`. The record is ok, failed or
+        skipped like the stage itself, unless `outcome` says otherwise. `facts` are
+        for the record; `detail` is shown under the stage and is a fact as well.
+        """
         self.store.set_stage(run_id, stage, status, summary, detail)
         if summary and event:
             if level is None:
                 level = {S.FAILED: 'error', S.REFUSED: 'warning',
                          S.PASSED: 'success'}.get(status, 'info')
-            self._event(run_id, stage, summary, level, detail if detail else None)
+            self._event(run_id, stage, summary, level, {**(facts or {}), **(detail or {})} or None,
+                        name=name, outcome=outcome or _OUTCOMES.get(status, OK))
         self._emit_run(run_id)
 
     def _event(self, run_id: str, stage: str, message: str, level: str = 'info',
-               data: Optional[Dict[str, Any]] = None) -> None:
-        event = self.store.add_event(run_id, stage, message, level, data)
+               data: Optional[Dict[str, Any]] = None, *, name: str = '',
+               outcome: str = OK) -> None:
+        """One line of a sync's log: for the screen, the log files and the totals."""
+        reason = message if outcome != OK else None
+        event = self.store.add_event(run_id, stage, message, level, data, event=name or None,
+                                     outcome=outcome, reason=reason)
+        log.log(_LOG_LEVELS.get(level, logging.INFO), '%s', message, stacklevel=2,
+                extra={'job': run_id, 'trace': run_id, 'event': name or None,
+                       'outcome': outcome, 'reason': reason, 'facts': data})
+        if name in EVENTS:
+            telemetry.tally(name, 'sync', outcome, reason=reason,
+                            rehearsal=lambda: self._is_practice(run_id))
         if self.socketio is not None:
             try:
                 self.socketio.emit('sync_run_event', {'run_id': run_id, 'event': event})
             except Exception:  # noqa: BLE001 - a missed socket event is not a failure
                 pass
+
+    def _is_practice(self, run_id: str) -> bool:
+        """
+        Asked of the run: the queue and a button work outside `working_on_run`. Only the
+        thread that writes records asks, so a busy database holds up no sync.
+        """
+        return bool((self.store.get(run_id) or {}).get('is_simulation'))
 
     def _emit_run(self, run_id: str) -> None:
         if self.socketio is None:
@@ -532,6 +582,59 @@ class SyncEngine:
         if state in S.TERMINAL_STATES and 'finished_at' not in fields:
             fields['finished_at'] = _now_iso()
         self._update(run_id, **fields)
+        if state in S.TERMINAL_STATES:
+            self._closing_record(run_id, **{name: fields[name] for name in (
+                'state', 'outcome_message', 'finished_at') if name in fields})
+
+    def _closing_record(self, run_id: str, **now: Any) -> None:
+        """
+        What a whole sync came to, in one record that outlives the sync itself.
+
+        The thread that writes records puts it together, a second later: the copy that
+        waits for this folder does not wait for it. `now` is what may have changed by
+        then. A sync that was refused and then started anyway ends twice, and the later
+        end replaces the first one (`once`).
+        """
+        telemetry.event_later(log, 'sync.closed', lambda: self._what_it_came_to(run_id, now),
+                              job=run_id, once=run_id, level=logging.INFO)
+
+    def _what_it_came_to(self, run_id: str, now: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        found = self.store.get(run_id)
+        if not found and not now:
+            return None
+        run = {**(found or {}), **now}
+        facts: Dict[str, Any] = {'state': run['state']}
+        ended = {S.COMPLETED: OK, S.FAILED_STATE: FAILED,
+                 S.INTERRUPTED: FAILED}.get(run['state'], SKIPPED)
+        if found:
+            stages = self.store.stages(run_id)
+            planned = (stages.get(S.SAFETY) or {}).get('detail') or {}
+            copied = (stages.get(S.TRANSFER) or {}).get('detail') or {}
+            row = (self.coordinator.transfer_model.get(run['transfer_id']) or {}
+                   if self.coordinator is not None and run.get('transfer_id') else {})
+            facts.update({
+                'kind': run['kind'], 'source': run.get('source'),
+                'media_type': run.get('media_type'), 'last_stage': run.get('current_stage'),
+                'webhooks': len(self.store.webhook_ids(run_id)),
+                'questions_to_sonarr': run.get('checks_made') or 0,
+                'videos_planned': planned.get('incoming_count'),
+                # Every kind of file. The whole copy is in `copy.ended`.
+                'files_in_last_pass': copied.get('regular_files_transferred'),
+                'old_versions_planned': planned.get('replaced_count'),
+                'old_versions_moved': ((run.get('options') or {}).get('replaced_done')
+                                       or {}).get('moved_count'),
+                'route': row.get('transport'), 'transfer_id': run.get('transfer_id'),
+                'total_seconds': _seconds_between(run.get('created_at'),
+                                                  run.get('finished_at') or _now_iso()),
+                **{f'{stage}_seconds': _seconds_between(said.get('started_at'),
+                                                        said.get('finished_at'))
+                   for stage, said in stages.items()
+                   if stage in (S.READY, S.SAFETY, S.QUEUE, S.TRANSFER)},
+            })
+        return {'message': f"Sync ended: {S.describe_state(run['state']).lower()}",
+                'outcome': ended, 'facts': facts, 'rehearsal': bool(run.get('is_simulation')),
+                'reason': None if ended == OK else run.get('outcome_message') or 'Not said',
+                'code': run['state'] if ended == SKIPPED else None}
 
     def _skip_rest(self, run_id: str, from_stage: str, reason: str) -> None:
         """Mark every stage after `from_stage` that never ran as skipped, with why."""
@@ -542,11 +645,11 @@ class SyncEngine:
                 self.store.set_stage(run_id, stage, S.SKIPPED, reason)
         self._emit_run(run_id)
 
-    def _fail_run(self, run_id: str, stage: str, message: str) -> None:
+    def _fail_run(self, run_id: str, stage: str, message: str, *, name: str) -> None:
         run = self.store.get(run_id)
         if not run or run['state'] in S.TERMINAL_STATES:
             return
-        self._stage(run_id, stage, S.FAILED, message)
+        self._stage(run_id, stage, S.FAILED, message, name=name)
         self._skip_rest(run_id, stage, 'Not reached: an earlier stage failed.')
         self._set_state(run_id, S.FAILED_STATE, stage, outcome='failed',
                         outcome_message=message)
@@ -648,6 +751,11 @@ class SyncEngine:
     # ------------------------------------------------------------------ submit
 
     def submit(self, request: SyncRequest, wait: bool = False) -> SubmitResult:
+        """See `_submit`. A practice sync is marked as one from its first line."""
+        with telemetry.working_on(rehearsal=bool(request.is_simulation)):
+            return self._submit(request, wait)
+
+    def _submit(self, request: SyncRequest, wait: bool) -> SubmitResult:
         """Put one request into the pipeline.
 
         Receive, Identify and Batch happen here, in the caller's thread, under
@@ -699,13 +807,16 @@ class SyncEngine:
             'outcome': 'failed', 'outcome_message': reason,
             'finished_at': _now_iso(), 'options': dict(request.options),
         })
-        self._stage(run_id, S.RECEIVE, S.PASSED, self._receive_note(request, None))
-        self._stage(run_id, S.IDENTIFY, S.FAILED, f"Could not work out what to sync: {reason}")
+        self._stage(run_id, S.RECEIVE, S.PASSED, self._receive_note(request, None),
+                    name='request.received')
+        self._stage(run_id, S.IDENTIFY, S.FAILED, f"Could not work out what to sync: {reason}",
+                    name='identify.failed')
         self._skip_rest(run_id, S.IDENTIFY, 'Not reached: nothing to sync was identified.')
         for table, notification_id in request.webhooks:
             self.store.attach_webhook(table, notification_id, run_id)
         self.store.update_webhooks(run_id, {'status': 'failed', 'error_message': reason},
                                    exclude_status=SETTLED_STATUSES)
+        self._closing_record(run_id)
         return SubmitResult(False, run_id, 'failed', S.FAILED_STATE, reason)
 
     def _receive_note(self, request: SyncRequest, unit: Optional[Unit]) -> str:
@@ -767,7 +878,8 @@ class SyncEngine:
             # if anything is still missing afterwards the next scan sees it.
             self._event(active['run_id'], S.BATCH,
                         'The auto-scanner also found this folder incomplete; it is '
-                        'being copied right now, so nothing new was started.')
+                        'being copied right now, so nothing new was started.',
+                        name='batch.scanner_not_needed', outcome=SKIPPED)
             return SubmitResult(True, active['run_id'], 'skipped', active['state'],
                                 f"Already copying {unit.label}")
 
@@ -791,7 +903,8 @@ class SyncEngine:
         run_id = run['run_id']
         stage = S.QUEUE if run['state'] == S.QUEUED else S.SAFETY
         reason = 'Its transfer was deleted from the transfer list before it started.'
-        self._stage(run_id, stage, S.FAILED, reason, level='warning')
+        self._stage(run_id, stage, S.FAILED, reason, level='warning',
+                    name='batch.transfer_deleted', outcome=SKIPPED)
         self._skip_rest(run_id, stage, 'Not reached: the transfer was deleted.')
         self.store.update_webhooks(run_id, {'status': 'cancelled'},
                                    exclude_status=SETTLED_STATUSES)
@@ -882,41 +995,43 @@ class SyncEngine:
 
         self._stage(run_id, S.RECEIVE, S.PASSED, self._receive_note(request, unit),
                     detail={'kind': request.kind, 'requested_by': actor.label,
-                            'webhooks': len(request.webhooks)})
+                            'webhooks': len(request.webhooks)}, name='request.received')
         mode = policy.mode(S.IDENTIFY)
         identify_text = (f"{unit.label}: {unit.source_path} → {unit.dest_path}")
         if mode == S.DIFFERENT and policy.note(S.IDENTIFY):
             identify_text += f". {policy.note(S.IDENTIFY)}"
         if unit.note:
             identify_text += f". {unit.note}"
-        self._stage(run_id, S.IDENTIFY, S.PASSED, identify_text, detail=unit.as_dict())
+        self._stage(run_id, S.IDENTIFY, S.PASSED, identify_text, detail=unit.as_dict(),
+                    name='identify.done')
 
         for table, notification_id in request.webhooks:
             self.store.attach_webhook(table, notification_id, run_id)
 
         if not policy.mergeable:
             self._stage(run_id, S.BATCH, S.SKIPPED, policy.note(S.BATCH) or
-                        'This kind of sync always stands alone.')
+                        'This kind of sync always stands alone.', name='batch.alone', outcome=OK)
         elif _request_stands_alone(request, policy):
             what = 'one file' if request.operation_type == 'file' else 'a fixed list of files'
             self._stage(run_id, S.BATCH, S.SKIPPED,
                         f"Stands alone: it copies {what} and nothing else, so it never joins "
                         f"a batch and no webhook joins it. The queue still holds it behind "
-                        f"anything writing to the same folder.")
+                        f"anything writing to the same folder.", name='batch.alone', outcome=OK)
         elif parent is not None:
             self._stage(
                 run_id, S.BATCH, S.PASSED,
                 f"Opened a follow-up batch: {parent.get('title') or 'this folder'} is "
                 f"copying right now (run {parent['run_id']}), so this waits behind it "
                 f"and runs straight after.",
-                detail={'follows_run_id': parent['run_id']})
+                detail={'follows_run_id': parent['run_id']}, name='batch.follow_up')
             self._event(parent['run_id'], S.BATCH,
-                        f"A follow-up batch was opened behind this copy (run {run_id}).")
+                        f"A follow-up batch was opened behind this copy (run {run_id}).",
+                        name='batch.followed')
         else:
             count = len(request.webhooks)
             extra = f" with {count} webhook{'s' if count != 1 else ''}" if count else ''
             self._stage(run_id, S.BATCH, S.PASSED,
-                        f"Opened a new batch for {unit.label}{extra}.")
+                        f"Opened a new batch for {unit.label}{extra}.", name='batch.opened')
 
         self._enter_ready(run_id, request, policy)
         return self.store.get(run_id)
@@ -929,18 +1044,20 @@ class SyncEngine:
                      'movies': 'movies'}.get(run.get('media_type') or '', 'this library')
             self._stage(run_id, S.READY, S.WAITING,
                         f"Automatic sync is off for {media}, so this waits for "
-                        f"someone to press Sync.")
+                        f"someone to press Sync.", name='ready.held', outcome=SKIPPED)
             self._set_state(run_id, S.HELD, S.READY)
             self._announce_held(run, media)
             return
 
         if self._ready_skipped(run, policy):
-            self._stage(run_id, S.READY, S.SKIPPED, self._ready_skip_note(run, policy))
+            self._stage(run_id, S.READY, S.SKIPPED, self._ready_skip_note(run, policy),
+                        name='ready.not_needed')
             self._set_state(run_id, S.CHECKING, S.SAFETY)
             return
 
         self._stage(run_id, S.READY, S.RUNNING,
-                    'Checking whether Sonarr can be asked about this season.')
+                    'Checking whether Sonarr can be asked about this season.',
+                    name='ready.started')
         self._set_state(run_id, S.WAITING_STATE, S.READY, next_check_at=self.clock())
         self.store.update_webhooks(run_id, {'status': 'pending'},
                                    exclude_status=SETTLED_STATUSES)
@@ -979,7 +1096,8 @@ class SyncEngine:
         if request.kind == S.AUTO_SCANNER:
             self._event(run_id, S.BATCH,
                         'The auto-scanner also found this folder incomplete; this batch '
-                        'already covers it, so nothing new was started.')
+                        'already covers it, so nothing new was started.',
+                        name='batch.scanner_not_needed', outcome=SKIPPED)
             return SubmitResult(True, run_id, 'skipped', open_run['state'],
                                 f"Already waiting to sync {unit.label}")
 
@@ -989,7 +1107,7 @@ class SyncEngine:
                 S.MANUAL: f"Sync request from {request.actor.label if request.actor else 'an admin'}",
                 S.RESTART: f"Restart from {request.actor.label if request.actor else 'an admin'}",
                 }.get(request.kind, 'Request')
-        self._event(run_id, S.RECEIVE, f"{what} received.")
+        self._event(run_id, S.RECEIVE, f"{what} received.", name='request.received')
         total = len(self.store.webhook_ids(run_id))
         message = f"Joined this batch ({total} webhook{'s' if total != 1 else ''} in it now)."
         # The stage's sentence follows the batch as it grows; the join itself
@@ -1016,7 +1134,7 @@ class SyncEngine:
                 message += f" The fallback wait now ends at {_hhmmss(due)}."
             self.store.update_webhooks(run_id, {'status': 'pending'},
                                        exclude_status=SETTLED_STATUSES)
-        self._event(run_id, S.BATCH, message)
+        self._event(run_id, S.BATCH, message, name='batch.joined')
 
         if request.kind in (S.MANUAL, S.RESTART):
             return self._promote(open_run, request.actor, request)
@@ -1026,7 +1144,8 @@ class SyncEngine:
             # Held because automatic sync was off when it opened; it is on now,
             # so this webhook sets the batch going rather than leaving it parked.
             self._event(run_id, S.READY,
-                        'Automatic sync is on now, so this batch starts by itself.')
+                        'Automatic sync is on now, so this batch starts by itself.',
+                        name='ready.released')
             self._enter_ready(run_id, request, S.policy(open_run['kind']))
             self.kick(run_id)
             return SubmitResult(True, run_id, 'joined', S.WAITING_STATE,
@@ -1059,7 +1178,8 @@ class SyncEngine:
             if run.get('ready_mode') == PLAYBACK_MODE:
                 # Its own mark: `go_now` may already be set from the ready check.
                 self.store.merge_options(run_id, playback_go=True)
-            self._event(run_id, S.READY, f"{who} asked for this batch to go now.")
+            self._event(run_id, S.READY, f"{who} asked for this batch to go now.",
+                        name='ready.go_now')
             if run['state'] == S.HELD:
                 self._update(run_id, state=S.WAITING_STATE)
             self.kick(run_id)
@@ -1114,7 +1234,8 @@ class SyncEngine:
 
         if run.get('go_now'):
             who = run.get('requested_by_name') or 'an admin'
-            return self._ready_passed(run_id, f"Started now: {who} pressed Go now.")
+            return self._ready_passed(run_id, f"Started now: {who} pressed Go now.",
+                                      name='ready.passed')
 
         # A kick is a request to look, not a reason to ask early. Without this,
         # every webhook joining a batch would put another question to Sonarr.
@@ -1126,7 +1247,8 @@ class SyncEngine:
             with self._still(run_id, *READY_CHECK_STATES) as current:
                 if current is None:
                     return False
-                self._stage(run_id, S.READY, S.SKIPPED, self._ready_skip_note(run, policy))
+                self._stage(run_id, S.READY, S.SKIPPED, self._ready_skip_note(run, policy),
+                            name='ready.not_needed')
                 self._set_state(run_id, S.CHECKING, S.SAFETY)
             return True
 
@@ -1138,7 +1260,8 @@ class SyncEngine:
             if now >= due:
                 waited = now - self._opened_at(run)
                 return self._ready_passed(
-                    run_id, f"The fallback wait ended after {_duration(waited)}.")
+                    run_id, f"The fallback wait ended after {_duration(waited)}.",
+                    name='ready.fallback_ended')
             self._update(run_id, next_check_at=due)
             return False
 
@@ -1195,7 +1318,8 @@ class SyncEngine:
             self._stage(run_id, S.READY, S.WAITING,
                         f"Sonarr is reachable ({message}). Waiting until "
                         f"{_hhmmss(first_ask)} so episodes arriving together can join, then "
-                        f"asking Sonarr what is still downloading.")
+                        f"asking Sonarr what is still downloading.",
+                        name='ready.sonarr_reachable')
             self._mark_webhooks_waiting(run_id, first_ask)
         return False
 
@@ -1208,13 +1332,16 @@ class SyncEngine:
             due = current.get('timer_due_at') or self.clock()
             self._update(run_id, ready_mode='timer', next_check_at=due)
             if self.clock() >= due:
-                self._event(run_id, S.READY, reason, 'warning' if alert else 'info')
-                return self._ready_passed(run_id, 'The fallback wait had already run out.')
+                self._event(run_id, S.READY, reason, 'warning' if alert else 'info',
+                            name='ready.fallback_wait')
+                return self._ready_passed(run_id, 'The fallback wait had already run out.',
+                                          name='ready.fallback_ended')
             wait = self._wait_seconds()
             self._stage(run_id, S.READY, S.WAITING,
                         f"{reason} Starts at {_hhmmss(due)} ({wait} s after the first "
                         f"webhook, plus {wait} s for each later one, never more than 15 "
-                        f"minutes).", level='warning' if alert else 'info')
+                        f"minutes).", level='warning' if alert else 'info',
+                        name='ready.fallback_wait')
             self._mark_webhooks_waiting(run_id, due)
         return False
 
@@ -1240,7 +1367,8 @@ class SyncEngine:
                     return False
                 self._event(run_id, S.READY,
                             f"Sonarr could not answer ({reason}). Finishing on the fallback "
-                            f"wait instead.", 'warning')
+                            f"wait instead.", 'warning',
+                            name='ready.sonarr_lost', outcome=FAILED)
                 return self._use_timer(current, 'Sonarr stopped answering.', alert=False)
 
         detail = answer.as_dict()
@@ -1253,7 +1381,8 @@ class SyncEngine:
             if not self._ready_passed(
                     run_id,
                     f"Nothing is still downloading. {answer.stuck} stuck in Sonarr — not "
-                    f"waited for: {stuck}.", detail=detail, level='warning'):
+                    f"waited for: {stuck}.", detail=detail, level='warning',
+                    name='ready.stuck_download'):
                 return False
             if self.alerts is not None:
                 self.alerts.stuck_download(self.store.get(run_id), answer)
@@ -1266,7 +1395,8 @@ class SyncEngine:
                     run_id,
                     f"Waited 30 minutes — syncing what is there now. Still downloading: "
                     f"{still}. Those arrive later through their own webhook or the "
-                    f"auto-scanner.", detail=detail, level='warning'):
+                    f"auto-scanner.", detail=detail, level='warning',
+                    name='ready.waited_long_enough'):
                 return False
             if self.alerts is not None:
                 self.alerts.ready_timeout(self.store.get(run_id), answer)
@@ -1285,18 +1415,18 @@ class SyncEngine:
             self._stage(run_id, S.READY, S.WAITING,
                         f"Sonarr: {answer.blocking} still downloading ({eta}). Asking again "
                         f"at {_hhmmss(next_at)}.",
-                        detail={**detail, 'downloading': downloading})
+                        detail={**detail, 'downloading': downloading}, name='ready.downloading')
             self._mark_webhooks_waiting(run_id, next_at)
         return False
 
     def _ready_passed(self, run_id: str, summary: str,
                       detail: Optional[Dict[str, Any]] = None,
-                      level: Optional[str] = None) -> bool:
+                      level: Optional[str] = None, *, name: str = 'ready.passed') -> bool:
         """On to the dry run. False when the run was cancelled or closed meanwhile."""
         with self._still(run_id, *READY_CHECK_STATES) as current:
             if current is None:
                 return False
-            self._stage(run_id, S.READY, S.PASSED, summary, detail=detail, level=level)
+            self._stage(run_id, S.READY, S.PASSED, summary, detail=detail, level=level, name=name)
             self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None)
         return True
 
@@ -1322,7 +1452,8 @@ class SyncEngine:
             options = run.get('options') or {}
 
             if mode == S.SKIP:
-                self._stage(run_id, S.SAFETY, S.SKIPPED, policy.note(S.SAFETY))
+                self._stage(run_id, S.SAFETY, S.SKIPPED, policy.note(S.SAFETY),
+                            name='safety.not_needed')
                 return self._to_queue(run)
 
             if self._hold_for_login(run):
@@ -1332,7 +1463,7 @@ class SyncEngine:
                 # A restarted rehearsal: the same sandbox files, which the media
                 # server has never seen, so a dry run against it could only fail.
                 self._stage(run_id, S.SAFETY, S.SKIPPED,
-                            S.policy(S.SIMULATION).note(S.SAFETY))
+                            S.policy(S.SIMULATION).note(S.SAFETY), name='safety.not_needed')
                 return self._to_queue(run)
 
             if run['kind'] == S.RESTART and run.get('transfer_id') and \
@@ -1343,18 +1474,20 @@ class SyncEngine:
                                 'Skipped: this retries a sync started from Explore. It '
                                 'copies the same files as before and deletes nothing, and '
                                 'Explore’s review checked them before the first try; a dry '
-                                'run of the whole folder would judge a different copy.')
+                                'run of the whole folder would judge a different copy.',
+                                name='safety.not_needed')
                     return self._to_queue(run)
 
             if run.get('operation_type') == 'file':
                 self._stage(run_id, S.SAFETY, S.SKIPPED,
                             'Skipped: one file is copied and nothing else in the folder is '
-                            'touched, so there is nothing for a dry run to plan or guard.')
+                            'touched, so there is nothing for a dry run to plan or guard.',
+                            name='safety.not_needed')
                 return self._to_queue(run)
 
             if run['kind'] in (S.EXPLORE, S.RESTORE):
                 summary = options.get('safety_summary') or policy.note(S.SAFETY)
-                self._stage(run_id, S.SAFETY, S.PASSED, summary)
+                self._stage(run_id, S.SAFETY, S.PASSED, summary, name='safety.approved_plan')
                 # An Explore plan names exactly the files it moves or writes
                 # over. Without that list, anything playing in the folder counts.
                 return self._to_queue(run, options.get('playback_files'))
@@ -1362,13 +1495,15 @@ class SyncEngine:
             transfer_service = getattr(self.coordinator, 'transfer_service', None)
             if transfer_service is None:
                 self._stage(run_id, S.SAFETY, S.SKIPPED,
-                            'No transfer service is available to run a dry run.')
+                            'No transfer service is available to run a dry run.',
+                            name='safety.not_needed')
                 return self._to_queue(run)
 
             # Anything that joins from here on may not be in what rsync lists.
             self.store.merge_options(run_id, joined_during_check=False)
             self._stage(run_id, S.SAFETY, S.RUNNING,
-                        'Dry run: asking rsync what this sync would change.')
+                        'Dry run: asking rsync what this sync would change.',
+                        name='safety.dry_run_started')
 
         # The folder is not locked while rsync works this out; what it says is
         # used below only if the sync is still waiting for it.
@@ -1464,7 +1599,8 @@ class SyncEngine:
             if run is None:
                 self._event(run_id, S.SAFETY,
                             f"The dry run answered after this sync had stopped, so its "
-                            f"answer was not used ({counts}).")
+                            f"answer was not used ({counts}).",
+                            name='safety.answer_too_late', outcome=SKIPPED)
                 return False
 
             # The plan the copy's last step carries out. Written on every pass
@@ -1477,7 +1613,7 @@ class SyncEngine:
                     self._close_in_sync(run_id, counts, detail)
                     return False
                 self._stage(run_id, S.SAFETY, S.PASSED, f"Safe to sync: {counts}.",
-                            detail=detail)
+                            detail=detail, name='safety.passed')
                 return self._to_queue(run, self._files_replaced(run, replaced, result))
 
             # Failed because the login was refused, by this dry run or by
@@ -1490,7 +1626,8 @@ class SyncEngine:
                 who = run.get('requested_by_name') or 'an admin'
                 self._stage(run_id, S.SAFETY, S.PASSED,
                             f"The safety check failed ({reason}) — {who} chose to go ahead "
-                            f"anyway. {counts}.", detail=detail, level='warning')
+                            f"anyway. {counts}.", detail=detail, level='warning',
+                            name='safety.overruled')
                 return self._to_queue(run)
 
             self._refuse(run, reason, detail)
@@ -1532,7 +1669,8 @@ class SyncEngine:
         # joins this batch.
         self._set_state(run_id, S.WAITING_STATE, S.SAFETY, ready_mode=LOGIN_MODE,
                         next_check_at=self.clock() + LOGIN_RECHECK_SECONDS)
-        self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), level='warning')
+        self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), level='warning',
+                    name='login.waiting', outcome=SKIPPED)
         self.store.update_webhooks(run_id, {'status': 'pending', 'auto_sync_scheduled_at': None},
                                    exclude_status=SETTLED_STATUSES)
         if self.alerts is not None:
@@ -1556,7 +1694,7 @@ class SyncEngine:
                 said = current and self.store.stages(run['run_id']).get(S.QUEUE)
                 if said and UNTIL_CONNECT in (said['summary'] or ''):
                     self._stage(run['run_id'], S.QUEUE, S.WAITING,
-                                'Waiting for a free transfer slot.')
+                                'Waiting for a free transfer slot.', name='queue.waits_for_slot')
 
     def _say_login_wait(self, run_id: str, event: bool = False) -> None:
         """Correct what a sync that waits for a login says, when that has changed."""
@@ -1565,7 +1703,8 @@ class SyncEngine:
                 return
             said = (self.store.stages(run_id).get(S.SAFETY) or {}).get('summary')
             if said != self._login_sentence():
-                self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), event=event)
+                self._stage(run_id, S.SAFETY, S.WAITING, self._login_sentence(), event=event,
+                            name='login.waiting', outcome=SKIPPED)
 
     def _login_step(self, run: Dict[str, Any], now: float) -> bool:
         """One look at a sync that waits for a login. True: on to the dry run."""
@@ -1579,7 +1718,7 @@ class SyncEngine:
             if current is None:
                 return False
             self._event(run_id, S.SAFETY, 'The login to the remote server is tried again. '
-                                          'Checking the folder.')
+                                          'Checking the folder.', name='login.tried_again')
             self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None, ready_mode=None)
         if self.alerts is not None:
             # Connect may have come between this sync's look and its alert.
@@ -1638,7 +1777,8 @@ class SyncEngine:
             return False  # it only adds files: nothing anyone could be watching
         if options.get('playback_override'):
             self._event(run_id, S.SAFETY,
-                        'Not asked who is watching: Go now was pressed for this sync.')
+                        'Not asked who is watching: Go now was pressed for this sync.',
+                        name='playback.not_asked', outcome=SKIPPED)
             return False
         if options.get('playback_unanswered'):
             # Said when the wait gave up; asking again would only wait again.
@@ -1658,17 +1798,19 @@ class SyncEngine:
         except Exception as error:  # noqa: BLE001 - never the reason a sync stops
             self._event(run_id, S.SAFETY,
                         f"Could not ask Jellyfin who is watching ({error}); going ahead.",
-                        'warning')
+                        'warning', name='playback.went_ahead', outcome=FAILED)
             return False
 
         what = (f"the {len(files)} file(s) this sync replaces" if files
                 else 'anything in this folder')
         if verdict.state == 'off':
             self._event(run_id, S.SAFETY,
-                        f"Not asked who is watching: {verdict.reason}.")
+                        f"Not asked who is watching: {verdict.reason}.",
+                        name='playback.not_asked', outcome=SKIPPED)
             return False
         if verdict.state == 'clear':
-            self._event(run_id, S.SAFETY, f"Jellyfin: nobody is watching {what}.")
+            self._event(run_id, S.SAFETY, f"Jellyfin: nobody is watching {what}.",
+                        name='playback.nobody')
             return False
 
         now = self.clock()
@@ -1682,7 +1824,8 @@ class SyncEngine:
         self._set_state(run_id, S.WAITING_STATE, S.SAFETY, ready_mode=PLAYBACK_MODE,
                         next_check_at=next_at)
         self._stage(run_id, S.SAFETY, S.WAITING, self._playback_sentence(verdict, next_at),
-                    detail=self._safety_detail(run_id, verdict.streams), level='warning')
+                    detail=self._safety_detail(run_id, verdict.streams), level='warning',
+                    name='playback.waiting')
         self._mark_webhooks_waiting(run_id, next_at)
         return True
 
@@ -1717,7 +1860,7 @@ class SyncEngine:
                                          playback_override=True)
                 self._event(run_id, S.SAFETY,
                             f"{who} pressed Go now: going ahead without waiting for "
-                            f"playback to end.", 'warning')
+                            f"playback to end.", 'warning', name='playback.go_now')
                 self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None,
                                 ready_mode=None)
             return True
@@ -1768,13 +1911,14 @@ class SyncEngine:
                 self._event(run_id, S.SAFETY,
                             f"Jellyfin did not say who is watching ({reason}) in "
                             f"{PLAYBACK_UNKNOWN_TRIES} tries over {waited}, so this sync "
-                            f"goes ahead without that check.", 'warning')
+                            f"goes ahead without that check.", 'warning',
+                            name='playback.went_ahead', outcome=FAILED)
             else:
                 self.store.merge_options(run_id, playback_hold=None)
                 self._event(run_id, S.SAFETY,
                             f"Nobody is watching any more (waited {waited}). Checking the "
                             f"folder again before copying." if state == 'clear' else
-                            f"No longer waiting for playback: {reason}.")
+                            f"No longer waiting for playback: {reason}.", name='playback.ended')
             self._set_state(run_id, S.CHECKING, S.SAFETY, next_check_at=None,
                             ready_mode=None)
         return True
@@ -1819,7 +1963,8 @@ class SyncEngine:
             except Exception as error:  # noqa: BLE001 - never the reason a copy stops
                 self._event(run_id, S.QUEUE,
                             f"Could not ask Jellyfin who is watching before starting "
-                            f"({error}); going ahead.", 'warning')
+                            f"({error}); going ahead.", 'warning',
+                            name='playback.went_ahead', outcome=FAILED)
                 return None
             if verdict.state != 'watched':
                 if verdict.state == 'unknown':
@@ -1827,7 +1972,8 @@ class SyncEngine:
                     # that has already waited its turn.
                     self._event(run_id, S.QUEUE,
                                 f"Could not ask Jellyfin who is watching before starting "
-                                f"({verdict.reason}); going ahead.", 'warning')
+                                f"({verdict.reason}); going ahead.", 'warning',
+                                name='playback.went_ahead', outcome=FAILED)
                 if options.get('launch_hold'):
                     self.store.merge_options(run_id, launch_hold=None)
                     self._update(run_id, next_check_at=None)
@@ -1840,11 +1986,13 @@ class SyncEngine:
             self.store.merge_options(run_id, launch_hold=hold)
             next_at = now + PLAYBACK_RECHECK_SECONDS
             if run['state'] == S.PAUSED:
-                self._event(run_id, S.TRANSFER, f"Resumed by {current_actor().label}.")
+                self._event(run_id, S.TRANSFER, f"Resumed by {current_actor().label}.",
+                            name='transfer.resumed')
             self._set_state(run_id, S.QUEUED, S.QUEUE, next_check_at=next_at)
             sentence = self._launch_sentence(verdict, next_at)
             self._stage(run_id, S.QUEUE, S.WAITING, sentence,
-                        detail={'watching': list(verdict.streams)}, level='warning')
+                        detail={'watching': list(verdict.streams)}, level='warning',
+                        name='playback.waiting')
             return sentence
 
     def _launch_files(self, run: Dict[str, Any]) -> Tuple[List[str], str]:
@@ -1877,11 +2025,13 @@ class SyncEngine:
 
         released = ''
         level = 'info'
+        name, outcome = 'playback.ended', OK
         if options.get('playback_go'):
             who = current_actor().label
             released = (f"Go now was pressed ({who}): starting without waiting for "
                         f"playback to end.")
             level = 'warning'
+            name = 'playback.go_now'
         else:
             next_at = run.get('next_check_at')
             if next_at is not None and next_at > now:
@@ -1926,6 +2076,7 @@ class SyncEngine:
                                 f"{PLAYBACK_UNKNOWN_TRIES} tries over {waited}, so this "
                                 f"sync goes ahead without that check.")
                     level = 'warning'
+                    name, outcome = 'playback.went_ahead', FAILED
                 elif state == 'clear':
                     released = f"Nobody is watching any more (waited {waited})."
                 else:
@@ -1934,9 +2085,10 @@ class SyncEngine:
                 self.store.merge_options(run_id, playback_override=True, playback_go=None)
             self.store.merge_options(run_id, launch_hold=None)
             self._update(run_id, next_check_at=None)
-            self._event(run_id, S.QUEUE, released, level)
+            self._event(run_id, S.QUEUE, released, level, name=name, outcome=outcome)
             self._stage(run_id, S.QUEUE, S.WAITING,
-                        'Back in the queue: it starts when a slot and the folder are free.')
+                        'Back in the queue: it starts when a slot and the folder are free.',
+                        name='queue.waits_for_slot')
         # Outside the folder's lock: the queue calls back into the engine.
         release = getattr(self.coordinator, 'release_playback_hold', None)
         if callable(release) and run.get('transfer_id'):
@@ -2008,11 +2160,13 @@ class SyncEngine:
         except Exception as error:  # noqa: BLE001 - the copy itself is done
             self._event(run['run_id'], S.FINISH,
                         f"Could not start the sync that replaces the watched file(s): "
-                        f"{error}. The next sync of this folder does it.", 'warning')
+                        f"{error}. The next sync of this folder does it.", 'warning',
+                        name='playback.follow_up_failed', outcome=FAILED)
             return
         self._event(run['run_id'], S.FINISH,
                     f"{count} old version(s) were being watched and stayed in place. "
-                    f"Run {result.run_id} replaces them once nobody is watching.", 'warning')
+                    f"Run {result.run_id} replaces them once nobody is watching.", 'warning',
+                    name='playback.left_in_place', outcome=SKIPPED)
 
     @staticmethod
     def _nothing_to_copy(run: Dict[str, Any], result: Dict[str, Any],
@@ -2057,7 +2211,8 @@ class SyncEngine:
                     f"here, and the copy leaves those as they are.")
         else:
             what = 'Nothing to copy: everything on the remote server is already here.'
-        self._stage(run_id, S.SAFETY, S.PASSED, f"{what} {counts}.", detail=detail)
+        self._stage(run_id, S.SAFETY, S.PASSED, f"{what} {counts}.", detail=detail,
+                    name='safety.nothing_to_copy')
         why = 'Not needed: the dry run found nothing to copy, so no copy was started.'
         self.store.set_stage(run_id, S.QUEUE, S.SKIPPED, why)
         self.store.set_stage(run_id, S.TRANSFER, S.SKIPPED, why)
@@ -2068,7 +2223,7 @@ class SyncEngine:
         self._stage(run_id, S.FINISH, S.PASSED,
                     f"Marked {count} {noun} synced: the files were already here." if count
                     else 'No webhook is linked to this sync, so there is nothing else '
-                         'to close.')
+                         'to close.', name='finish.webhooks_closed')
         self.store.set_stage(run_id, S.TELL, S.SKIPPED,
                              'Not announced: nothing was copied, so there is nothing new '
                              'to report.')
@@ -2097,7 +2252,8 @@ class SyncEngine:
         run_id = run['run_id']
         automatic = not _started_by_a_person(run)
         self._stage(run_id, S.SAFETY, S.REFUSED,
-                    f"Stopped before writing anything: {reason}.", detail=detail)
+                    f"Stopped before writing anything: {reason}.", detail=detail,
+                    name='safety.refused')
         self._skip_rest(run_id, S.SAFETY,
                         'Not reached: the safety check stopped this sync for a person '
                         'to decide.')
@@ -2125,7 +2281,8 @@ class SyncEngine:
         run = self.store.get(run_id)
         if not run or self.coordinator is None:
             if run:
-                self._fail_run(run_id, S.QUEUE, 'No transfer coordinator is available.')
+                self._fail_run(run_id, S.QUEUE, 'No transfer coordinator is available.',
+                               name='queue.could_not_start')
             return False
 
         with self._run_lock(run):
@@ -2137,7 +2294,8 @@ class SyncEngine:
             transfer_id = run.get('transfer_id') or self._transfer_id_for(run['kind'])
             options = run.get('options') or {}
             self._set_state(run_id, S.QUEUED, S.QUEUE, transfer_id=transfer_id)
-            self._stage(run_id, S.QUEUE, S.RUNNING, 'Handing this to the transfer queue.')
+            self._stage(run_id, S.QUEUE, S.RUNNING, 'Handing this to the transfer queue.',
+                        name='queue.handed_over')
             self.store.update_webhooks(run_id, {'status': 'READY_FOR_TRANSFER',
                                                 'transfer_id': transfer_id},
                                        exclude_status=SETTLED_STATUSES)
@@ -2164,7 +2322,8 @@ class SyncEngine:
                 except Exception as error:  # noqa: BLE001
                     moves, problem = None, f"Could not move files to backup: {error}"
                 if problem:
-                    self._fail_run(run_id, S.QUEUE, f"Could not start: {problem}")
+                    self._fail_run(run_id, S.QUEUE, f"Could not start: {problem}",
+                                   name='queue.could_not_start')
                     return False
             elif existing is not None and existing.get('explore_files_from'):
                 # A retry: a file that stood in the way was put back when the
@@ -2173,7 +2332,8 @@ class SyncEngine:
                 if backups is not None:
                     moves = backups.expect_again(transfer_id, sync_run_id=run_id)
                     if not moves.ok:
-                        self._fail_run(run_id, S.QUEUE, f"Could not start: {moves.message}")
+                        self._fail_run(run_id, S.QUEUE, f"Could not start: {moves.message}",
+                                       name='queue.could_not_start')
                         return False
 
             try:
@@ -2199,7 +2359,7 @@ class SyncEngine:
                 try:
                     moves.commit() if started else moves.undo()
                 except Exception as error:  # noqa: BLE001
-                    print(f"⚠️  Explore moves of {transfer_id} not "
+                    log.warning(f"Explore moves of {transfer_id} not "
                           f"{'recorded' if started else 'put back'}: {error}")
             if started:
                 self._link_title(run, transfer_id)
@@ -2211,7 +2371,7 @@ class SyncEngine:
                 # reads as copying, and the copy is what failed.
                 copying = (self.store.get(run_id) or {}).get('state') == S.TRANSFERRING
                 self._fail_run(run_id, S.TRANSFER if copying else S.QUEUE,
-                               f"Could not start: {why}")
+                               f"Could not start: {why}", name='queue.could_not_start')
                 failed = self.store.get(run_id)
                 # Gone when a simulation was cleared while this was starting;
                 # and a simulation that cannot start opens no alert, like one
@@ -2225,14 +2385,17 @@ class SyncEngine:
                 self._stage(run_id, S.QUEUE, S.WAITING,
                             self._login_sentence() if self._logins_on_hold() else
                             f"All transfer slots are busy ({self._slots_now()}). Waiting "
-                            f"for one to free up.")
+                            f"for one to free up.",
+                            name='queue.waits_for_login' if self._logins_on_hold()
+                            else 'queue.waits_for_slot')
                 self.store.update_webhooks(run_id, {'status': 'QUEUED_SLOT'},
                                            exclude_status=SETTLED_STATUSES)
             elif queue_state == 'QUEUED_PATH':
                 transfer = self.coordinator.transfer_model.get(transfer_id) or {}
                 why = (transfer.get('progress') or '').replace('Queued: ', '')
                 self._stage(run_id, S.QUEUE, S.WAITING,
-                            f"Another transfer is writing to the same folder. {why}".strip())
+                            f"Another transfer is writing to the same folder. {why}".strip(),
+                            name='queue.waits_for_folder')
                 self.store.update_webhooks(run_id, {'status': 'QUEUED_PATH'},
                                            exclude_status=SETTLED_STATUSES)
             # 'running': before_transfer_start already moved the run on.
@@ -2289,27 +2452,26 @@ class SyncEngine:
             run_id = run['run_id']
             stages = self.store.stages(run_id)
             queue_status = (stages.get(S.QUEUE) or {}).get('status')
+            waited_seconds: Optional[int] = 0
             if queue_status == S.WAITING:
                 queued_at = (stages.get(S.QUEUE) or {}).get('started_at')
-                waited = ''
-                if queued_at:
-                    try:
-                        then = datetime.fromisoformat(queued_at)
-                        waited = f" after waiting {_duration((datetime.now(timezone.utc) - then).total_seconds())}"
-                    except ValueError:
-                        waited = ''
+                waited_seconds = _seconds_between(queued_at, _now_iso())
+                waited = ('' if waited_seconds is None
+                          else f' after waiting {_duration(waited_seconds)}')
                 summary = f"Started{waited}: a slot was free and nothing else was writing here."
             elif queue_status == S.PASSED and run['state'] == S.PAUSED:
                 summary = None
             else:
                 summary = 'Started straight away: a slot was free and nothing else was writing here.'
             if summary:
-                self._stage(run_id, S.QUEUE, S.PASSED, summary)
+                self._stage(run_id, S.QUEUE, S.PASSED, summary, name='queue.let_through',
+                            facts={'waited_seconds': waited_seconds})
             started_at = _now_iso()
             self.store.merge_options(run_id, transfer_started_at=started_at)
             self._set_state(run_id, S.TRANSFERRING, S.TRANSFER,
                             started_at=run.get('started_at') or started_at)
-            self._stage(run_id, S.TRANSFER, S.RUNNING, 'Starting rsync.')
+            self._stage(run_id, S.TRANSFER, S.RUNNING, 'Starting rsync.',
+                        name='transfer.starting')
             self.store.update_webhooks(run_id, {'status': 'syncing',
                                                 'completed_at': datetime.now().isoformat()},
                                        exclude_status=SETTLED_STATUSES)
@@ -2334,7 +2496,8 @@ class SyncEngine:
         self._stage(run['run_id'], S.TRANSFER, S.RUNNING,
                     f"Copying {how}{f' (rsync pid {pid})' if pid else ''}. The live "
                     f"output is in this transfer's log.",
-                    detail={'transport': transport, 'pid': pid, 'transfer_id': transfer_id})
+                    detail={'transport': transport, 'pid': pid, 'transfer_id': transfer_id},
+                    name='transfer.started')
 
     def on_transfer_waiting(self, transfer_id: str, reason: str, message: str = '') -> None:
         """The queue re-filed a waiting transfer (a slot wait became a folder wait)."""
@@ -2346,7 +2509,8 @@ class SyncEngine:
                    (message or '').replace('Queued: ', '')
         else:
             text = 'Waiting for a free transfer slot.'
-        self._stage(run['run_id'], S.QUEUE, S.WAITING, text.strip())
+        self._stage(run['run_id'], S.QUEUE, S.WAITING, text.strip(),
+                    name='queue.waits_for_folder' if reason == 'path' else 'queue.waits_for_slot')
         # Movies and series alike: the webhook list shows what it waits for.
         self.store.update_webhooks(
             run['run_id'], {'status': 'QUEUED_PATH' if reason == 'path' else 'QUEUED_SLOT'},
@@ -2359,7 +2523,7 @@ class SyncEngine:
         who = current_actor().label
         self._stage(run['run_id'], S.TRANSFER, S.WAITING,
                     message or f"Paused by {who}. Partial files are kept; resuming "
-                               f"continues from them.")
+                               f"continues from them.", name='transfer.paused')
         self._set_state(run['run_id'], S.PAUSED, S.TRANSFER)
 
     def on_transfer_resumed(self, transfer_id: str, queue_state: str) -> None:
@@ -2368,12 +2532,13 @@ class SyncEngine:
             return
         who = current_actor().label
         if queue_state == 'queued':
-            self._event(run['run_id'], S.TRANSFER, f"Resumed by {who}.")
+            self._event(run['run_id'], S.TRANSFER, f"Resumed by {who}.", name='transfer.resumed')
             self._stage(run['run_id'], S.QUEUE, S.WAITING,
-                        'Resumed — waiting for a free transfer slot.')
+                        'Resumed — waiting for a free transfer slot.',
+                        name='queue.waits_for_slot')
             self._set_state(run['run_id'], S.QUEUED, S.QUEUE)
         else:
-            self._event(run['run_id'], S.TRANSFER, f"Resumed by {who}.")
+            self._event(run['run_id'], S.TRANSFER, f"Resumed by {who}.", name='transfer.resumed')
 
     def replace_plan_for(self, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The old versions this transfer's sync planned to replace, if any.
@@ -2406,14 +2571,17 @@ class SyncEngine:
             'left_count': len(left), 'error_count': len(errors)})
         for name in moved:
             self._event(run_id, S.TRANSFER,
-                        f"Old version moved to Backups: {os.path.basename(name)}")
+                        f"Old version moved to Backups: {os.path.basename(name)}",
+                        name='replace.moved')
         for item in left:
             self._event(run_id, S.TRANSFER,
                         f"Left in place ({item.get('why')}): "
-                        f"{os.path.basename(item.get('old') or '')}", level='warning')
+                        f"{os.path.basename(item.get('old') or '')}", level='warning',
+                        name='replace.left', outcome=SKIPPED)
         for error in errors:
             self._event(run_id, S.TRANSFER,
-                        f"Could not move an old version to Backups: {error}", level='warning')
+                        f"Could not move an old version to Backups: {error}", level='warning',
+                        name='replace.failed', outcome=FAILED)
 
     def on_transfer_finished(self, transfer_id: str, status: str,
                              run_id: Optional[str] = None) -> None:
@@ -2457,14 +2625,17 @@ class SyncEngine:
         run_id = run['run_id']
 
         def asked(ok: bool, message: str) -> None:
-            self._event(run_id, S.FINISH, message, 'success' if ok else 'warning')
+            self._event(run_id, S.FINISH, message, 'success' if ok else 'warning',
+                        name='finish.jellyfin_scan', outcome=OK if ok else FAILED)
 
         try:
             answer = refresher.request(run.get('dest_path') or '', on_result=asked)
         except Exception as error:  # noqa: BLE001 - never the sync's problem
-            self._event(run_id, S.FINISH, f"Jellyfin was not told: {error}", 'warning')
+            self._event(run_id, S.FINISH, f"Jellyfin was not told: {error}", 'warning',
+                        name='finish.jellyfin_scan', outcome=FAILED)
             return
-        self._event(run_id, S.FINISH, answer.message)
+        self._event(run_id, S.FINISH, answer.message, name='finish.jellyfin_told',
+                    outcome=OK if answer.asked else SKIPPED)
 
     def _finish(self, run: Dict[str, Any], transfer_id: str, status: str) -> None:
         run_id = run['run_id']
@@ -2504,18 +2675,22 @@ class SyncEngine:
             text = ('Finished. ' + ', '.join(bits) + '.') if bits else 'Finished.'
             if 'Test mode' in progress:
                 text = 'Finished as a test-mode rehearsal: rsync ran with --dry-run, so nothing was written.'
-            self._stage(run_id, S.TRANSFER, S.PASSED, text, detail=stats or None)
+            self._stage(run_id, S.TRANSFER, S.PASSED, text, detail=stats or None,
+                        name='transfer.finished')
         elif status == 'cancelled':
             self._stage(run_id, S.TRANSFER, S.FAILED,
-                        progress or 'Cancelled.', level='warning')
+                        progress or 'Cancelled.', level='warning',
+                        name='transfer.cancelled', outcome=SKIPPED)
         elif never_started:
             self._stage(run_id, S.QUEUE, S.FAILED,
-                        f"Could not start: {progress or 'no reason given'}")
+                        f"Could not start: {progress or 'no reason given'}",
+                        name='queue.could_not_start')
             self.store.set_stage(run_id, S.TRANSFER, S.SKIPPED,
                                  'Not reached: the transfer could not start.')
         else:
             self._stage(run_id, S.TRANSFER, S.FAILED,
-                        f"rsync stopped without finishing: {progress or 'no reason given'}.")
+                        f"rsync stopped without finishing: {progress or 'no reason given'}.",
+                        name='transfer.failed')
 
         # Belt and braces for the one window the lock cannot close: a webhook
         # that joined after the copy began may not be in what was copied.
@@ -2534,14 +2709,15 @@ class SyncEngine:
             self._stage(run_id, S.FINISH, S.PASSED,
                         f"Marked {count} {noun} synced." if count else
                         'No webhook is linked to this sync, so there is nothing else '
-                        'to close.')
+                        'to close.', name='finish.webhooks_closed')
             self._set_state(run_id, S.COMPLETED, S.FINISH, outcome='completed',
                             outcome_message=progress or 'Synced')
         elif status == 'cancelled':
             count = self.store.update_webhooks(run_id, {'status': 'cancelled'},
                                                exclude_status=SETTLED_STATUSES)
             self._stage(run_id, S.FINISH, S.PASSED,
-                        f"Marked {count} webhook(s) cancelled." if count else 'Closed.')
+                        f"Marked {count} webhook(s) cancelled." if count else 'Closed.',
+                        name='finish.webhooks_closed')
             self._set_state(run_id, S.CANCELLED, S.FINISH, outcome='cancelled',
                             outcome_message=progress or 'Cancelled')
         else:
@@ -2551,7 +2727,8 @@ class SyncEngine:
                 exclude_status=SETTLED_STATUSES)
             self._stage(run_id, S.FINISH, S.PASSED,
                         f"Marked {count} webhook(s) failed; Retry from the alert or the "
-                        f"transfer." if count else 'Closed as failed.')
+                        f"transfer." if count else 'Closed as failed.',
+                        name='finish.webhooks_closed')
             self._set_state(run_id, S.FAILED_STATE, S.FINISH, outcome='failed',
                             outcome_message=message)
 
@@ -2591,23 +2768,24 @@ class SyncEngine:
         self._event(run['run_id'], S.FINISH,
                     f"{len(ids)} webhook(s) arrived after the copy began; moved to the "
                     f"follow-up batch (run {follow['run_id']}) so nothing is missed.",
-                    'warning')
+                    'warning', name='finish.late_webhooks')
         self._event(follow['run_id'], S.BATCH,
                     f"{len(ids)} webhook(s) carried over from run {run['run_id']}, "
-                    f"whose copy began before they arrived.")
+                    f"whose copy began before they arrived.", name='batch.webhooks_carried')
 
     def _tell(self, run: Dict[str, Any], transfer_id: str, status: str) -> None:
         run_id = run['run_id']
         if run['kind'] == S.SIMULATION or run.get('is_simulation'):
-            self._stage(run_id, S.TELL, S.SKIPPED, S.policy(S.SIMULATION).note(S.TELL))
+            self._stage(run_id, S.TELL, S.SKIPPED, S.policy(S.SIMULATION).note(S.TELL),
+                        name='tell.not_needed')
         elif status == 'cancelled':
             self._stage(run_id, S.TELL, S.SKIPPED,
                         'Cancelled syncs are not announced — whoever cancelled it '
-                        'already knows.')
+                        'already knows.', name='tell.not_needed')
         elif run['kind'] == S.RESTORE:
             self._stage(run_id, S.TELL, S.SKIPPED,
                         'Restores are not announced on Discord; the result is on the '
-                        'Backups page and in the activity trail.')
+                        'Backups page and in the activity trail.', name='tell.not_needed')
         elif status == 'failed' and str(run.get('outcome_message') or '').startswith(
                 UNKNOWN_RESULT_PREFIX):
             # Not a failure anyone saw happen: the copy's result was lost in a
@@ -2617,7 +2795,7 @@ class SyncEngine:
                 self.alerts.transfer_unknown(run, transfer_id)
             self._stage(run_id, S.TELL, S.PASSED,
                         'Opened an alert: the result of this copy is unknown after a '
-                        'restart.', level='warning')
+                        'restart.', level='warning', name='tell.result_unknown')
             return
         else:
             notifier = getattr(self.coordinator, 'notification_service', None)
@@ -2654,12 +2832,16 @@ class SyncEngine:
                         said += f". Delivery is listed under Integrations → {where} → Activity"
                     self._stage(run_id, S.TELL, S.PASSED if sent or edits else S.SKIPPED,
                                 f"{said}.",
-                                level='warning' if edits and mode != SYNC_MANUAL else None)
+                                level='warning' if edits and mode != SYNC_MANUAL else None,
+                                name='tell.edit_replaced' if edits else
+                                'tell.announced' if sent else 'tell.not_needed')
                 except Exception as error:  # noqa: BLE001
                     self._stage(run_id, S.TELL, S.FAILED,
-                                f"Could not hand the announcement over: {error}")
+                                f"Could not hand the announcement over: {error}",
+                                name='tell.failed')
             else:
-                self._stage(run_id, S.TELL, S.SKIPPED, 'No notification service is set up.')
+                self._stage(run_id, S.TELL, S.SKIPPED, 'No notification service is set up.',
+                            name='tell.not_needed')
         if status == 'failed' and self.alerts is not None and not (
                 run['kind'] == S.SIMULATION or run.get('is_simulation')):
             self.alerts.transfer_failed(run, (run.get('outcome_message') or ''))
@@ -2668,7 +2850,8 @@ class SyncEngine:
         for child in self.store.children(run_id):
             if child.get('parent_relation') == 'follow_up' and child['state'] in S.OPEN_STATES:
                 self._event(child['run_id'], S.QUEUE,
-                            f"The copy this was waiting behind (run {run_id}) has finished.")
+                            f"The copy this was waiting behind (run {run_id}) has finished.",
+                            name='queue.first_copy_ended')
 
     # ------------------------------------------------------- manual entry points
 
@@ -2757,7 +2940,8 @@ class SyncEngine:
                 who = (actor or current_actor()).label
                 self.store.merge_options(run_id, playback_go=True)
                 self._update(run_id, next_check_at=self.clock())
-                self._event(run_id, S.QUEUE, f"{who} asked for this sync to go now.")
+                self._event(run_id, S.QUEUE, f"{who} asked for this sync to go now.",
+                            name='queue.go_now')
                 self.kick(run_id)
                 return SubmitResult(True, run_id, 'promoted', S.QUEUED,
                                     f"Starting {run.get('title') or 'this folder'} now.")
@@ -2795,7 +2979,7 @@ class SyncEngine:
                               requested_by_account_id=actor.account_id)
             self._stage(run_id, S.SAFETY, S.PASSED,
                         f"{actor.label} chose to go ahead despite the safety check: {reason}",
-                        level='warning')
+                        level='warning', name='safety.overruled')
             for stage in (S.QUEUE, S.TRANSFER, S.FINISH, S.TELL):
                 self.store.reset_stage(run_id, stage)
             self.store.update_webhooks(run_id, {'requires_manual_sync': 0},
@@ -2833,7 +3017,7 @@ class SyncEngine:
                 # or dry run still on its way finds it closed and is dropped.
                 stage = run.get('current_stage') or S.READY
                 self._stage(run_id, stage, S.FAILED, f"Cancelled by {actor.label}.",
-                            level='warning')
+                            level='warning', name='run.cancelled', outcome=SKIPPED)
                 self._skip_rest(run_id, stage, f"Not reached: cancelled by {actor.label}.")
                 self.store.update_webhooks(run_id, {'status': 'cancelled'},
                                            exclude_status=SETTLED_STATUSES)
@@ -2878,7 +3062,7 @@ class SyncEngine:
                 # The transfer's own record keeps what rsync did; the run
                 # records what the admin decided about it.
                 note += f" The transfer itself stays recorded as {transfer['status']}."
-        self._stage(run_id, S.FINISH, S.PASSED, note, level='info')
+        self._stage(run_id, S.FINISH, S.PASSED, note, level='info', name='finish.marked_done')
         self._set_state(run_id, S.COMPLETED, S.FINISH, outcome='completed',
                         outcome_message=note)
         return True
@@ -2934,7 +3118,8 @@ class SyncEngine:
                             self.store.move_webhooks(table, ids, open_run['run_id'])
                     self._event(open_run['run_id'], S.BATCH,
                                 f"{actor.label} restarted an earlier transfer for this "
-                                f"folder; it joined this batch instead of copying twice.")
+                                f"folder; it joined this batch instead of copying twice.",
+                                name='batch.restart_joined')
                 return self._promote(open_run, actor)
 
             request = SyncRequest(
@@ -2969,7 +3154,8 @@ class SyncEngine:
                     if ids:
                         self.store.move_webhooks(table, ids, run['run_id'])
                 self._event(previous['run_id'], S.FINISH,
-                            f"{actor.label} restarted this transfer as run {run['run_id']}.")
+                            f"{actor.label} restarted this transfer as run {run['run_id']}.",
+                            name='finish.done_again')
         self.kick(run['run_id'])
         return SubmitResult(True, run['run_id'], 'opened', run['state'],
                             'Restart requested: the safety check runs first, then the queue.',
@@ -3047,7 +3233,8 @@ class SyncEngine:
         result = self.submit(request)
         if result.ok and result.run_id and result.run_id != run_id:
             self._event(run_id, S.FINISH,
-                        f"{actor.label} pressed Sync now: run {result.run_id} does it again.")
+                        f"{actor.label} pressed Sync now: run {result.run_id} does it again.",
+                        name='finish.done_again')
         return result
 
 

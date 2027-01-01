@@ -35,7 +35,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import telemetry
 from env_flags import test_mode_enabled
+from telemetry import context
 
 log = logging.getLogger('dragoncp.jellyfin')
 
@@ -115,6 +117,15 @@ class LibraryRefresher:
         Returns what was decided. When a scan is on its way, `on_result` is
         called once it has been asked for, from another thread.
         """
+        answer = self._request(local_path, on_result)
+        telemetry.event(
+            log, 'jellyfin.told', 'Files arrived in a library',
+            telemetry.OK if answer.asked else telemetry.SKIPPED,
+            reason=None if answer.asked else answer.message,
+            facts={'library': answer.library, 'wanted': answer.wanted, 'said': answer.message})
+        return answer
+
+    def _request(self, local_path: str, on_result: Optional[OnResult]) -> Answer:
         adapter = self._adapter()
         if adapter is None:
             return Answer(False, 'Jellyfin was not told: it is switched off or not set up.',
@@ -191,15 +202,17 @@ class LibraryRefresher:
             now = self._clock()
             entry = self._pending.get(library_id)
             if entry is None:
-                entry = {'name': name, 'first_at': now, 'timer': None, 'callbacks': []}
+                entry = {'name': name, 'first_at': now, 'timer': None, 'callbacks': [],
+                         'jobs': set()}
                 self._pending[library_id] = entry
             elif entry['timer'] is not None:
                 entry['timer'].cancel()
+            entry['jobs'].add(context.current().job or '')
             if on_result is not None:
                 entry['callbacks'].append(on_result)
             latest = entry['first_at'] + MAX_WAIT_SECONDS
             delay = max(0.0, min(QUIET_SECONDS, latest - now))
-            timer = self._timer(delay, self._send, args=(library_id, entry))
+            timer = self._timer(delay, telemetry.afresh(self._send), args=(library_id, entry))
             try:
                 timer.daemon = True
             except Exception:  # noqa: BLE001 - a test's timer may not take it
@@ -224,13 +237,18 @@ class LibraryRefresher:
                 ok, error = False, str(problem)
         if ok:
             message = f'Jellyfin is scanning "{name}" for new files.'
-            log.info(message)
         else:
             message = f'Jellyfin did not start scanning "{name}": {error}.'
-            log.warning(message)
             with self._lock:
                 # It may have been removed or made again under a new id.
                 self._libraries = None
+        telemetry.event(
+            log, 'jellyfin.scan_asked', message, telemetry.OK if ok else telemetry.FAILED,
+            reason=None if ok else error or 'No reason was given',
+            level=None if ok else logging.WARNING,
+            facts={'library': name, 'asked_for_by': sorted(filter(None, entry['jobs'])),
+                   'asked_for_by_count': len(entry['jobs']),
+                   'waited_seconds': round(self._clock() - entry['first_at'], 1)})
         for callback in callbacks:
             try:
                 callback(ok, message)

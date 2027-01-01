@@ -26,6 +26,7 @@ SECURITY
   deleted through this channel.
 """
 
+import logging
 import os
 import secrets
 import stat
@@ -36,7 +37,12 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from ssh import SSHManager
 
-from . import layout, probe, render
+from telemetry import afresh
+from telemetry.meters import how_it_went, logged_in
+
+from . import layout, probe, records, render
+
+logger = logging.getLogger(__name__)
 
 #: Where the generated password is kept on this machine. It sits beside the
 #: managed known_hosts file and for the same reason: it is neither a constant an
@@ -91,6 +97,8 @@ class RemoteDaemonService:
         self.settings = settings_service
         self._probe_cache: Optional[Tuple[float, probe.ProbeResult]] = None
         self._lock = threading.Lock()
+        #: The state of the last answer, to say when it changes.
+        self._last_answer: Optional[str] = None
         # Held while a transfer is deciding to use the server, and while the
         # idle shutdown decides to stop it. Separate from the cache lock, which
         # is taken for microseconds; this one is held across SSH round trips.
@@ -207,6 +215,7 @@ class RemoteDaemonService:
 
     def rotate_password(self) -> str:
         """Generate and store a new password. Reinstall is what applies it."""
+        logger.info('A new password for the transfer server is made')
         path = self._secret_file()
         value = secrets.token_urlsafe(32)
         try:
@@ -279,7 +288,11 @@ class RemoteDaemonService:
             host_key_policy=self.config.get('SSH_HOST_KEY_CHECKING', 'accept-new'),
             known_hosts_file=self.config.get('SSH_KNOWN_HOSTS_FILE', ''),
         )
-        if not manager.connect():
+        connected = manager.connect()
+        logged_in('fast transfer set-up',
+                  how_it_went(connected, getattr(manager, 'last_error_kind', None)),
+                  seconds=time.time() - started)
+        if not connected:
             if logins is not None:
                 logins.login_refused(getattr(manager, 'last_error_kind', None),
                                      getattr(manager, 'last_error', ''), started)
@@ -334,6 +347,7 @@ class RemoteDaemonService:
 
     # ---- install and remove ------------------------------------------------
 
+    @records.told('fast_server.installed', 'Installing the transfer server')
     def install(self) -> Tuple[bool, str]:
         """
         Generate everything, push it, register the service and start it.
@@ -465,6 +479,7 @@ class RemoteDaemonService:
                 missing.append(name)
         return missing
 
+    @records.told('fast_server.removed', 'Removing the transfer server')
     def uninstall(self) -> Tuple[bool, str]:
         """
         Stop it, unregister it, and remove everything this application put there.
@@ -537,9 +552,11 @@ class RemoteDaemonService:
 
     # ---- run control -------------------------------------------------------
 
+    @records.told('fast_server.started', 'Starting the transfer server')
     def start(self) -> Tuple[bool, str]:
         return self._service_action('start', 'started')
 
+    @records.told('fast_server.stopped', 'Stopping the transfer server')
     def stop(self, spare_others: bool = False) -> Tuple[bool, str]:
         """
         Stop it. With `spare_others`, only when nobody is connected to it.
@@ -558,7 +575,7 @@ class RemoteDaemonService:
         if code == IN_USE_ELSEWHERE:
             self._cancel_idle_stop()
             self._used = False
-            return False, 'another DragonCP is copying through it, and will stop it'
+            return False, records.ELSEWHERE
         if code != 0:
             return False, f"Could not stop the transfer server: {err or code}"
         self._forget_probe()
@@ -566,6 +583,7 @@ class RemoteDaemonService:
         self._used = False
         return True, 'The transfer server was stopped'
 
+    @records.told('fast_server.restarted', 'Restarting the transfer server')
     def restart(self) -> Tuple[bool, str]:
         return self._service_action('restart', 'restarted')
 
@@ -662,7 +680,7 @@ class RemoteDaemonService:
             if self._idle_timer is not None:
                 self._idle_timer.cancel()
             self._idle_generation += 1
-            timer = threading.Timer(self.idle_grace, self._idle_stop,
+            timer = threading.Timer(self.idle_grace, afresh(self._idle_stop),
                                     args=(self._idle_generation, still_needed))
             timer.daemon = True
             self._idle_timer = timer
@@ -677,7 +695,7 @@ class RemoteDaemonService:
             with open(self._idle_marker(), 'w', encoding='utf-8') as handle:
                 handle.write(f"{time.time():.0f}\n")
         except OSError as error:
-            print(f"⚠️  Could not note the pending transfer server stop: {error}")
+            logger.warning(f"Could not note the pending transfer server stop: {error}")
 
     def _drop_idle_timer(self) -> None:
         with self._idle_lock:
@@ -695,7 +713,7 @@ class RemoteDaemonService:
         except FileNotFoundError:
             pass
         except OSError as error:
-            print(f"⚠️  Could not clear the pending transfer server stop: {error}")
+            logger.warning(f"Could not clear the pending transfer server stop: {error}")
 
     def _idle_stop(self, generation: int, still_needed: Callable[[], bool]) -> None:
         """The grace period ended: stop it, if nothing came along in between."""
@@ -773,14 +791,10 @@ class RemoteDaemonService:
                 # But not under a copy of the other instance. `still_needed`
                 # knows only this one's transfers, and none of those is running,
                 # so whoever is connected now is the other's.
-                stopped, message = self.stop(spare_others=spare_others)
-                if stopped:
-                    print('🛑 Transfer server stopped — nothing left to transfer')
-                else:
-                    print(f"⚠️  Transfer server not stopped: {message}")
+                stopped, _ = self.stop(spare_others=spare_others)
                 return stopped
         except Exception as error:  # noqa: BLE001 - housekeeping must not raise
-            print(f"⚠️  Could not stop the transfer server: {error}")
+            logger.warning(f"Could not stop the transfer server: {error}")
             return False
 
     # ---- choosing a route for one transfer --------------------------------
@@ -803,23 +817,31 @@ class RemoteDaemonService:
 
         The caller does not need to know which of those happened; the panel
         already explains it, and a transfer's job is to run, not to diagnose.
+        The reason goes into the record `route.chosen`.
         """
-        if not self.settings.get_bool('FAST_TRANSPORT_ENABLED'):
+        wanted = self.settings.get_bool('FAST_TRANSPORT_ENABLED')
+        if not wanted:
+            records.route_chosen('The fast transfer server is switched off', wanted)
             return None
-        configured, _ = self.configured()
+        configured, why = self.configured()
         if not configured:
+            records.route_chosen(f'Not set up: {why}', wanted)
             return None
         if not self.password(create=False):
+            records.route_chosen('No password has been made for it', wanted)
             return None
 
         placed = layout.source_for(self.settings, source_path)
         if placed is None:
+            records.route_chosen('The folder is in none of the libraries it serves', wanted)
             return None
         module, relative = placed
 
-        ready, _ = self.ensure_running()
+        ready, why = self.ensure_running()
         if not ready:
+            records.route_chosen(why or 'It does not answer', wanted)
             return None
+        records.route_chosen('', wanted)
 
         source = layout.daemon_source(self.host, module, relative, trailing_slash)
         return source, [
@@ -842,6 +864,8 @@ class RemoteDaemonService:
     def _remember_probe(self, result: probe.ProbeResult) -> None:
         with self._lock:
             self._probe_cache = (time.monotonic(), result)
+            before, self._last_answer = self._last_answer, result.state
+        records.answer_changed(before, result.state, result.detail)
 
     def _probe_now(self, retries: int = 1) -> probe.ProbeResult:
         roots = self.module_roots()

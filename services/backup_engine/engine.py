@@ -22,8 +22,8 @@ What each caller uses:
 Nothing else in DragonCP moves a file into or out of the Backups folder. The
 tree and its index live in `services/backups/` and are changed only from here.
 
-The flows themselves are in four mixins, one file each: `intake.py` (keeping),
-`swap.py` (restore and undo), `housekeeping.py` (deleting and pickup) and
+The flows themselves are in five mixins, one file each: `intake.py` (keeping),
+`manual.py` (a copy an admin asks for), `swap.py` (restore and undo), `housekeeping.py` (deleting and pickup) and
 `index.py` (the index check, the restore links and the review list). This
 file is what they share: opening and closing a run, writing its records, the
 folder lock and the question to Jellyfin.
@@ -39,6 +39,9 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from actor import Actor, current_actor
 from env_flags import test_mode_enabled
+import telemetry
+import timeutil
+from telemetry import context
 from models.backup_run import (
     ITEM_DONE, ITEM_FAILED, ITEM_PLANNED, ITEM_SKIPPED, BackupRunStore, utc_now_iso,
 )
@@ -54,6 +57,7 @@ from . import stages as S
 from .housekeeping import HousekeepingMixin
 from .index import IndexMixin
 from .intake import IntakeMixin
+from .manual import ManualMixin
 from .swap import ALL_MOVED, SwapMixin
 
 log = logging.getLogger('dragoncp.backup_engine')
@@ -83,6 +87,11 @@ def version_wheres(row: Dict[str, Any], files: Sequence[Dict[str, Any]] = ()) ->
     return list(dict.fromkeys([first, *others]))
 
 
+def _seconds_since(moment: Optional[str]) -> Optional[int]:
+    since = timeutil.epoch(moment)
+    return None if since is None else round(max(0.0, time.time() - since))
+
+
 class Handle:
     """One run in progress: short ways to write its stages, records and files."""
 
@@ -93,6 +102,8 @@ class Handle:
         self.rehearsal: bool = bool(row.get('rehearsal'))
         self.policy = S.policy(self.kind)
         self.opened: Optional[str] = row.get('created_at')
+        #: The sync this run works for. One search on its id then finds both.
+        self.trace: str = row.get('sync_run_id') or context.current().trace or self.id
         #: Folders held against syncs for this run: (hold id, path).
         self.holds: List[Tuple[str, str]] = []
         #: Another run's handle that takes these holds over when this run
@@ -159,9 +170,25 @@ class Handle:
         except Exception as problem:  # noqa: BLE001 - a record never breaks the work
             log.error('Could not write backup record %s for %s: %s', event, self.id, problem)
             row = None
-        records.write_log(log, 'backup', self.id, event, outcome, reason, clean)
+        records.write_log(log, self.id, event, outcome, message, reason, clean,
+                          trace=self.trace)
+        # Its end can be written twice, when the database is busy at the wrong moment.
+        telemetry.tally(event, 'backup', outcome, rehearsal=self.rehearsal, reason=reason,
+                        facts={'kind': self.kind, **clean},
+                        once=self.id if event == 'run.closed' else None)
         if row is not None:
             self.engine._emit_event(self.id, row)
+
+    def told(self, saved: Optional[bool], **facts) -> None:
+        """Whether the Activity page has it. `saved` is the answer of `activity_log.record`."""
+        if saved:
+            self.record('finish.told', 'Written to Activity.', **facts)
+        elif saved is None:
+            self.record('finish.told', 'Not written to Activity.', records.SKIPPED,
+                        'there is no Activity list here', **facts)
+        else:
+            self.record('finish.told', 'Could not write to Activity.', records.FAILED,
+                        'the database did not take it', **facts)
 
     # -- files ----------------------------------------------------------------
 
@@ -184,7 +211,7 @@ class Handle:
         self.item(item, state=ITEM_SKIPPED, reason=reason, **fields)
 
 
-class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
+class BackupEngine(IntakeMixin, ManualMixin, SwapMixin, HousekeepingMixin, IndexMixin):
     """The one door to Backups."""
 
     #: Run options too large for a list of runs.
@@ -231,6 +258,10 @@ class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
         #: Unfinished copies in trays the records already name.
         self._told_unfinished: set = set()
         self._started = False
+        #: The "Back up now" that is copying: (run id, its stop signal).
+        self._copying: Optional[Tuple[str, threading.Event]] = None
+        self._copy_lock = threading.Lock()
+        self._copy_thread: Optional[threading.Thread] = None
         #: One index check at a time; what the last one found; when it ran.
         self._check_lock = threading.Lock()
         self._last_check: Optional[Dict[str, Any]] = None
@@ -401,7 +432,8 @@ class BackupEngine(IntakeMixin, SwapMixin, HousekeepingMixin, IndexMixin):
             outcome, reason = records.SKIPPED, message
         else:
             outcome, reason = records.FAILED, message
-        handle.record('run.closed', message, outcome, reason, state=state, **summed)
+        handle.record('run.closed', message, outcome, reason, state=state, **summed,
+                      bytes=int(bytes_moved or 0), seconds=_seconds_since(handle.opened))
         self.store.update(
             handle.id, state=state, outcome=outcome, outcome_message=message,
             expected_files=summed['expected'], actual_files=summed['actual'],

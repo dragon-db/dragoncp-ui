@@ -25,7 +25,8 @@ secret and limit is set is on the [settings](settings.md) page.
 5. **Activity.** Code that changes something calls `activity_log.record`. Who did
    it comes from `current_actor`: the signed-in person, else what the thread
    declared with `acting_as`, else `system`. Pass `actor=` only where that answer is
-   missing or wrong: at sign-in, and on a worker thread.
+   missing or wrong: at sign-in, and on a worker thread. The outcome is how it ended:
+   partly done is `failed`, stopped before anything was done is `refused`.
 
 An actor is one of three kinds: a person, a named automation (`AUTO / retention`),
 or `system`. `system` means nobody was identified, not that nobody did it.

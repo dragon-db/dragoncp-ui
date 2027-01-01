@@ -15,11 +15,14 @@ Settings that an operator should be able to change now live in the database.
 reads both. This class is the env half and knows nothing about the other.
 """
 
+import logging
 import os
 from pathlib import Path
 from typing import Dict, List
 
 import env_file
+
+logger = logging.getLogger(__name__)
 
 
 #: The release this build is. Read from the `VERSION` file at the repository
@@ -91,19 +94,17 @@ class DragonCPConfig:
         self.env_file = os.path.join(script_dir, env_file)
         
         if os.path.exists(self.env_file):
-            print(f"✅ Found environment file: {self.env_file}")
+            logger.debug(f"Found environment file: {self.env_file}")
         else:
-            print(f"⚠️  Environment file not found: {self.env_file}")
-            print(f"   Please create {env_file} in the project root directory")
+            logger.warning(f"Environment file not found: {self.env_file}")
         
         self.env_config = self.load_env_config()
-        print(f"📋 Loaded environment configuration: {list(self.env_config.keys())}")
     
     def load_env_config(self) -> Dict[str, str]:
         """Load configuration from environment file (read-only)"""
         config = env_file.read(self.env_file)
-        for key, value in config.items():
-            print(f"  {key}: {_for_logging(key, value)}")
+        logger.info(f"Read {len(config)} settings from the environment file", extra={
+            'facts': {key: _for_logging(key, value) for key, value in config.items()}})
         return config
     
     def get(self, key: str, default: str = "") -> str:

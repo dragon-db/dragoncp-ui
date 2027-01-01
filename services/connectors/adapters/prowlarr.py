@@ -118,8 +118,9 @@ class ProwlarrConnector(Connector):
                 url = f"{url}?{urlencode(clean, doseq=True)}"
         # Never retried: a second search is a second hit on every tracker, and
         # a second grab is a second download.
-        result = transport.send(method, url, json=body, headers=self._headers(),
-                                timeout=timeout, max_retries=0)
+        result = transport.send(method, url, service=self.id, json=body, headers=self._headers(),
+                                timeout=timeout, max_retries=0,
+                                operation=transport.operation(method, path))
         if result.ok:
             return Answer(True, data=result.json, status=result.status_code,
                           duration_ms=result.duration_ms)
@@ -218,7 +219,8 @@ class ProwlarrConnector(Connector):
         target = self.download_url(url)
         if not target:
             return transport.DownloadResult(False, error='That download is not from Prowlarr')
-        return transport.fetch_download(target, headers=self._headers(),
+        return transport.fetch_download(target, service=self.id, headers=self._headers(),
+                                        operation='GET release file',
                                         timeout=WRITE_TIMEOUT, max_bytes=MAX_FILE_BYTES)
 
     def download_url(self, url: str) -> str:

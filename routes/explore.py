@@ -19,6 +19,7 @@ Every endpoint requires a valid session (`@require_auth`). Beyond that:
     "no session" from "empty library", which the old browse endpoints could not.
 """
 
+import logging
 import time
 from collections import defaultdict, deque
 from functools import wraps
@@ -28,6 +29,8 @@ from flask import Blueprint, g, jsonify, request
 from activity_log import record
 from auth import require_auth
 from services.explore.service import ExploreError, ExploreService
+
+logger = logging.getLogger(__name__)
 
 explore_bp = Blueprint('explore', __name__)
 
@@ -83,8 +86,7 @@ def handled(f):
                 body['session'] = status_of()
             return jsonify(body), error.status
         except Exception as error:  # noqa: BLE001 - surface, do not swallow
-            import traceback
-            traceback.print_exc()
+            logger.exception(f'{request.method} {request.path} failed: {error}')
             return jsonify({'status': 'error', 'message': str(error)}), 500
     return wrapper
 

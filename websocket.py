@@ -8,9 +8,10 @@ import logging
 import time
 import threading
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Dict, Optional
 from flask import request, session
 from flask_socketio import join_room, leave_room, disconnect
+import telemetry
 from auth import validate_websocket_token, websocket_identity_still_valid
 
 
@@ -106,6 +107,32 @@ def get_websocket_connection_snapshot():
 #: Set when the handlers are registered, so a status read can ask the transport
 #: layer which connections have moved from polling to WebSocket.
 _socketio = None
+
+
+#: A page whose connection ended less than this ago lost it, and comes back.
+AGAIN_SECONDS = 60
+#: When each sign-in lost its last connection.
+_lost_at: Dict[str, float] = {}
+
+
+def _say_closed(session_id: str, info: Dict[str, Any], why: str) -> None:
+    """How long it was open, and why it ended. `why` is a fixed word of the library or ours."""
+    now = time.monotonic()
+    for signed_in, at in list(_lost_at.items()):
+        if now - at > AGAIN_SECONDS:
+            _lost_at.pop(signed_in, None)
+    if info.get('session'):
+        _lost_at[info['session']] = now
+    opened = info.get('connected_at')
+    telemetry.tally('live.closed', 'live', telemetry.OK, facts={
+        'transport': _current_transport(session_id, info.get('transport', 'unknown')),
+        'why': why.replace(' ', '_'),
+        'open_seconds': round((datetime.now() - opened).total_seconds()) if opened else None})
+
+
+def _again_or_new(signed_in: Optional[str]) -> str:
+    lost_at = _lost_at.pop(signed_in or '', None)
+    return 'again' if lost_at is not None and time.monotonic() - lost_at <= AGAIN_SECONDS else 'new'
 
 
 def _current_transport(session_id: str, opened_with: str) -> str:
@@ -242,6 +269,7 @@ def require_token_to_open(socketio):
         header = environ.get('HTTP_AUTHORIZATION', '')
         token = header[7:] if header.startswith('Bearer ') else ''
         if not token or validate_websocket_token({'token': token}) is None:
+            telemetry.tally('live.refused', 'live', telemetry.SKIPPED)
             return 'Sign in first'
         return open_it(engine_id, environ)
 
@@ -267,6 +295,7 @@ def register_websocket_handlers(socketio):
                 session_id[:8],
                 transport,
             )
+            telemetry.tally('live.refused', 'live', telemetry.SKIPPED)
             return False
         identity = validate_websocket_token(auth_data)
 
@@ -276,6 +305,7 @@ def register_websocket_handlers(socketio):
                 session_id[:8],
                 transport,
             )
+            telemetry.tally('live.refused', 'live', telemetry.SKIPPED)
             # Reject the connection
             return False
 
@@ -300,6 +330,8 @@ def register_websocket_handlers(socketio):
                 'origin': request.headers.get('Origin', ''),
             }
             active_connections = len(websocket_connections)
+        telemetry.tally('live.opened', 'live', telemetry.OK, facts={
+            'transport': transport, 'how': _again_or_new(identity.get('session_id'))})
         logger.info(
             'WebSocket connected: sid=%s user=%s transport=%s active_connections=%s',
             session_id[:8],
@@ -311,7 +343,7 @@ def register_websocket_handlers(socketio):
         return True
 
     @socketio.on('disconnect')
-    def handle_disconnect():
+    def handle_disconnect(reason=None):
         """Handle WebSocket disconnection"""
         session_id = str(getattr(request, 'sid', ''))
         with websocket_connections_lock:
@@ -323,6 +355,8 @@ def register_websocket_handlers(socketio):
         _drop_subscriber(session_id)
         username = connection_info.get('username', 'unknown')
         transport = connection_info.get('transport', 'unknown')
+        if connection_info:  # Closed by us: said already, where the reason was known
+            _say_closed(session_id, connection_info, str(reason or 'not said'))
         logger.info(
             'WebSocket disconnected: sid=%s user=%s transport=%s active_connections=%s',
             session_id[:8],
@@ -374,6 +408,7 @@ def register_websocket_handlers(socketio):
             session_id, checked_snapshot, identity_only=True,
         ) is None:
             return
+        _say_closed(session_id, checked_snapshot, 'signed out')
         _drop_subscriber(session_id)
         disconnect()
 
@@ -488,6 +523,7 @@ def reap_stale_connections(socketio, current_time=None):
         with websocket_connections_lock:
             active_connections = len(websocket_connections)
         cleaned += 1
+        _say_closed(session_id, connection_info, 'signed out' if identity_only else 'idle')
         logger.info(
             'Cleaning stale WebSocket connection: sid=%s user=%s active_connections=%s',
             session_id[:8],

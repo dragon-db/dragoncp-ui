@@ -51,6 +51,8 @@ TRACK_EDIT_SOURCE_REF = 'tracks'
 FILE_MANAGER_SOURCE_REF = 'fmremove'
 #: The reference an Explore repair writes (the copy it removed).
 REPAIR_SOURCE_REF = 'repair'
+#: The reference "Back up now" writes (a copy an admin asked for).
+MANUAL_SOURCE_REF = 'byhand'
 
 DEFAULT_REASON = 'sync_replace'
 
@@ -60,6 +62,7 @@ RESTORE_REASON = 'restore_swap'
 TRACK_EDIT_REASON = 'track_edit'
 FILE_MANAGER_REASON = 'file_manager_delete'
 REPAIR_REASON = 'explore_repair'
+MANUAL_REASON = 'manual_backup'
 
 #: Facts a manifest-less version keeps from the index across a re-read.
 CARRIED_FIELDS = (
@@ -93,6 +96,8 @@ def reason_from(location: CaptureLocation) -> str:
         return FILE_MANAGER_REASON
     if ref == REPAIR_SOURCE_REF:
         return REPAIR_REASON
+    if ref == MANUAL_SOURCE_REF:
+        return MANUAL_REASON
     return DEFAULT_REASON
 
 

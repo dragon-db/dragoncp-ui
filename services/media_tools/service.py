@@ -38,6 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from services.local_library import VIDEO_EXTENSIONS
 from services.media_files import recorder as media_files_recorder
 from services.media_tools import readers
+from telemetry import FAILED, OK, SKIPPED, event, job_step, tally
 from services.media_tools.catalog import (
     EXTRA_SEARCH_DIRS, HELPERS, MATROSKA_EXTENSIONS, READERS, TOOLS, Tool,
     parse_version, remote_tools,
@@ -160,6 +161,7 @@ class MediaToolsService:
             if last and last.get('_finished_at') and \
                     asked_at - last['_finished_at'] < REMOTE_CHECK_SPACING and \
                     last.get('state') != 'not_checked':
+                _not_checked(side, 'throttled')
                 view = self._view('remote')
                 view['throttled'] = True
                 view['next_check_at'] = _iso(last['_finished_at'] + REMOTE_CHECK_SPACING)
@@ -168,6 +170,7 @@ class MediaToolsService:
             last = self._results[side]
             # Someone else's check finished while this one waited: theirs is fresh.
             if last and (last.get('_finished_at') or 0) >= asked_at:
+                _not_checked(side, 'just_checked')
                 return self._view(side)
             self._checking[side] = True
             try:
@@ -181,9 +184,13 @@ class MediaToolsService:
                 result['checked_at'] = _iso(result['_finished_at'])
                 if result['state'] != 'not_checked':
                     self._results[side] = result
-                    log.info('Media tools on the %s: %s', SIDE_LABELS[side].lower(),
-                             result['summary'])
+                    job_step(log, 'media_tools.checked', f'Media tools on the {side} server',
+                             {'ready': 'done', 'not_ready': 'failed'}.get(result['state'],
+                                                                          'limited'),
+                             result['summary'], side=side, automatic=auto,
+                             seconds=round(result['_finished_at'] - started, 1))
                 else:
+                    _not_checked(side, 'not_connected')
                     view = self._view(side)
                     view.update({k: v for k, v in result.items() if not k.startswith('_')})
                     return view
@@ -485,6 +492,7 @@ class MediaToolsService:
             read = self._read_local(entry, self._local_prefix(helpers), full)
         finally:
             self._read_locks['local'].release()
+        say_read('local', full, read)
         return {'side': 'local', 'path': os.path.basename(full),
                 'size': os.stat(full).st_size, **read}
 
@@ -532,6 +540,7 @@ class MediaToolsService:
         if read is None:
             prefix = self._local_prefix(result['helpers'])
             read = self._read_local(entry, prefix, full, raw)
+            say_read('local', full, read)
             files = media_files_recorder()
             if files is not None and read.get('ok'):
                 files.save_metadata(full, entry['name'], summary=read.get('info'),
@@ -583,6 +592,7 @@ class MediaToolsService:
                                   + ((err or '').strip()[:200] or f'exit {code}'), 502)
         rcode, body, seconds = parsed['reads'][entry['name']]
         read = _read_result(entry['name'], entry.get('version'), rcode, body, '', seconds, raw)
+        say_read('remote', rel, read)
         return {'side': 'remote', 'library': lib[0], 'path': rel, 'size': parsed['size'],
                 **read}
 
@@ -697,6 +707,24 @@ def _read_result(name: str, version: Optional[str], code: int, out: str, err: st
         except ValueError:
             pass
     return result
+
+
+def _not_checked(side: str, why: str) -> None:
+    """The page asked, and the last answer was shown. Only counted: it asks often."""
+    tally('media_tools.checked', 'media_tools', SKIPPED, facts={'side': side}, code=why)
+
+
+def say_read(side: str, path: str, read: Dict[str, Any]) -> None:
+    """
+    A damaged file shows here first, so the record names the file and the tool. One that
+    could be read is only counted, so a failure can be held against a number.
+    """
+    if read.get('ok'):
+        tally('media_tools.read', 'media_tools', OK, facts={'side': side, 'tool': read.get('tool')})
+    else:
+        event(log, 'media_tools.not_read', 'A video file could not be read', FAILED,
+              reason=read.get('error') or 'The tool gave no reason', level=logging.WARNING,
+              facts={'side': side, 'tool': read.get('tool'), 'path': path})
 
 
 def _parse_remote(out: str) -> Dict[str, Any]:

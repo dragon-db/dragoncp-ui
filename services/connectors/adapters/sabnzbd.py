@@ -17,6 +17,7 @@ it, and to clear its warnings. Every write goes through `_write`: refused in
 test mode, never sent twice.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlencode
@@ -31,6 +32,8 @@ from services.connectors.base import (
     Connector,
 )
 from services.connectors.registry import register
+
+logger = logging.getLogger(__name__)
 
 READ_TIMEOUT = 20.0
 LIST_TIMEOUT = 45.0
@@ -92,7 +95,8 @@ class SabnzbdConnector(Connector):
         query = {'output': 'json', 'apikey': self.secret('api_key'), 'mode': mode}
         query.update({k: v for k, v in params.items() if v not in (None, '')})
         result = transport.send('GET', f"{self._base()}/api?{urlencode(query)}",
-                                timeout=timeout, max_retries=0)
+                                service=self.id, timeout=timeout, max_retries=0,
+                                operation=mode, judge=_refused)
         parsed = result.json
         said = _said(parsed if parsed is not None else result.body)
         if said and 'api key' in said.lower():
@@ -249,7 +253,7 @@ class SabnzbdConnector(Connector):
     def _write(self, what: str, mode: str, **params: Any) -> Tuple[bool, str]:
         """Send one change. (sent, words). Refused in test mode; never retried."""
         if test_mode_enabled():
-            print(f"🧪 TEST_MODE: did not {what} in SABnzbd")
+            logger.info(f"TEST_MODE: did not {what} in SABnzbd")
             return False, 'Test mode: SABnzbd was not changed'
         answer = self._call(mode, timeout=WRITE_TIMEOUT, **params)
         if not answer.ok:
@@ -313,3 +317,11 @@ def _said(payload: Any) -> str:
     if text.lower() in ('api key incorrect', 'api key required', 'api key missing'):
         return text
     return ''
+
+
+def _refused(answer: Any) -> str:
+    """SABnzbd says no with a 200. Only how the call is counted; `_call` decides."""
+    said = _said(answer.parsed if answer.parsed is not None else answer.body)
+    if said:
+        return 'login_refused' if 'api key' in said.lower() else 'request_refused'
+    return '' if isinstance(answer.parsed, dict) else 'unknown_answer'

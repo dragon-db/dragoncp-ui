@@ -26,7 +26,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -54,17 +53,12 @@ class ActivityTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
 
-        with patch('builtins.print'):
-            self.db = DatabaseManager(os.path.join(self._tmp.name, 'activity.db'))
+        self.db = DatabaseManager(os.path.join(self._tmp.name, 'activity.db'))
 
         self.activity = Activity(self.db)
         self.transfers = Transfer(self.db)
         activity_log.set_store(self.activity)
         self.addCleanup(activity_log.set_store, None)
-
-        printer = patch('builtins.print')
-        printer.start()
-        self.addCleanup(printer.stop)
 
     def entries(self, **filters):
         return self.activity.query(limit=200, **filters)['entries']
@@ -175,9 +169,9 @@ class RecordingTests(ActivityTestCase):
             parts = set(path.parts)
             if parts & {'venv', 'tests', '__pycache__', 'demo', 'node_modules'}:
                 continue
-            # Not `handle.record(...)`: that is a Backup Engine run writing one
-            # of its own events, which has its own catalogue and its own check.
-            used |= set(re.findall(r"(?<!handle\.)record\w*\(\s*'([a-z_]+\.[a-z_]+)'",
+            # Not `handle.record(...)`, or `self.record(...)` in it: that is a Backup
+            # Engine run writing one of its own events, which has its own catalogue and its own check.
+            used |= set(re.findall(r"(?<!handle\.)(?<!self\.)record\w*\(\s*'([a-z_]+\.[a-z_]+)'",
                                    path.read_text()))
 
         self.assertTrue(used, 'no recorded actions found at all')

@@ -206,8 +206,8 @@ def _log_auth_status():
             "Configure WEBHOOK_SECRET and/or WEBHOOK_ALLOWED_IPS in "
             "dragoncp_env.env for security."
         )
-        print(
-            "WARNING: Webhook endpoints are UNAUTHENTICATED. "
+        logger.warning(
+            "Webhook endpoints are UNAUTHENTICATED. "
             "Configure WEBHOOK_SECRET and/or WEBHOOK_ALLOWED_IPS in "
             "dragoncp_env.env for security."
         )
@@ -218,13 +218,13 @@ def _log_auth_status():
             "No HMAC signature verification configured.",
             len(networks)
         )
-        print(f"Webhook auth: IP whitelist enabled ({len(networks)} entries)")
+        logger.info(f"Webhook auth: IP whitelist enabled ({len(networks)} entries)")
     elif has_secret and not has_ips:
         logger.info(
             "WEBHOOK_AUTH: HMAC signature verification enabled (X-DragonCP-Signature). "
             "No IP whitelist configured."
         )
-        print("Webhook auth: HMAC signature verification enabled")
+        logger.info("Webhook auth: HMAC signature verification enabled")
     else:
         networks = _parse_allowed_ips(config['allowed_ips_raw'])
         logger.info(
@@ -232,7 +232,7 @@ def _log_auth_status():
             "IP whitelist (%d entries). Request passes if EITHER check succeeds.",
             len(networks)
         )
-        print(f"Webhook auth: HMAC signature + IP whitelist ({len(networks)} entries)")
+        logger.info(f"Webhook auth: HMAC signature + IP whitelist ({len(networks)} entries)")
 
 
 def require_webhook_auth(f):

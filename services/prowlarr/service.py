@@ -29,12 +29,14 @@ import re
 import threading
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from activity_log import record, record_failure, record_refusal
 from env_flags import test_mode_enabled
+from telemetry import FAILED, OK, carry, event
 from services.prowlarr.arr import ArrLink, family_app, landing_category
 from services.prowlarr.views import (
     SEARCH_TYPES,
@@ -279,7 +281,7 @@ class ProwlarrService:
             self._searches[search.id] = search
         waiting = [r for r in rows if r['state'] == 'waiting']
         for row in waiting:
-            self._executor.submit(self._ask_one, adapter, search, row)
+            self._executor.submit(carry(self._ask_one), adapter, search, row)
         log.info('Prowlarr search %s started: %d indexers (%d skipped), type %s',
                  search.id, len(waiting), len(rows) - len(waiting), search_type)
         return {'ok': True, 'search_id': search.id, 'reused': False}
@@ -314,8 +316,24 @@ class ProwlarrService:
                 row.update(state='failed', count=0,
                            ms=answer.duration_ms if answer is not None else None,
                            error=(answer.error if answer is not None else error) or 'It did not answer')
-            if all(r['state'] != 'waiting' for r in search.indexers):
+            ended = all(r['state'] != 'waiting' for r in search.indexers)
+            if ended:
                 search.finished = self.clock()
+        if ended:
+            self._say_searched(search)
+
+    def _say_searched(self, search: Search) -> None:
+        states = Counter(r['state'] for r in search.indexers)
+        failed = next((r['error'] for r in search.indexers if r['state'] == 'failed'), None)
+        event(log, 'prowlarr.searched', 'A search ended', OK if states['done'] else FAILED,
+              job=search.id, code='indexers_failed' if failed else None,
+              reason=failed or (None if states['done'] else 'No indexer was asked'),
+              level=logging.WARNING if failed else None, facts={
+                  'state': 'every_indexer' if not states['failed'] else
+                  'some_indexers' if states['done'] else 'no_indexer',
+                  'indexers_answered': states['done'], 'indexers_failed': states['failed'],
+                  'releases': len(search.releases),
+                  'seconds': round(search.finished - search.started, 1)})
 
     def _last_record(self, adapter, indexer_id: int) -> Optional[int]:
         """The number of Prowlarr's newest history record for an indexer, taken

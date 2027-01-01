@@ -371,13 +371,15 @@ class SyncRunStore:
     # ---------------------------------------------------------------- events
 
     def add_event(self, run_id: str, stage: str, message: str,
-                  level: str = 'info', data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  level: str = 'info', data: Optional[Dict[str, Any]] = None, *,
+                  event: Optional[str] = None, outcome: Optional[str] = None,
+                  reason: Optional[str] = None) -> Dict[str, Any]:
         now = utc_now_iso()
         with self.db.get_connection() as conn:
             cursor = conn.execute(
-                "INSERT INTO sync_run_event (run_id, stage, level, message, data, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (run_id, stage, level, message, _dumps(data), now))
+                "INSERT INTO sync_run_event (run_id, stage, event, outcome, reason, level, "
+                "message, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, stage, event, outcome, reason, level, message, _dumps(data), now))
             event_id = cursor.lastrowid
             # Bound the log. Oldest lines go first; the end of a run's story is
             # the part a person opens it for.
@@ -390,8 +392,9 @@ class SyncRunStore:
                     "WHERE run_id = ? ORDER BY id ASC LIMIT ?)",
                     (run_id, count - MAX_EVENTS_PER_RUN))
             conn.commit()
-        return {'id': event_id, 'run_id': run_id, 'stage': stage, 'level': level,
-                'message': message, 'data': data, 'created_at': now}
+        return {'id': event_id, 'run_id': run_id, 'stage': stage, 'event': event,
+                'outcome': outcome, 'reason': reason, 'level': level, 'message': message,
+                'data': data, 'created_at': now}
 
     def events(self, run_id: str) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:

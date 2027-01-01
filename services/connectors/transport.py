@@ -20,12 +20,16 @@ Two rules hold here and nowhere else needs to know them:
 """
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import requests
+
+import telemetry
+from telemetry import meters
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +174,58 @@ def _ask(method: str, url: str, **options: Any) -> Any:
     return response
 
 
-def send(method: str, url: str, *,
+#: A part of a path that is a word of the service's own API.
+_PLAIN = re.compile(r'^(?:v\d|(?![0-9a-fA-F]{8,}$)[A-Za-z][A-Za-z_-]{0,29})$')
+
+#: Says no to a good HTTP answer, in one of the words of `telemetry/reasons.py`, or ''.
+Judge = Callable[[Any], str]
+
+
+def operation(method: str, path: str) -> str:
+    """
+    What was asked, for the numbers that are kept for good: `GET /api/v3/series/*`.
+
+    Pass the adapter's own path, never a whole address: a key can be in one. What is no
+    plain word becomes `*`, or every title would be a row of its own.
+    """
+    parts = path.partition('?')[0].split('/')
+    return f"{method.upper()} {'/'.join(p if not p or _PLAIN.match(p) else '*' for p in parts)}"
+
+
+def send(method: str, url: str, *, service: str, operation: str = '',
+         judge: Optional[Judge] = None, **options: Any) -> TransportResult:
+    """
+    Make one outbound request and say what happened. Options: see `_send`.
+
+    `service` is who is asked, as `telemetry/services.py` names it. Every call is
+    counted under it and under `operation`, and a line about it carries its tag.
+    `judge` only changes how the call is counted, not what the caller gets.
+    """
+    with telemetry.working_on(service=service):
+        result = _send(method, url, **options)
+        _count(service, method, url, result, operation, judge)
+    return result
+
+
+def _count(service: str, method: str, url: str, result: Any, operation: str = '',
+           judge: Optional[Judge] = None, ms: Optional[int] = None) -> None:
+    """Count one call. A line only when it is news: a dead service is asked every few seconds."""
+    said_no = ''
+    if result.ok and judge is not None:
+        try:
+            said_no = judge(result)
+        except Exception:  # noqa: BLE001 - how a call is counted never changes the call
+            logger.exception('Could not judge an answer of %s', service)
+    news = meters.called(service, ok=result.ok, status=result.status_code,
+                         ms=result.duration_ms if ms is None else ms, error=result.error,
+                         operation=operation, said_no=said_no)
+    meters.asked_again(service, getattr(result, 'attempts', 1) - 1, operation)
+    if not result.ok:
+        logger.log(logging.WARNING if news else logging.DEBUG, "Outbound %s %s failed: %s",
+                   method.upper(), redact_url(url), result.error)
+
+
+def _send(method: str, url: str, *,
          json: Optional[Any] = None,
          data: Optional[Any] = None,
          headers: Optional[Dict[str, str]] = None,
@@ -259,7 +314,6 @@ def send(method: str, url: str, *,
         if last.retry_after:
             time.sleep(min(last.retry_after, MAX_RETRY_AFTER))
 
-    logger.warning("Outbound %s %s failed: %s", method.upper(), safe_url, last.error)
     return last
 
 
@@ -274,7 +328,16 @@ class BytesResult:
     error: Optional[str] = None
 
 
-def fetch_bytes(url: str, *, headers: Optional[Dict[str, str]] = None,
+def fetch_bytes(url: str, *, service: str, operation: str = '', **options: Any) -> BytesResult:
+    """GET something that is not text. Counted like `send`; options: see `_fetch_bytes`."""
+    started = time.monotonic()
+    with telemetry.working_on(service=service):
+        result = _fetch_bytes(url, **options)
+        _count(service, 'GET', url, result, operation, ms=_elapsed_ms(started))
+    return result
+
+
+def _fetch_bytes(url: str, *, headers: Optional[Dict[str, str]] = None,
                 timeout: float = DEFAULT_TIMEOUT,
                 max_bytes: int = 5 * 1024 * 1024) -> BytesResult:
     """GET something that is not text, capped at `max_bytes`. Never raises.
@@ -325,7 +388,16 @@ class DownloadResult:
 MAX_DOWNLOAD_HOPS = 3
 
 
-def fetch_download(url: str, *, headers: Optional[Dict[str, str]] = None,
+def fetch_download(url: str, *, service: str, operation: str = '', **options: Any) -> DownloadResult:
+    """GET a release file. Counted like `send`; options: see `_fetch_download`."""
+    started = time.monotonic()
+    with telemetry.working_on(service=service):
+        result = _fetch_download(url, **options)
+        _count(service, 'GET', url, result, operation, ms=_elapsed_ms(started))
+    return result
+
+
+def _fetch_download(url: str, *, headers: Optional[Dict[str, str]] = None,
                    timeout: float = DEFAULT_TIMEOUT,
                    max_bytes: int = 10 * 1024 * 1024) -> DownloadResult:
     """GET a .torrent or .nzb, or the magnet link it redirects to. Never raises.

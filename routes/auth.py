@@ -10,6 +10,7 @@ account change available through the browser is a person changing their own
 password, which needs no privilege beyond being signed in.
 """
 
+import logging
 import login_guard
 from activity_log import record, record_failure, record_refusal
 from actor import SYSTEM_ACTOR, admin_actor
@@ -34,6 +35,8 @@ from auth import (
 from client_address import client_address
 from models.admin_account import AdminAccountError, validate_password
 from werkzeug.security import check_password_hash
+
+logger = logging.getLogger(__name__)
 
 auth_bp = Blueprint('auth', __name__)
 
@@ -121,7 +124,7 @@ def api_login():
     # this endpoint to test passwords at all.
     wait = login_guard.retry_after(username, address)
     if wait is not None:
-        print(f"🔒 Sign-in throttled for '{username}' from {address}; {wait}s remaining")
+        logger.warning(f"Sign-in throttled for '{username}' from {address}; {wait}s remaining")
         if login_guard.worth_recording():
             record_refusal(
                 'auth.login_blocked',
@@ -140,7 +143,7 @@ def api_login():
 
     if identity is None:
         locked_for = login_guard.record_failure(username, address)
-        print(f"🔒 Failed login attempt for user: {username} from {address}")
+        logger.warning(f"Failed login attempt for user: {username} from {address}")
         if login_guard.worth_recording():
             record_failure(
                 'auth.login_failed',
@@ -175,12 +178,12 @@ def api_login():
         store.record_login(identity['account_id'])
 
     if identity['source'] == SOURCE_ENV:
-        print(
-            f"⚠️  User '{identity['username']}' signed in with the environment-file "
+        logger.warning(
+            f"User '{identity['username']}' signed in with the environment-file "
             "fallback account — no administrators exist in the database"
         )
     else:
-        print(f"✅ User '{identity['username']}' logged in successfully")
+        logger.info(f"User '{identity['username']}' logged in successfully")
 
     return jsonify(_session_response(identity))
 
@@ -197,7 +200,7 @@ def api_logout():
     session_id = g.token_payload.get('ses')
     if store is not None and session_id:
         store.end_session(session_id, days=REFRESH_TOKEN_DAYS)
-    print(f"🔒 User '{username}' logged out")
+    logger.info(f"User '{username}' logged out")
     record('auth.logout', 'Signed out', target_type='account',
            target_id=g.current_account_id, target_label=username)
 
@@ -313,7 +316,7 @@ def api_refresh():
     identity, reason = resolve_identity(payload)
 
     if identity is None:
-        print(f"🔒 Refused token refresh for '{payload.get('sub')}': {reason}")
+        logger.warning(f"Refused token refresh for '{payload.get('sub')}': {reason}")
         return jsonify({
             'status': 'error',
             'message': 'This session is no longer valid. Please sign in again.',
@@ -323,7 +326,7 @@ def api_refresh():
     # Generate new access token
     access_token, access_expiry = generate_token(identity, payload.get('ses'))
 
-    print(f"🔄 Token refreshed for user: {identity['username']}")
+    logger.debug(f"Token refreshed for user: {identity['username']}")
 
     return jsonify({
         'status': 'success',
@@ -409,7 +412,7 @@ def api_change_password():
 
     if not check_password_hash(account['password_hash'], current_password):
         login_guard.record_failure(account['username'], address)
-        print(f"🔒 Password change refused for '{account['username']}': current password wrong")
+        logger.warning(f"Password change refused for '{account['username']}': current password wrong")
         # Not 401: the app signs out on every 401, and this session is still good.
         return jsonify({
             'status': 'error',
@@ -441,7 +444,7 @@ def api_change_password():
         must_change_password=False,
     )
 
-    print(f"🔑 Password changed for '{updated['username']}'; existing sessions retired")
+    logger.info(f"Password changed for '{updated['username']}'; existing sessions retired")
     record('auth.password_change', 'Changed their own password',
            target_type='account', target_id=updated['id'],
            target_label=updated['username'])

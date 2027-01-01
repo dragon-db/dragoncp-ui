@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """
-DragonCP Log Routes
-Provides authenticated API access to backend log entries.
+The log, the story behind one job, the report, and errors that a page reports.
+
+Reading is in `telemetry/log_files.py`, `chain.py` and `report.py`.
 """
 
 import logging
-import os
-import re
 from datetime import datetime
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, Response, current_app, jsonify, request, send_file
 
+import timeutil
 from auth import require_auth
-from logging_setup import get_log_file_path
+from logging_setup import get_log_file_path, get_records_file_path
+from telemetry import browser, chain, log_files, services
+from telemetry.report import Report, as_text, reader
 
 
 logs_bp = Blueprint("logs", __name__)
@@ -21,183 +23,105 @@ logger = logging.getLogger("dragoncp.routes.logs")
 
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 1000
-MAX_SCAN_LINES = 20000
-MIN_SCAN_LINES = 1000
-LEVEL_PATTERN = re.compile(r"\|\s*(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s*\|")
-RECORD_START_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\|")
-
-
-def _normalize_level(value: str) -> str:
-    if not value:
-        return "ERROR"
-
-    normalized = str(value).strip().upper()
-    if normalized in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "ALL"}:
-        return normalized
-    return "ERROR"
+MAX_ID = 120
+#: The report compares with the period before, and hourly numbers are kept for a year.
+MAX_REPORT_DAYS = 180
 
 
 def _parse_limit(value: str) -> int:
     try:
         limit = int(value)
     except (TypeError, ValueError):
-        limit = DEFAULT_LIMIT
-
-    if limit < 1:
         return DEFAULT_LIMIT
-    return min(limit, MAX_LIMIT)
-
-
-def _extract_level(log_record: str) -> str:
-    if not log_record:
-        return "INFO"
-
-    lines = [line for line in log_record.splitlines() if line.strip()]
-    if not lines:
-        return "INFO"
-
-    first_line_match = LEVEL_PATTERN.search(lines[0])
-    if first_line_match:
-        return first_line_match.group(1)
-
-    for line in lines[1:]:
-        match = LEVEL_PATTERN.search(line)
-        if match:
-            return match.group(1)
-
-    return "INFO"
-
-
-def _group_records(lines: list[str]) -> list[str]:
-    records: list[str] = []
-    current_record_lines: list[str] = []
-
-    for line in lines:
-        if RECORD_START_PATTERN.match(line):
-            if current_record_lines:
-                records.append("\n".join(current_record_lines))
-            current_record_lines = [line]
-            continue
-
-        if current_record_lines:
-            current_record_lines.append(line)
-
-    if current_record_lines:
-        records.append("\n".join(current_record_lines))
-
-    return records
-
-
-def _level_matches(entry_level: str, requested_level: str) -> bool:
-    if requested_level == "ALL":
-        return True
-    if requested_level == "ERROR":
-        return entry_level in {"ERROR", "CRITICAL"}
-    if requested_level == "WARNING":
-        return entry_level in {"WARNING", "ERROR", "CRITICAL"}
-    return entry_level == requested_level
-
-
-def _tail_lines(file_path: Path, line_limit: int) -> list[str]:
-    if line_limit <= 0:
-        return []
-
-    chunk_size = 8192
-    buffer = bytearray()
-    newline_count = 0
-
-    with file_path.open("rb") as handle:
-        handle.seek(0, os.SEEK_END)
-        cursor = handle.tell()
-
-        while cursor > 0 and newline_count <= line_limit:
-            read_size = min(chunk_size, cursor)
-            cursor -= read_size
-            handle.seek(cursor)
-            chunk = handle.read(read_size)
-            buffer[:0] = chunk
-            newline_count = buffer.count(b"\n")
-
-    text = buffer.decode("utf-8", errors="replace")
-    lines = text.splitlines()
-
-    if len(lines) > line_limit:
-        return lines[-line_limit:]
-    return lines
+    return min(limit, MAX_LIMIT) if limit >= 1 else DEFAULT_LIMIT
 
 
 @logs_bp.route("/logs", methods=["GET"])
 @require_auth
 def api_logs():
-    requested_level = _normalize_level(request.args.get("level", "ERROR"))
-    limit = _parse_limit(request.args.get("limit", str(DEFAULT_LIMIT)))
-    search_term = (request.args.get("search") or "").strip().lower()
+    level = (request.args.get("level") or "ERROR").strip().upper()
+    if level != "ALL" and level not in log_files.LEVELS:
+        level = "ERROR"
+    service = (request.args.get("service") or "").strip()
+    if service not in services.SERVICES:
+        service = ""
+    limit = _parse_limit(request.args.get("limit"))
+    path = get_records_file_path()
+    found = log_files.read(path, level=level, service=service, limit=limit,
+                           search=request.args.get("search") or "",
+                           job=(request.args.get("job") or "").strip()[:MAX_ID])
+    changed = path.stat().st_mtime if path.is_file() else None
+    return jsonify({
+        "status": "success",
+        "log_file": get_log_file_path().name,
+        "level": level,
+        "service": service,
+        "limit": limit,
+        "entries": found.entries,
+        "looked_back_to": timeutil.to_wire(found.since),
+        "everything": found.everything,
+        "last_modified": timeutil.to_wire(datetime.fromtimestamp(changed).astimezone())
+        if changed else None,
+        "services": services.as_list(),
+    })
 
-    log_path = get_log_file_path()
+
+@logs_bp.route("/logs/chain", methods=["GET"])
+@require_auth
+def api_logs_chain():
+    """Everything recorded about one job and what it belongs to."""
+    job = (request.args.get("id") or "").strip()
+    if not job or len(job) > MAX_ID:
+        return jsonify({"status": "error", "message": "Say which job"}), 400
+    entries = chain.chain(_rows(), job)
+    return jsonify({"status": "success", "id": job, "entries": entries,
+                    "cut": len(entries) >= chain.MOST})
+
+
+@logs_bp.route("/logs/report", methods=["GET"])
+@require_auth
+def api_logs_report():
+    """How the app behaved: JSON for an AI, or `format=text` for a person."""
     try:
-        relative_log_path = str(log_path.relative_to(Path.cwd())) if log_path.is_absolute() else str(log_path)
+        days = float(request.args.get("days") or 7)
     except ValueError:
-        relative_log_path = str(log_path)
+        days = 7.0
+    days = min(MAX_REPORT_DAYS, days) if days > 0 else 7.0
+    report = Report(_rows(), days=days, names=request.args.get("names") == "1",
+                    version=(request.args.get("version") or "").strip() or None,
+                    log_file=get_records_file_path()).build()
+    if request.args.get("format") == "text":
+        return Response(as_text(report), mimetype="text/plain")
+    answer = jsonify({"status": "success", "report": report})
+    if request.args.get("download") == "1":
+        name = f"dragoncp-report-{datetime.now():%Y-%m-%d}.json"
+        answer.headers["Content-Disposition"] = f'attachment; filename="{name}"'
+    return answer
 
-    if not log_path.exists():
-        return jsonify(
-            {
-                "status": "success",
-                "log_file": relative_log_path,
-                "level": requested_level,
-                "limit": limit,
-                "lines": [],
-                "line_count": 0,
-                "message": "Log file is not created yet.",
-            }
-        )
 
-    scan_limit = max(MIN_SCAN_LINES, min(limit * 25, MAX_SCAN_LINES))
-    recent_lines = _tail_lines(log_path, scan_limit)
-    recent_records = _group_records(recent_lines)
-
-    filtered_entries = []
-    for raw_record in reversed(recent_records):
-        if search_term and search_term not in raw_record.lower():
-            continue
-
-        level = _extract_level(raw_record)
-        if not _level_matches(level, requested_level):
-            continue
-
-        filtered_entries.append({"level": level, "text": raw_record})
-        if len(filtered_entries) >= limit:
-            break
-
-    filtered_entries.reverse()
-    stat_info = log_path.stat()
-
-    return jsonify(
-        {
-            "status": "success",
-            "log_file": relative_log_path,
-            "level": requested_level,
-            "limit": limit,
-            "line_count": len(filtered_entries),
-            "size_bytes": stat_info.st_size,
-            "last_modified": datetime.fromtimestamp(stat_info.st_mtime).isoformat(),
-            "lines": filtered_entries,
-        }
-    )
+def _rows():
+    return reader(current_app.config["DATABASE_PATH"])
 
 
 @logs_bp.route("/logs/download", methods=["GET"])
 @require_auth
 def api_logs_download():
-    log_path = get_log_file_path()
-
-    if not log_path.exists():
+    """The readable file, or with `for=programs` the one with every detail."""
+    wanted: Path = (get_records_file_path() if request.args.get("for") == "programs"
+                    else get_log_file_path())
+    if not wanted.exists():
         return jsonify({"status": "error", "message": "Log file is not available."}), 404
+    logger.info("The log file %s was downloaded", wanted.name)
+    return send_file(wanted, as_attachment=True, download_name=wanted.name, mimetype="text/plain")
 
-    logger.info("Serving log download for %s", log_path)
-    return send_file(
-        log_path,
-        as_attachment=True,
-        download_name=log_path.name,
-        mimetype="text/plain",
-    )
+
+@logs_bp.route("/browser-errors", methods=["POST"])
+@require_auth
+def api_browser_error():
+    """An open page says what broke in it."""
+    if (request.content_length or browser.MAX_BYTES + 1) > browser.MAX_BYTES:
+        return jsonify({"status": "error", "message": "Too long"}), 413
+    sent = request.get_json(silent=True)
+    if not isinstance(sent, dict):
+        return jsonify({"status": "error", "message": "Nothing to write down"}), 400
+    return jsonify({"status": "success", "saved": browser.reported(sent)})

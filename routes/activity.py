@@ -9,10 +9,13 @@ audits is not worth keeping. Entries age out only if someone prunes the table
 on the server.
 """
 
+import logging
 from flask import Blueprint, jsonify, request
 
 from auth import require_auth
 from models.activity import ACTIONS
+
+logger = logging.getLogger(__name__)
 
 activity_bp = Blueprint('activity', __name__)
 
@@ -94,7 +97,7 @@ def api_activity():
     except ValueError as error:
         return _fail(str(error), 400)
     except Exception as error:  # noqa: BLE001
-        print(f"❌ Error reading the activity trail: {error}")
+        logger.error(f"Error reading the activity trail: {error}")
         return _fail(f'Failed to read activity: {error}', 500)
 
 

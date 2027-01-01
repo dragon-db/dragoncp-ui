@@ -55,8 +55,7 @@ class AuthRouteTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
 
-        with patch('builtins.print'):
-            self.db = DatabaseManager(os.path.join(self._tmp.name, 'auth_routes.db'))
+        self.db = DatabaseManager(os.path.join(self._tmp.name, 'auth_routes.db'))
 
         self.store = AdminAccount(self.db)
         auth.set_account_store(self.store)
@@ -65,10 +64,6 @@ class AuthRouteTests(unittest.TestCase):
         config_patch = patch.object(auth, 'get_auth_config', return_value=dict(TEST_AUTH_CONFIG))
         config_patch.start()
         self.addCleanup(config_patch.stop)
-
-        print_patch = patch('builtins.print')
-        print_patch.start()
-        self.addCleanup(print_patch.stop)
 
         login_guard.reset()
         login_guard.configure(max_attempts=3, window_seconds=900, lockout_seconds=900, enabled=True)

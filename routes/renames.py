@@ -13,6 +13,7 @@ Nothing here reads Sonarr on a page view. A preview or a rename reads one
 series; a title check reads one list per series with a TBA episode.
 """
 
+import logging
 import threading
 from functools import wraps
 
@@ -21,6 +22,9 @@ from flask import Blueprint, g, jsonify, request
 from activity_log import record
 from auth import require_auth
 from services.renames.service import RenamesError, RenamesService
+from telemetry import carry
+
+logger = logging.getLogger(__name__)
 
 renames_bp = Blueprint('renames', __name__)
 
@@ -42,8 +46,7 @@ def handled(f):
         except RenamesError as error:
             return jsonify({'status': 'error', 'message': error.message}), error.status
         except Exception as error:  # noqa: BLE001 - surface, do not swallow
-            import traceback
-            traceback.print_exc()
+            logger.exception(f'{request.method} {request.path} failed: {error}')
             return jsonify({'status': 'error', 'message': str(error)}), 500
     return wrapper
 
@@ -135,7 +138,7 @@ def api_titles_check():
         summary = renames_service.check_folder(media_type or '', folder)
         return jsonify({'status': 'success', 'summary': summary})
     after = renames_service.checks_finished
-    threading.Thread(target=renames_service.check_all, kwargs={'trigger': 'manual'},
+    threading.Thread(target=carry(renames_service.check_all), kwargs={'trigger': 'manual'},
                      daemon=True, name='title-check').start()
     record('explore.check_titles', 'Started a title check of the TV and anime libraries')
     return jsonify({'status': 'success', 'started': True, 'after': after}), 202

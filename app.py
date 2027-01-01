@@ -14,12 +14,12 @@ from flask import Flask, request, jsonify, g
 from flask_socketio import SocketIO
 
 import env_file
-from logging_setup import configure_logging, get_log_file_path
+from logging_setup import configure_logging, get_log_file_path, lost_lines
 from frontend_serving import serve_frontend
 import timeutil
 
 # Import configuration and managers
-from config import DragonCPConfig
+from config import APP_VERSION, DragonCPConfig
 from services.remote_session import RemoteSession
 from websocket import (
     register_websocket_handlers,
@@ -39,6 +39,12 @@ from models import DatabaseManager, AdminAccount, Activity
 from models.webhook import RenameNotification
 
 from env_flags import env_flag, test_mode_enabled
+import telemetry.recorder
+from telemetry import run_life
+from telemetry.health import HealthWatch
+from telemetry.meters import meters
+from telemetry.web import answered
+from models.telemetry import TelemetryStore
 
 # Import services
 from services import TransferCoordinator
@@ -112,7 +118,7 @@ _early_config = env_file.read()
 for _config_key, _config_value in _early_config.items():
     os.environ.setdefault(_config_key, _config_value)
 
-configure_logging()
+configure_logging(APP_VERSION, test_mode_enabled())
 LOG_FILE_PATH = get_log_file_path()
 logger = logging.getLogger("dragoncp.app")
 
@@ -188,6 +194,10 @@ socketio = SocketIO(
     logger=SOCKETIO_VERBOSE_LOGGING,
     engineio_logger=SOCKETIO_VERBOSE_LOGGING,
 )
+# Both libraries add a handler of their own, and every line then came twice.
+for _library in ('socketio', 'engineio'):
+    for _logger in (logging.getLogger(_library), logging.getLogger(f'{_library}.server')):
+        _logger.handlers.clear()
 
 socketio_runtime_info = {
     'async_mode': SOCKETIO_ASYNC_MODE,
@@ -236,7 +246,23 @@ if SOCKETIO_ASYNC_MODE == 'threading' and not SOCKETIO_WEBSOCKET_TRANSPORT_READY
 config = DragonCPConfig()
 ssh_manager = None
 db_manager = DatabaseManager()
+
+# Records from here on go to the database, first of all how the last run ended.
+telemetry_store = TelemetryStore(db_manager)
+app.config['DATABASE_PATH'] = db_manager.db_path  # the report opens it read-only
+records_writer = telemetry.recorder.Recorder(telemetry_store, APP_VERSION, meters=meters)
+telemetry.recorder.configure(records_writer)
+health_watch = HealthWatch(telemetry_store, records_writer, db_path=db_manager.db_path,
+                           live_connections=lambda: len(websocket_connections),
+                           lost_lines=lost_lines)
+health_watch.started(APP_VERSION)
+records_writer.start()
+run_life.on_stop(APP_VERSION, records_writer)
+
 transfer_coordinator = TransferCoordinator(config, db_manager, socketio)
+health_watch.copies = transfer_coordinator.queue_manager.health
+for _job in health_watch.scheduler_jobs():
+    transfer_coordinator.scheduler.register(_job)
 
 # The master media table: every video file on the media server and what
 # happened to it. Registered before anything that changes a file can run, so
@@ -585,19 +611,9 @@ def after_request(response):
     response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
     response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
 
-    if not request.path.startswith('/assets/'):
-        request_started_at = getattr(g, 'request_started_at', None)
-        elapsed_ms = -1
-        if request_started_at is not None:
-            elapsed_ms = int((time.perf_counter() - request_started_at) * 1000)
-        if not request.path.startswith('/api/logs'):
-            logging.getLogger('dragoncp.http').info(
-                '%s %s -> %s (%sms)',
-                request.method,
-                request.path,
-                response.status_code,
-                elapsed_ms,
-            )
+    started_at = getattr(g, 'request_started_at', None)
+    answered(request, response,
+             int((time.perf_counter() - started_at) * 1000) if started_at else 0)
     
     return response
 

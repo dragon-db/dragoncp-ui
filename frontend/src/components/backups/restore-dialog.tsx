@@ -10,6 +10,7 @@ import {
   IconClockHour4,
   IconEye,
   IconFlask,
+  IconInfoCircle,
   IconRestore,
 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
@@ -328,6 +329,21 @@ function VersionPlanBlock({
               </p>
             )}
           </div>
+
+          {version.same_as_library ? (
+            <Line icon={IconInfoCircle}>
+              {version.reason === "manual_backup"
+                ? "The library file is the same as this copy, so there is nothing to restore. Restoring anyway swaps the two, and the one left in Backups is not pinned."
+                : "This copy is the same as the library file. A restore would change nothing."}
+            </Line>
+          ) : (
+            version.reason === "manual_backup" && (
+              <Line icon={IconInfoCircle}>
+                Restoring moves this copy out of Backups into the library. The file there now takes
+                its place in Backups, unpinned. Press Back up now again if you want a safety copy.
+              </Line>
+            )
+          )}
 
           {version.warnings.map((warning) => (
             <p key={warning} className="flex items-start gap-2 text-[13px] text-amber-300">

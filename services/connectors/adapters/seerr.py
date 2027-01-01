@@ -135,8 +135,9 @@ class SeerrConnector(Connector):
             if clean:
                 url = f"{url}?{urlencode(clean)}"
         # Never retried: a comment sent twice is two comments.
-        result = transport.send(method, url, json=body, headers=self._headers(),
-                                timeout=timeout, max_retries=0)
+        result = transport.send(method, url, service=self.id, json=body, headers=self._headers(),
+                                timeout=timeout, max_retries=0,
+                                operation=transport.operation(method, path))
         if result.ok:
             return Answer(True, data=result.json, status=result.status_code)
         status = result.status_code

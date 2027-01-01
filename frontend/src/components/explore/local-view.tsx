@@ -7,6 +7,7 @@ import { useReplacedEdits } from "@/hooks/useMediaFiles";
 import {
   IconAdjustmentsHorizontal,
   IconArrowLeft,
+  IconArchive,
   IconArrowMerge,
   IconChevronRight,
   IconClipboard,
@@ -51,8 +52,9 @@ import { UploadPop, type UploadTarget } from "@/components/local-files/upload-po
 import { sizeText } from "@/components/local-files/vocab";
 import "@/components/remote-space/remote-space.css";
 import "@/components/local-files/local-files.css";
+import { BackUpPop } from "@/components/backups/back-up-pop";
 import { KeptMarker, KeptVersionsPop } from "@/components/backups/kept-versions";
-import { useBackupRunEvents, useBackupsForMedia } from "@/hooks/useBackups";
+import { useBackupRunEvents, useBackupsForMedia, type BackUpScope } from "@/hooks/useBackups";
 import { useLocalFacts, useLocalFiles } from "@/hooks/useLocalFiles";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { hasTitles } from "@/hooks/useRenames";
@@ -723,6 +725,9 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
   const keptQuery = useBackupsForMedia(library, keptTitle);
   const keptEpisodes = keptQuery.data?.folder === keptTitle ? keptQuery.data?.episodes : undefined;
   const [keptScope, setKeptScope] = useState<KeptScope | null>(null);
+  const [backUp, setBackUp] = useState<BackUpScope | null>(null);
+  const backUpFiles = (files: FileEntry[]) =>
+    setBackUp({ library, paths: files.map((file) => file.path) });
   // A restore that finishes in the background refreshes this listing.
   useBackupRunEvents();
   // While the next folder loads, the last one stays on screen but is not acted on.
@@ -1310,6 +1315,16 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
         trackFiles
       )
     );
+  if (trackFiles.length) {
+    backupActions.unshift({
+      key: "backup",
+      Icon: IconArchive,
+      title:
+        trackFiles.length === 1 ? "Back up now" : `Back up ${count(trackFiles.length, "file")} now`,
+      detail: "Keeps a copy in Backups. The library stays as it is.",
+      onClick: () => backUpFiles(trackFiles),
+    });
+  }
   const toolActions: PanelAction[] = [
     ...(oneVideo
       ? [
@@ -1398,6 +1413,13 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
           onClick: () =>
             tools.openEditTracks(trackScopeOf(title, flat ? "Movie file" : "1 file", [entry])),
           off,
+        },
+        {
+          key: "backup",
+          label: "Back up now",
+          Icon: IconArchive,
+          onClick: () => backUpFiles([entry]),
+          off,
         }
       );
       // Only where the folder on screen is the video's own: the upload goes there.
@@ -1464,6 +1486,12 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
                 label: `Edit tracks of ${count(trackFiles.length, "file")}`,
                 Icon: IconAdjustmentsHorizontal,
                 onClick: editTracks,
+              },
+              {
+                key: "backup",
+                label: `Back up ${count(trackFiles.length, "file")} now`,
+                Icon: IconArchive,
+                onClick: () => backUpFiles(trackFiles),
               },
             ]
           : [],
@@ -1589,7 +1617,7 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (pop !== null || upload !== null || pictureShown !== null) return;
+      if (pop !== null || upload !== null || pictureShown !== null || backUp !== null) return;
       if (panelOpen || typingIn(event.target)) return;
       if (tools.busy || titleTools.busy) return;
       const command = event.ctrlKey || event.metaKey;
@@ -1659,7 +1687,8 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
     if (!event.dataTransfer.types.includes("Files")) return;
     // Without this the browser would leave the page to open the file.
     event.preventDefault();
-    const allowed = !uploadOff && !upload && !pop && !panelOpen && !tools.busy && !titleTools.busy;
+    const allowed =
+      !uploadOff && !upload && !pop && !backUp && !panelOpen && !tools.busy && !titleTools.busy;
     if (event.type === "dragover") {
       event.dataTransfer.dropEffect = allowed ? "copy" : "none";
       setDraggingFiles(allowed);
@@ -2316,6 +2345,23 @@ function LocalView({ library, path, initialFilter, reapply }: ExploreLocalProps)
       />
       {tools.dialogs}
       {titleTools.dialogs}
+      <BackUpPop
+        scope={backUp}
+        onClose={() => setBackUp(null)}
+        onSeeKept={
+          keptTitle
+            ? () => {
+                setBackUp(null);
+                setKeptScope({
+                  mediaType: library,
+                  folder: keptTitle,
+                  key: null,
+                  label: keptTitle,
+                });
+              }
+            : undefined
+        }
+      />
       <KeptVersionsPop scope={keptScope} onClose={() => setKeptScope(null)} />
     </div>
   );

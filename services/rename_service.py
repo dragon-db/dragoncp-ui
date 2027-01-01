@@ -15,6 +15,7 @@ any filesystem operation to prevent directory traversal attacks.
 See security.py for the validation implementation.
 """
 
+import logging
 import os
 import json
 from datetime import datetime
@@ -28,6 +29,9 @@ from services.title_folders import TitleFolders
 from security import assert_path_within_bounds, validate_relative_path, PathTraversalError
 from services.explore.identity import is_media_file, parse_episode_keys
 from services.renames.naming import sidecars as sidecar_names
+from telemetry import job_ended
+
+logger = logging.getLogger(__name__)
 
 
 class RenameService:
@@ -81,8 +85,8 @@ class RenameService:
             # Parse the rename webhook data
             rename_data = self._parse_rename_data(webhook_data, media_type)
             
-            print(f"📝 Processing rename webhook for {rename_data['series_title']}")
-            print(f"   Total files to rename: {rename_data['total_files']}")
+            logger.info(f"Processing rename webhook for {rename_data['series_title']}")
+            logger.debug(f"Total files to rename: {rename_data['total_files']}")
             
             # Store initial notification in database
             raw_webhook_json = json.dumps(webhook_data, indent=2)
@@ -111,7 +115,7 @@ class RenameService:
                     changed_titles = self.renames.note_webhook_renames(
                         media_type, folder, renamed_files)
                 except Exception as e:  # noqa: BLE001 - the rename itself is done
-                    print(f"⚠️  Could not update the title state after a rename: {e}")
+                    logger.warning(f"Could not update the title state after a rename: {e}")
 
             # Calculate results
             success_count = sum(1 for f in renamed_files if f['status'] == 'success')
@@ -169,7 +173,7 @@ class RenameService:
                     f"Rename completed on disk for {rename_data['series_title']}, but Rename History could not be updated"
                 )
                 result['persistence_error'] = True
-                print(f"⚠️  {result['message']}")
+                logger.warning(f"{result['message']}")
 
             # The files did change, so everybody hears of it either way.
             if self.socketio:
@@ -179,8 +183,17 @@ class RenameService:
                 self.renames.check_later(media_type, folder)
             
             # Log result
-            status_icon = {'completed': '✅', 'partial': '⚠️', 'not_here': 'ℹ️'}.get(status, '❌')
-            print(f"{status_icon} Rename {status}: {success_count}/{rename_data['total_files']} files renamed for {rename_data['series_title']}")
+            job_ended(logger, 'rename.webhook', f"Sonarr renamed: {rename_data['series_title']}",
+                      done=success_count, failed=failed_count, skipped=not_here_count,
+                      not_here=not_here_count,
+                      changed=sum(1 for f in renamed_files if f['status'] == 'success'
+                                  and f.get('changed') is not False),
+                      why='; '.join(sorted({str(f['message']) for f in renamed_files
+                                            if f['status'] != 'success'})),
+                      job=notification_id, saved=bool(update_succeeded),
+                      already_named=sum(1 for f in renamed_files if f.get('changed') is False),
+                      found_by_episode=sum(1 for f in renamed_files
+                                           if f.get('matched_by_episode')))
             
             # Send Discord notification
             if self.notification_service:
@@ -189,9 +202,7 @@ class RenameService:
             return (update_succeeded and status != 'failed', result)
 
         except Exception as e:
-            print(f"❌ Error processing rename webhook: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error processing rename webhook: {e}")
             return (False, {
                 'status': 'failed',
                 'message': f"Failed to process rename webhook: {str(e)}",
@@ -376,14 +387,14 @@ class RenameService:
                         result['message'] = 'Not on this disk'
                         result['error'] = None
                         log_msg = f"ℹ️  Not on this disk: {result['previous_name']}"
-                    print(f"   {log_msg}")
+                    logger.debug('%s', log_msg)
                     operation_logs.append(log_msg)
                 elif os.path.exists(local_new_path):
                     result['status'] = 'failed'
                     result['message'] = 'Target file already exists'
                     result['error'] = f"Target file already exists: {local_new_path}"
                     log_msg = f"❌ Target exists: {result['new_name']}"
-                    print(f"   {log_msg}")
+                    logger.warning('%s', log_msg)
                     operation_logs.append(log_msg)
                 else:
                     sidecars = self._sidecars(source_path, local_new_path)
@@ -418,7 +429,7 @@ class RenameService:
                         result['error'] = None
                         log_msg = f"✅ Renamed: {os.path.basename(source_path)} → {result['new_name']}"
                         result['sidecars'] = self._move_sidecars(sidecars)
-                    print(f"   {log_msg}")
+                    logger.debug('%s', log_msg)
                     operation_logs.append(log_msg)
                         
             except PathTraversalError as e:
@@ -427,28 +438,28 @@ class RenameService:
                 result['message'] = 'Path traversal rejected'
                 result['error'] = f"Security: {str(e)}"
                 log_msg = f"SECURITY: Path traversal blocked for {result['previous_name']}: {e}"
-                print(f"   {log_msg}")
+                logger.warning('%s', log_msg)
                 operation_logs.append(log_msg)
             except PermissionError as e:
                 result['status'] = 'failed'
                 result['message'] = 'Permission denied'
                 result['error'] = f"Permission denied: {str(e)}"
                 log_msg = f"❌ Permission denied: {result['previous_name']}"
-                print(f"   {log_msg}")
+                logger.warning('%s', log_msg)
                 operation_logs.append(log_msg)
             except OSError as e:
                 result['status'] = 'failed'
                 result['message'] = f"OS error: {str(e)}"
                 result['error'] = f"OS error: {str(e)}"
                 log_msg = f"❌ OS error renaming {result['previous_name']}: {e}"
-                print(f"   {log_msg}")
+                logger.warning('%s', log_msg)
                 operation_logs.append(log_msg)
             except Exception as e:
                 result['status'] = 'failed'
                 result['message'] = f"Unexpected error: {str(e)}"
                 result['error'] = f"Unexpected error: {str(e)}"
                 log_msg = f"❌ Error renaming {result['previous_name']}: {e}"
-                print(f"   {log_msg}")
+                logger.warning('%s', log_msg)
                 operation_logs.append(log_msg)
             
             results.append(result)
@@ -510,7 +521,7 @@ class RenameService:
             return TitleFolders(self.rename_model.db, media_type,
                                 self.path_service.get_base_destination(media_type) or '')
         except Exception as e:  # noqa: BLE001 - a lookup must never stop a rename
-            print(f"⚠️  Could not read which folders the titles have here: {e}")
+            logger.warning(f"Could not read which folders the titles have here: {e}")
             return None
 
     def _folder_here(self, rename_data: Dict) -> Tuple[str, bool]:
@@ -595,7 +606,7 @@ class RenameService:
                 parsed = self._parse_rename_data(json.loads(raw_webhook_data), notification.get('media_type', ''))
                 return parsed.get('renamed_files', [])
             except (TypeError, ValueError, json.JSONDecodeError) as e:
-                print(f"⚠️  Failed to parse stored rename webhook JSON for verification: {e}")
+                logger.warning(f"Failed to parse stored rename webhook JSON for verification: {e}")
 
         if isinstance(renamed_files, list):
             return renamed_files
