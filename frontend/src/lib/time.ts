@@ -294,13 +294,17 @@ export function stamp(value: TimeInput, options: { seconds?: boolean; now?: numb
   if (dayKey(ms) === dayKey(options.now ?? Date.now())) {
     return clock(ms, { seconds: options.seconds });
   }
-  return dateTime(ms, { year: "auto" });
+  return dateTime(ms, { year: wantsYear(ms, "auto", options.now) });
 }
 
-function wantsYear(value: TimeInput, year: boolean | "auto" | undefined): boolean {
+function wantsYear(
+  value: TimeInput,
+  year: boolean | "auto" | undefined,
+  now: number = Date.now()
+): boolean {
   if (year !== "auto") return year ?? true;
   const key = typeof value === "string" && DATE_ONLY.test(value.trim()) ? value : dayKey(value);
-  return key.slice(0, 4) !== dayKey(Date.now()).slice(0, 4);
+  return key.slice(0, 4) !== dayKey(now).slice(0, 4);
 }
 
 /**

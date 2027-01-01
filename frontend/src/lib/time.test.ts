@@ -111,6 +111,8 @@ test("stamp is the clock for today and the date otherwise", () => {
   assert.equal(stamp(MOMENT, { now, seconds: true }), "6:31:05 PM");
   // 20 h earlier is 10:31 PM IST the day before.
   assert.equal(stamp(MOMENT - 20 * 3600_000, { now }), "5 Oct, 10:31 PM");
+  // The year shows once it is not the year of "now".
+  assert.equal(stamp(MOMENT, { now: Date.UTC(2027, 0, 1, 12, 0, 0) }), "6 Oct 2026, 6:31 PM");
   assert.equal(isToday(MOMENT, now), true);
   assert.equal(isToday(MOMENT - 20 * 3600_000, now), false);
   // 7:00 PM UTC is already tomorrow in IST.
