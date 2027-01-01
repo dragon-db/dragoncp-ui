@@ -95,7 +95,8 @@ class SabnzbdConnector(Connector):
         query = {'output': 'json', 'apikey': self.secret('api_key'), 'mode': mode}
         query.update({k: v for k, v in params.items() if v not in (None, '')})
         result = transport.send('GET', f"{self._base()}/api?{urlencode(query)}",
-                                service=self.id, timeout=timeout, max_retries=0)
+                                service=self.id, timeout=timeout, max_retries=0,
+                                operation=mode, judge=_refused)
         parsed = result.json
         said = _said(parsed if parsed is not None else result.body)
         if said and 'api key' in said.lower():
@@ -316,3 +317,11 @@ def _said(payload: Any) -> str:
     if text.lower() in ('api key incorrect', 'api key required', 'api key missing'):
         return text
     return ''
+
+
+def _refused(answer: Any) -> str:
+    """SABnzbd says no with a 200. Only how the call is counted; `_call` decides."""
+    said = _said(answer.parsed if answer.parsed is not None else answer.body)
+    if said:
+        return 'login_refused' if 'api key' in said.lower() else 'request_refused'
+    return '' if isinstance(answer.parsed, dict) else 'unknown_answer'

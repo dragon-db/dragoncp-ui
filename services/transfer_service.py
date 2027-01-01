@@ -293,8 +293,10 @@ class CopyAttempt:
         self.start_failed = False
         # For the record of how it ended (services/transfer_records.py).
         self.started_at = time.time()
-        #: The bytes on the row are of the rsync that runs now, begun at this moment.
-        self.counted_from = self.started_at
+        self.asked_at: Optional[str] = None
+        self.route: Optional[str] = None
+        self.passes: List[transfer_records.Pass] = []
+        self.bytes_before_restart: Optional[int] = None
         self.exit_codes: List[int] = []
         self.found_running = False
         self.done = threading.Event()
@@ -706,14 +708,15 @@ class TransferService:
         return self.remote_logins.logins_on_hold() if self.remote_logins is not None else ''
 
     def _note_login(self, return_code: int, lines: List[str], started: float,
-                    what: str = 'copy') -> None:
+                    what: str = 'copy', copied: bool = False) -> None:
         """rsync ended: when its login was refused, stop all logins.
 
         `what` is the work that logged in over SSH, '' for the fast route.
         """
         refused = login_failure(lines) if return_code != 0 else None
         if what:
-            logged_in(what, ok=not refused)
+            logged_in(what, transfer_records.login_answer(
+                return_code, lines, bool(refused), copied))
         if refused and self.remote_logins is not None:
             self.remote_logins.login_refused(*refused, started, by_sync=True)
 
@@ -1803,7 +1806,6 @@ class TransferService:
             # like any other, so a quick success is recorded as one.
 
             attempt.fell_back = True
-            attempt.counted_from = time.time()
             attempt.process = process
             self.transfers[transfer_id] = process
             # Not written: `CopyNotRecorded`, and the watcher stops this rsync
@@ -1877,7 +1879,6 @@ class TransferService:
                 env=os.environ.copy(),
             )
             attempt.ssh_fallback = ssh_fallback
-            attempt.counted_from = time.time()
             attempt.process = process
             self.transfers[transfer_id] = process
             # Not written: `CopyNotRecorded`, and the watcher stops this rsync
@@ -1926,19 +1927,12 @@ class TransferService:
             self._stop_and_reap(attempt.process)
             if attempt.outcome is None:
                 attempt.outcome = status
-            self._record_end(attempt)
+            transfer_records.ended(attempt)
             with self._process_lock:
                 # Only this run's own entry: a newer run has put its rsync here.
                 if self._owns(attempt):
                     self.transfers.pop(transfer_id, None)
             attempt.done.set()
-
-    def _record_end(self, attempt: CopyAttempt) -> None:
-        try:
-            row = self.transfer_model.get(attempt.transfer_id)
-        except Exception:  # noqa: BLE001 - the record then goes out without its numbers
-            row = None
-        transfer_records.ended(attempt, row)
 
     def _watch_run(self, transfer_id: str, process, attempt: CopyAttempt) -> str:
         """Read rsync's output until it exits. Returns the run's outcome."""
@@ -1960,6 +1954,11 @@ class TransferService:
             # A simulation moves real bytes between local fixture files even in
             # test mode, so its completion message must not claim otherwise.
             is_simulation = bool(existing.get('is_simulation'))
+
+            attempt.asked_at = existing.get('created_at')
+            heard = transfer_records.Pass(
+                'local' if attempt.is_simulation else existing.get('transport'))
+            attempt.passes.append(heard)
 
             # Whether the last line actually WRITTEN is a progress line. This
             # has to track the database, not the in-memory tail: when the write
@@ -1990,7 +1989,9 @@ class TransferService:
                 if not line:
                     continue
 
-                is_progress = parse_rsync_progress(line) is not None
+                progress = parse_rsync_progress(line)
+                heard.heard(line, progress)
+                is_progress = progress is not None
                 if not is_progress:
                     own_lines.append(line)
                     del own_lines[:-SOCKET_LOG_TAIL]
@@ -2067,11 +2068,12 @@ class TransferService:
             logger.debug(f"Waiting for transfer {transfer_id} to complete...")
             return_code = process.wait()
             attempt.exit_codes.append(return_code)
+            heard.ended(return_code, transfer_id)
             logger.info(f"rsync ended with exit code {return_code}")
             # Before the queue moves on: the next copy asks whether it may log in.
             self._note_login(return_code, own_lines, started,
                              '' if existing.get('transport') == DAEMON or attempt.is_simulation
-                             else 'copy')
+                             else 'copy', copied=bool(heard.file_bytes))
 
             # Failed on the fast route: run the same transfer once more over
             # SSH before calling it failed. The new rsync is watched by a fresh
@@ -2475,13 +2477,15 @@ class TransferService:
         finally:
             if attempt.outcome is None:
                 attempt.outcome = attempt.stop or 'failed'
-            self._record_end(attempt)
+            transfer_records.ended(attempt)
             attempt.done.set()
 
     def _watch_reattached(self, transfer_id: str, attempt: CopyAttempt) -> None:
         transfer = self.transfer_model.get(transfer_id)
         if not transfer:
             return
+        attempt.asked_at, attempt.route = transfer.get('created_at'), transfer.get('transport')
+        attempt.bytes_before_restart = transfer.get('bytes_transferred')
         # A run that continues half-copied files is two rsyncs, one after the
         # other, and the second was this process's to start. Which of the two
         # is still running cannot be told from here, so such a run never ends

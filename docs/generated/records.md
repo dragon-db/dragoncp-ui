@@ -26,7 +26,8 @@ How they work: [logs and records](../areas/logs-and-records.md).
 | `queue.rebuilt` | Queue | A start read the queue back from the database |  |
 | `queue.not_started` | Queue | A copy whose turn it was did not start | Bad |
 | `copy.started` | Copy | rsync runs. The facts say over which route |  |
-| `copy.ended` | Copy | One run of rsync ended: route, bytes, seconds, exit codes |  |
+| `copy.pass` | Copy | One rsync of a copy ended: route, bytes it brought, seconds, exit code |  |
+| `copy.ended` | Copy | A copy ended, whatever ended it. Passes that broke off are counted apart |  |
 | `copy.dry_run` | Copy | rsync was asked what a copy would change |  |
 | `copy.second_pass` | Copy | Half-copied files are done, and the rest follows |  |
 | `copy.found_running` | Copy | A copy went on while DragonCP restarted |  |
@@ -51,6 +52,7 @@ How they work: [logs and records](../areas/logs-and-records.md).
 | `track_edit.file` | Media Tools | One file of a track edit or its undo |  |
 | `track_edit.finished` | Media Tools | A track edit or its undo ended |  |
 | `media_tools.checked` | Media Tools | Which tools are here or on the remote server |  |
+| `media_tools.read` | Media Tools | The tracks of a video file were read. Only counted |  |
 | `media_tools.not_read` | Media Tools | A tool could not read a video file | Bad |
 | `files.step` | File manager | One item of a file manager run |  |
 | `files.finished` | File manager | A file manager run ended |  |
@@ -71,13 +73,14 @@ How they work: [logs and records](../areas/logs-and-records.md).
 | `explore.dry_run` | Explore | A plan was rehearsed |  |
 | `explore.plan_run` | Explore | An approved plan became syncs |  |
 | `explore.repaired` | Explore | Misplaced files were moved back |  |
+| `storage.read` | Storage | How full a disk is was asked, and how: here, the disk API or SSH. Only counted |  |
 | `storage.level_changed` | Storage | A disk went to another level: ok, warning or critical |  |
 | `storage.reader_changed` | Storage | The disk API stopped answering, or answers again |  |
 | `storage.api_restarted` | Storage | The disk API was restarted |  |
 | `storage.not_read` | Storage | How full a disk is could not be read | Bad |
 | `live.opened` | Live updates | Live connections of open pages. Only counted |  |
+| `live.closed` | Live updates | A live connection ended: after how long, and why. Only counted |  |
 | `live.refused` | Live updates | Live connections without a good sign-in. Only counted |  |
-| `live.closed_by_us` | Live updates | Idle or signed-out live connections closed here. Only counted |  |
 | `web.refused` | Web page | A change that was refused, with the sentence the person saw |  |
 | `web.failed` | Web page | A request ended in a server error | Bad |
 | `browser.error` | Web page | Something broke in an open page | Bad |

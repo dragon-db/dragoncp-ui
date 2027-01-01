@@ -105,7 +105,7 @@ class HealthWatch:
 
     def run(self) -> Dict[str, Any]:
         numbers = self.read()
-        self.store.add_health(datetime.now(timezone.utc), numbers)
+        self.store.add_health(datetime.now(timezone.utc), numbers, self.recorder.version)
         lost = self.lost_lines() - self._told_lost
         if lost > 0:
             self._told_lost += lost

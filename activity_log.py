@@ -64,7 +64,7 @@ def record(
     detail: Optional[Dict] = None,
     outcome: str = OUTCOME_OK,
     actor: Optional[Actor] = None,
-) -> None:
+) -> Optional[bool]:
     """
     Record one action against whoever is responsible for it.
 
@@ -74,14 +74,17 @@ def record(
 
     `actor` is an escape hatch for the rare case where the responsible party is
     known but is not the one running the code. Leave it unset otherwise.
+
+    Returns whether the entry is there now, for a caller that says so somewhere.
+    None: there is no list to write to.
     """
     if _store is None:
-        return
+        return None
 
     actor = actor or current_actor()
     _tell_the_log(action, summary, target_type, target_id, detail, outcome, actor)
     try:
-        _store.record(
+        return _store.record(
             actor=actor,
             action=action,
             summary=summary,
@@ -91,9 +94,10 @@ def record(
             detail=detail,
             outcome=outcome,
             request_ip=_request_ip(),
-        )
+        ) is not None
     except Exception as error:  # noqa: BLE001 - see module docstring
         logger.warning(f"Activity recording failed for '{action}': {error}")
+        return False
 
 
 #: The part of the app an action belongs to, by the start of its name.

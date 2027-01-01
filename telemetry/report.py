@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
 import timeutil
-from telemetry import log_files, services
+from telemetry import log_files, measures, services
 from telemetry.events import KINDS
 from telemetry.names import Hider, Open
 
@@ -33,6 +33,7 @@ Rows = Callable[..., List[Row]]
 SERVER_LOG_BYTES = 40 * 1024 * 1024
 MOST_GROUPS = 40
 MOST_IDS = 5
+MOST_REQUESTS = 15
 _IDS = re.compile(r'\b(?=\w*\d)[0-9a-z]*_?[0-9a-f]{6,}\b', re.I)
 
 
@@ -75,9 +76,60 @@ def _share(part: int, whole: int) -> float:
     return round(100 * part / whole, 1) if whole else 0.0
 
 
+def _gigabytes(sizes: Iterable[Any]) -> Optional[float]:
+    """None when there are some and none is known. Nothing at all is 0."""
+    sizes = list(sizes)
+    known = [size for size in sizes if size is not None]
+    return round(sum(known) / 1e9, 1) if known or not sizes else None
+
+
+def _passes(found: List[Row]) -> Row:
+    """The passes of rsync over one route, those that broke off apart."""
+    good = [facts for facts in found if facts.get('exit_code') == 0]
+    broke = [facts for facts in found if facts.get('exit_code') != 0]
+    return {'passes': len(found), 'failed_passes': len(broke),
+            'gigabytes': _gigabytes(facts.get('bytes') for facts in good),
+            'gigabytes_in_failed_passes': _gigabytes(facts.get('bytes') for facts in broke),
+            'middle_mb_per_second': _middle(facts.get('mb_per_second') or None for facts in good)}
+
+
+def _no_hours() -> Row:
+    return {'calls': 0, 'failed': 0, 'slow': 0, 'total_ms': 0, 'max_ms': 0,
+            'timed': 0, 'answers': {}, 'outcomes': {}, 'spread': {}}
+
+
+def _add_hour(entry: Row, row: Row) -> None:
+    for name in ('calls', 'failed', 'slow', 'total_ms'):
+        entry[name] += row[name]
+    entry['max_ms'] = max(entry['max_ms'], row['max_ms'])
+    # Hours from before the spread was kept have a sum of all their calls and no spread.
+    entry['timed'] += sum(_facts({'facts': row['spread']}).values()) or (
+        row['calls'] if row['total_ms'] else 0)
+    for name in ('answers', 'outcomes', 'spread'):
+        measures.add_spread(entry[name], _facts({'facts': row[name]}))
+
+
+def _told(entry: Row) -> Row:
+    timed = entry['timed']
+    # A few measured calls do not speak for thousands.
+    spread = entry['spread'] if sum(entry['spread'].values()) == timed else {}
+    return {
+        'calls': entry['calls'], 'failed': entry['failed'],
+        'failed_percent': _share(entry['failed'], entry['calls']), 'slow': entry['slow'],
+        'average_ms': round(entry['total_ms'] / timed) if timed else None,
+        **{f'{name}_ms': value for name, value in measures.percentiles(
+            spread, high=entry['max_ms']).items()},
+        'slowest_ms': entry['max_ms'], 'answers': entry['answers'], 'outcomes': entry['outcomes']}
+
+
+def _slowest_first(entries: Dict[str, Row]) -> List[Tuple[str, Row]]:
+    return sorted(entries.items(), key=lambda pair: -pair[1]['total_ms'])
+
+
 class Report:
     def __init__(self, rows: Rows, *, days: float = 7, now: Optional[datetime] = None,
                  version: Optional[str] = None, names: bool = False,
+                 rehearsal: Optional[bool] = None,
                  log_file: Optional[Path] = None, log_bytes: int = SERVER_LOG_BYTES):
         self.rows = rows
         self.now = now or datetime.now(timezone.utc)
@@ -86,6 +138,7 @@ class Report:
         self.log_file = log_file
         self.log_bytes = log_bytes
         self.names = names
+        self.asked_rehearsal = rehearsal
         self.hide = Open() if names else Hider.from_database(rows)
         self.since = _iso(self.now - timedelta(days=days))
         self.before = _iso(self.now - timedelta(days=2 * days))
@@ -99,6 +152,7 @@ class Report:
                 ('about', self.about), ('health', self.health), ('problems', self.problems),
                 ('coverage', self.coverage), ('jobs_on_the_clock', self.jobs),
                 ('unfinished', self.unfinished), ('trends', self.trends),
+                ('totals', self.totals),
                 ('log', self.log), ('gaps', self.gaps)):
             try:
                 report[name] = part()
@@ -113,19 +167,26 @@ class Report:
         """Records of one name, with their facts. Practice syncs are left out."""
         found = self.rows(
             'SELECT at, version, outcome, reason, job, facts FROM app_event WHERE event = ? '
-            'AND at >= ? AND at < ? AND rehearsal = ? ORDER BY id',
-            (name, start, end, self.rehearsal))
-        return [{**row, 'facts': _facts(row)} for row in found
-                if not self.version or row['version'] == self.version]
+            'AND at >= ? AND at < ? AND rehearsal = ? AND superseded = 0 '
+            'AND (? IS NULL OR version = ?) ORDER BY id',
+            (name, start, end, self.rehearsal, self.version, self.version))
+        return [{**row, 'facts': _facts(row)} for row in found]
 
     @property
     def rehearsal(self) -> int:
-        """On the beta everything is a rehearsal, so there those are what counts."""
-        if not hasattr(self, '_rehearsal'):
+        """
+        On the beta everything is a rehearsal, so there those are what counts. On
+        production a practice sync is left out, unless the report is asked for those.
+        """
+        return self.on_the_beta if self.asked_rehearsal is None else int(self.asked_rehearsal)
+
+    @property
+    def on_the_beta(self) -> int:
+        if not hasattr(self, '_beta'):
             last = self.rows("SELECT rehearsal FROM app_event WHERE event = 'app.started' "
                              'ORDER BY id DESC LIMIT 1')
-            self._rehearsal = last[0]['rehearsal'] if last else 0
-        return self._rehearsal
+            self._beta = last[0]['rehearsal'] if last else 0
+        return self._beta
 
     # ----------------------------------------------------------------- parts
 
@@ -138,8 +199,9 @@ class Report:
                     'to a media server at home, by itself.',
             'from': self.since, 'to': self.until, 'days': self.days,
             'compared_with': f'the {self.days:g} days before', 'version': self.version or 'all',
-            'installation': 'beta: every change to media is rehearsed' if self.rehearsal
+            'installation': 'beta: every change to media is rehearsed' if self.on_the_beta
                             else 'production',
+            'counts': 'rehearsals only' if self.rehearsal else 'real work, no rehearsals',
             'versions_seen': versions, 'records_since': first,
             'names': 'shown' if self.names else 'Titles, paths, addresses and accounts are hidden',
             'how_to_read': {
@@ -148,15 +210,26 @@ class Report:
                 'never_ran': 'The feature has not run since records began, or it is broken in '
                              'silence. When "expected" is false, never is good news',
                 'coverage_days': 'Whole days in UTC, so the first day may reach before "from"',
+                'p50_p95_p99': 'Half, 95 and 99 percent took no longer. Read from counters, so '
+                               'right to about a tenth',
+                'gigabytes': 'What runs of rsync that ended well brought. What a run that broke '
+                             'off brought is apart, because the next one may use it or fetch it '
+                             'again: the truth is between the first and both together. '
+                             'gigabytes_brought is there only when every copy is known to the '
+                             'byte. rsync rounds to three digits, so usually it is empty. '
+                             'only_rounded counts the copies where that is the only reason',
             }}
 
     def health(self) -> Row:
         starts = self.events('app.started', self.since, self.end)
         stops = self.events('app.stopped', self.since, self.end)
         crashes = self.events('app.crashed', self.since, self.end)
-        last = self.rows('SELECT at, numbers FROM app_health ORDER BY at DESC LIMIT 1')
-        days = self.rows('SELECT day, name, low, high, total, readings FROM app_health_day '
-                         'WHERE day >= ? ORDER BY day', (self.since[:10],))
+        last = self.rows('SELECT at, version, numbers FROM app_health '
+                         'WHERE (? IS NULL OR version = ?) ORDER BY at DESC LIMIT 1',
+                         (self.version, self.version))
+        days = self.rows('SELECT day, version, name, low, high, total, readings '
+                         'FROM app_health_day WHERE day >= ? AND (? IS NULL OR version = ?) '
+                         'ORDER BY day', (self.since[:10], self.version, self.version))
         numbers: Dict[str, List[Row]] = {}
         for row in days:
             numbers.setdefault(row['name'], []).append(row)
@@ -168,7 +241,7 @@ class Report:
             'stopped_because_broken': [
                 {'at': row['at'], 'why': self.hide.text(row['reason'])}
                 for row in stops if row['outcome'] == 'failed'],
-            'now': {'at': last[0]['at'], **json.loads(last[0]['numbers'])} if last else None,
+            'now': {'at': last[0]['at'], 'version': last[0]['version'], **json.loads(last[0]['numbers'])} if last else None,
             'numbers': {name: {
                 'low': min(row['low'] for row in found), 'high': max(row['high'] for row in found),
                 'average': round(sum(row['total'] for row in found)
@@ -227,7 +300,8 @@ class Report:
     def _failed(self, table: str, service: Optional[str]) -> List[Row]:
         if service is None:
             sql = ('SELECT at, service, event, reason, message, job, facts, version FROM app_event '
-                   "WHERE at >= ? AND outcome = 'failed' AND rehearsal = ? ORDER BY id")
+                   "WHERE at >= ? AND outcome = 'failed' AND rehearsal = ? AND superseded = 0 "
+                   'ORDER BY id')
             return [row for row in self.rows(sql, (self.since, self.rehearsal))
                     if not self.version or row['version'] == self.version]
         run, practice = (('sync_run', 'is_simulation') if service == 'sync'
@@ -246,12 +320,13 @@ class Report:
         """Everything the app can record: how often, how it ended, and what never ran."""
         from services.backup_engine.stages import EVENTS as BACKUP  # loads the whole app
         from services.sync_engine.events import EVENTS as SYNC
-        known = [(kind.service, kind.name, kind.about, kind.expected) for kind in KINDS.values()]
+        known = [(None, kind.service, kind.name, kind.about, kind.expected)
+                 for kind in KINDS.values()]
         for service, catalogue in (('sync', SYNC), ('backup', BACKUP)):
-            known += [(service, name, catalogue.get(name).description,
+            known += [(service, service, name, catalogue.get(name).description,
                        catalogue.get(name).expected) for name in catalogue.names()]
-        engines = {'sync', 'backup'}
-        counted: Dict[Tuple, Row] = {}
+        engines = {(service, name) for service, _, name, _, _ in known if service}
+        counted: Dict[Tuple, Dict[str, Row]] = {}
         for row in self.rows(
                 'SELECT service, event, outcome, rehearsal, SUM(n) AS ever, '
                 'SUM(CASE WHEN day >= ? THEN n ELSE 0 END) AS lately, MAX(last_at) AS last_at '
@@ -259,38 +334,39 @@ class Report:
                 'GROUP BY service, event, outcome, rehearsal',
                 (self.since[:10], self.version, self.version)):
             # An engine's name can also be another part's: `sync.closed` is in the short list.
-            key = (row['service'] if row['service'] in engines and row['event'] not in KINDS
-                   else None, row['event'])
-            entry = counted.setdefault(key, {'ok': 0, 'failed': 0, 'skipped': 0, 'ever': 0,
-                                             'rehearsed': 0, 'last_at': None})
+            pair = (row['service'], row['event'])
+            key = (row['service'] if pair in engines and row['event'] not in KINDS else None,
+                   row['event'])
+            entry = counted.setdefault(key, {}).setdefault(row['service'], {
+                'ok': 0, 'failed': 0, 'skipped': 0, 'ever': 0, 'rehearsed': 0, 'last_at': None})
             if row['rehearsal'] != self.rehearsal:
                 entry['rehearsed'] += row['ever']
                 continue
             entry[row['outcome']] += row['lately']
             entry['ever'] += row['ever']
-            entry['last_at'] = max(filter(None, (entry['last_at'], row['last_at'])))
+            entry['last_at'] = max(filter(None, (entry['last_at'], row['last_at'])), default=None)
         out = []
-        for service, name, about, expected in known:
-            entry = counted.get((service if name not in KINDS else None, name)) or {}
-            lately = {word: entry.get(word, 0) for word in ('ok', 'failed', 'skipped')}
-            out.append({
-                'service': services.get(service).tag, 'event': name, 'about': about, **lately,
-                'state': 'ran' if any(lately.values()) else
-                         'not in this period' if entry.get('ever') else 'never ran',
-                'expected': expected, 'last_at': entry.get('last_at'),
-                'only_rehearsed': bool(entry.get('rehearsed')) and not entry.get('ever')})
+        for engine, usual, name, about, expected in known:
+            # Each part that wrote it has its own line: Sonarr down is not Radarr down.
+            # The usual one stands in only for a name that nobody wrote.
+            for service, entry in sorted((counted.get((engine, name)) or {usual: {}}).items()):
+                lately = {word: entry.get(word, 0) for word in ('ok', 'failed', 'skipped')}
+                out.append({
+                    'service': services.get(service).tag, 'event': name, 'about': about, **lately,
+                    'state': 'ran' if any(lately.values()) else
+                             'not in this period' if entry.get('ever') else 'never ran',
+                    'expected': expected, 'last_at': entry.get('last_at'),
+                    'only_rehearsed': bool(entry.get('rehearsed')) and not entry.get('ever')})
         return out
 
     def jobs(self) -> List[Row]:
-        ran: Dict[str, List[Row]] = {}
-        for row in self.events('job.finished', self.since, self.end):
-            ran.setdefault(row['facts'].get('job') or '?', []).append(row)
+        ran = {entry['name']: entry for entry in self._meters('job', self.since, self.end)}
         skipped = Counter(row['facts'].get('job') for row in
                           self.events('job.skipped', self.since, self.end))
         out = []
         for row in self.rows('SELECT name, last_run_at, last_finished_at, last_ok, last_result, '
                              'consecutive_failures FROM scheduled_job ORDER BY name'):
-            found = ran.get(row['name'], [])
+            found = ran.get(row['name']) or {}
             last = timeutil.epoch(row['last_run_at'])
             said = _facts({'facts': row['last_result']})
             out.append({
@@ -298,10 +374,10 @@ class Report:
                 'hours_since': round((self.now.timestamp() - last) / 3600, 1) if last else None,
                 'last_ok': bool(row['last_ok']), 'failures_in_a_row': row['consecutive_failures'],
                 'last_said': self.hide.text(said.get('summary') or said.get('error')) or None,
-                # A job due every few seconds is only written down when its result changes.
-                'recorded_runs': len(found),
-                'recorded_failures': sum(entry['outcome'] == 'failed' for entry in found),
-                'middle_ms': _middle(entry['facts'].get('took_ms') for entry in found),
+                # Every run, also of a job that leaves no record when nothing changed.
+                'runs': found.get('calls', 0), 'failures': found.get('failed', 0),
+                **{f'{name}_ms': found.get(f'{name}_ms') for name in ('p50', 'p95', 'p99')},
+                'slowest_ms': found.get('slowest_ms'),
                 'still_running_when_due': skipped.get(row['name'], 0)})
         return out
 
@@ -356,12 +432,12 @@ class Report:
                 for row in self.events(name, self.before, self.end)}
         return [{
             'id': row['job'], 'at': row['at'], 'videos_planned': row['facts']['videos_planned'],
-            'files_copied': row['facts']['files_copied'],
+            'files_copied': row['facts']['files_in_last_pass'],
         } for row in self.events('sync.closed', self.since, self.end)
             if row['facts'].get('state') == 'completed'
             and row['facts'].get('videos_planned') is not None
-            and row['facts'].get('files_copied') is not None
-            and row['facts']['files_copied'] < row['facts']['videos_planned']
+            and row['facts'].get('files_in_last_pass') is not None
+            and row['facts']['files_in_last_pass'] < row['facts']['videos_planned']
             and row['facts'].get('transfer_id') not in more
             and runs[row['facts'].get('transfer_id')] <= 1]
 
@@ -373,8 +449,12 @@ class Report:
         copies = self.events('copy.ended', start, end)
         closed = self.events('sync.closed', start, end)
         promoted = self.events('queue.promoted', start, end)
+        waited = [row['facts']['waited_seconds'] for row in promoted
+                  if row['facts'].get('waited_seconds') is not None]
+        inexact = sum(row['facts'].get('bytes') is None for row in copies)
+        web = self._meters('web', start, end)
         routes: Dict[str, List[Row]] = {}
-        for row in copies:
+        for row in self.events('copy.pass', start, end):
             routes.setdefault(row['facts'].get('route') or 'unknown', []).append(row['facts'])
         return {
             'syncs': {
@@ -384,22 +464,31 @@ class Report:
                                     'queue_seconds', 'transfer_seconds')}},
             'copies': {
                 'ended': dict(Counter(row['facts'].get('state') or '?' for row in copies)),
-                'gigabytes': round(sum(row['facts'].get('bytes') or 0 for row in copies) / 1e9, 1),
+                'gigabytes': _gigabytes(row['facts'].get('good_pass_bytes') for row in copies),
+                'gigabytes_in_failed_passes': _gigabytes(
+                    row['facts'].get('failed_pass_bytes') for row in copies),
+                # These two leave it out, such as a copy found running after a restart.
+                'without_a_size': sum(None in (row['facts'].get('good_pass_bytes'),
+                                               row['facts'].get('failed_pass_bytes'))
+                                      for row in copies),
+                'gigabytes_brought': None if inexact else
+                _gigabytes(row['facts'].get('bytes') for row in copies),
+                'without_an_exact_size': inexact,
+                'only_rounded': sum(bool(row['facts'].get('only_rounded')) for row in copies),
                 'moved_to_ssh': sum(bool(row['facts'].get('fell_back_to_ssh')) for row in copies),
-                'by_route': {route: {
-                    'copies': len(found),
-                    'middle_mb_per_second': _middle(
-                        facts.get('mb_per_second') or None for facts in found
-                        if facts.get('state') == 'completed'),
-                } for route, found in routes.items()}},
+                'by_route': {route: _passes(found) for route, found in routes.items()}},
             'waited_for_their_turn': {
                 'copies': len(promoted),
                 'middle_seconds': _middle(row['facts'].get('waited_seconds') for row in promoted),
-                'longest_seconds': max((row['facts'].get('waited_seconds') or 0
-                                        for row in promoted), default=None)},
+                'longest_seconds': max(waited, default=None),
+                'without_a_time': len(promoted) - len(waited)},
             'calls_to_services': self._meters('call', start, end),
             'logins_on_the_remote_server': self._meters('login', start, end),
-            'requests_from_the_browser': self._meters('web', start, end)[:15],
+            'waits_for_the_database': self._meters('database', start, end),
+            'requests_from_the_browser': web[:MOST_REQUESTS],
+            'requests_left_out': {
+                'kinds': len(web[MOST_REQUESTS:]),
+                'requests': sum(entry['calls'] for entry in web[MOST_REQUESTS:])},
         }
 
     def _meters(self, kind: str, start: str, end: str) -> List[Row]:
@@ -408,22 +497,60 @@ class Report:
         start = _hour(start)
         end = end if end == self.end else _hour(end)
         found: Dict[str, Row] = {}
-        for row in self.rows('SELECT name, calls, failed, slow, total_ms, max_ms, answers '
-                             'FROM app_meter_hour WHERE hour >= ? AND hour < ? AND kind = ?',
-                             (start, end, kind)):
-            entry = found.setdefault(row['name'], {'calls': 0, 'failed': 0, 'slow': 0,
-                                                   'total_ms': 0, 'max_ms': 0, 'answers': Counter()})
-            for name in ('calls', 'failed', 'slow', 'total_ms'):
-                entry[name] += row[name]
-            entry['max_ms'] = max(entry['max_ms'], row['max_ms'])
-            entry['answers'].update(_facts({'facts': row['answers']}))
+        parts: Dict[str, Dict[str, Row]] = {}
+        for row in self.rows('SELECT name, operation, calls, failed, slow, total_ms, max_ms, '
+                             'answers, outcomes, spread FROM app_meter_hour WHERE hour >= ? '
+                             'AND hour < ? AND kind = ? AND rehearsal = ? '
+                             'AND (? IS NULL OR version = ?)',
+                             (start, end, kind, self.rehearsal, self.version, self.version)):
+            _add_hour(found.setdefault(row['name'], _no_hours()), row)
+            if row['operation']:
+                _add_hour(parts.setdefault(row['name'], {}).setdefault(
+                    row['operation'], _no_hours()), row)
         return [{
-            'name': services.get(name).tag if kind == 'call' else name,
-            'calls': entry['calls'], 'failed': entry['failed'],
-            'failed_percent': _share(entry['failed'], entry['calls']), 'slow': entry['slow'],
-            'average_ms': round(entry['total_ms'] / max(1, entry['calls'])),
-            'slowest_ms': entry['max_ms'], 'answers': dict(entry['answers']),
-        } for name, entry in sorted(found.items(), key=lambda pair: -pair[1]['total_ms'])]
+            'name': services.get(name).tag if kind == 'call' else name, **_told(entry),
+            **({'operations': [{'operation': operation, **_told(part)}
+                               for operation, part in _slowest_first(parts[name])[:MOST_GROUPS]]}
+               if name in parts else {}),
+        } for name, entry in _slowest_first(found)]
+
+    def totals(self) -> List[Row]:
+        """
+        What is kept for good, for the days of this period: each record by kind and by
+        reason, with its sums. The whole days of the period before it stand beside it.
+        """
+        found: Dict[Tuple, Row] = {}
+        for row in self.rows(
+                'SELECT day, service, event, kind, outcome, why, measure, n, total, low, high, '
+                'spread FROM app_stat_day WHERE day >= ? AND rehearsal = ? '
+                'AND (? IS NULL OR version = ?)',
+                (self.before[:10], self.rehearsal, self.version, self.version)):
+            entry = found.setdefault((row['service'], row['event'], row['kind']), {
+                'times': 0, 'before': 0, 'outcomes': Counter(), 'sums': {}})
+            counts = not row['measure']
+            if row['day'] < self.since[:10]:
+                entry['before'] += row['n'] if counts else 0
+            elif counts:
+                entry['times'] += row['n']
+                entry['outcomes'][measures.joined((row['outcome'], row['why']))] += row['n']
+            else:
+                entry['sums'][row['measure']] = entry['sums'].get(
+                    row['measure'], measures.Sum()).plus(measures.Sum(
+                        row['n'], row['total'], row['low'], row['high'],
+                        _facts({'facts': row['spread']})))
+        return [{
+            'service': services.get(service).tag, 'event': event,
+            'kind': self._kind(kind) or None, 'times': entry['times'],
+            'times_before': entry['before'], 'outcomes': dict(entry['outcomes']),
+            'sums': {name: {
+                'known_for': total.n, 'sum': round(total.total, 1), 'low': total.low,
+                'high': total.high, **measures.percentiles(total.spread, total.low, total.high),
+            } for name, total in sorted(entry['sums'].items())},
+        } for (service, event, kind), entry in sorted(found.items())]
+
+    def _kind(self, kind: str) -> str:
+        """Fixed words of the code, as far as anyone knows: so looked at once more."""
+        return measures.joined(self.hide.word(part) for part in kind.split(' · '))
 
     def log(self) -> Row:
         """What the log says beside the records: lines per part, and errors without a record."""
@@ -478,17 +605,31 @@ class Report:
         """What this report cannot know."""
         lost = self.events('records.lost', self.since, self.end)
         first = self.rows('SELECT MIN(at) AS at FROM app_event')[0]['at']
-        spoke = {row['service'] for row in self.rows(
-            'SELECT DISTINCT service FROM app_event_day WHERE day >= ? AND rehearsal = ? '
+        who = {table: {row['service'] for row in self.rows(
+            f'SELECT DISTINCT service FROM {table} WHERE day >= ? AND rehearsal = ? '
             'AND (? IS NULL OR version = ?)',
             (self.since[:10], self.rehearsal, self.version, self.version))}
+            for table in ('app_event_day', 'app_stat_day')}
+        spoke, counted = who['app_event_day'], who['app_stat_day']
+        why: Counter = Counter()
+        for row in lost:
+            facts = row['facts']
+            why[facts.get('why') or 'log_file'] += (facts.get('records') or 0) + (
+                facts.get('lines') or 0)
         return {
             'records_lost': sum(row['facts'].get('records') or 0 for row in lost),
             'log_lines_lost': sum(row['facts'].get('lines') or 0 for row in lost),
+            'lost_by_reason': dict(why),
             'records_begin_after_the_period_began': bool(first is None or first > self.since),
             'details_begin_at': first,
-            'services_without_a_record': [service.tag for name, service in services.SERVICES.items()
-                                          if name not in spoke],
+            # Called or asked, and nothing worth a record happened: healthy.
+            'services_only_counted': [service.tag for name, service in services.SERVICES.items()
+                                      if name in counted - spoke],
+            'services_not_seen': [service.tag for name, service in services.SERVICES.items()
+                                  if name not in counted | spoke],
+            'hours_without_a_version': self.rows(
+                "SELECT COUNT(DISTINCT hour) AS n FROM app_meter_hour WHERE version = '' "
+                'AND hour >= ?', (_hour(self.since),))[0]['n'],
         }
 
 
@@ -501,6 +642,14 @@ def _shape(text: str) -> str:
 
 
 # ------------------------------------------------------------------ for a person
+
+def _copied(copies: Row) -> str:
+    good, broke = copies['gigabytes'], copies['gigabytes_in_failed_passes']
+    said = 'not known' if good is None else f'{good} GB'
+    if copies['without_a_size'] and good is not None:
+        said += f", without {copies['without_a_size']} of unknown size"
+    return said + (f' (and {broke} GB in runs that broke off, maybe the same)' if broke else '')
+
 
 def as_text(report: Row) -> str:
     """The short form. Everything is in the JSON."""
@@ -562,13 +711,22 @@ def as_text(report: Row) -> str:
         title('Now and the period before')
         now, before = trends['this_period'], trends['period_before']
         out.append(f"syncs: {now['syncs']['ended'] or 'none'}, before: {before['syncs']['ended'] or 'none'}")
-        out.append(f"copied: {now['copies']['gigabytes']} GB, before: {before['copies']['gigabytes']} GB")
+        out.append(f"copied: {_copied(now['copies'])}, before: {_copied(before['copies'])}")
         earlier = {entry['name']: entry for entry in before['calls_to_services']}
         for entry in now['calls_to_services']:
             then = earlier.get(entry['name'])
             out.append(f"{entry['name']}: {entry['calls']} calls, {entry['failed_percent']}% failed, "
                        f"{entry['average_ms']} ms"
+                       + (f", 95% within {entry['p95_ms']} ms" if entry['p95_ms'] is not None else '')
                        + (f", before {then['failed_percent']}% and {then['average_ms']} ms" if then else ''))
+
+    jobs = [entry for entry in part('jobs_on_the_clock') or []
+            if entry['failures'] or entry['still_running_when_due']]
+    if jobs:
+        title('Jobs on the clock with trouble')
+        out.extend(f"{entry['job']}: {entry['failures']} of {entry['runs']} runs failed, "
+                   f"{entry['still_running_when_due']} times still running when due"
+                   for entry in jobs)
 
     coverage = part('coverage')
     if coverage:
@@ -585,6 +743,8 @@ def as_text(report: Row) -> str:
     if gaps:
         title('What this report cannot know')
         out.append(f"{gaps['records_lost']} records and {gaps['log_lines_lost']} log lines were lost")
+        if gaps['services_not_seen']:
+            out.append(f"No sign at all of: {', '.join(gaps['services_not_seen'])}")
         if gaps['records_begin_after_the_period_began']:
             out.append('Records began after this period did, so the numbers are too low')
     return '\n'.join(out) + '\n'

@@ -250,7 +250,7 @@ class ExploreExecutor:
                 return False, f"could not start ({state})", None
             return True, state, {
                 'season_label': season_label, 'transfer_id': transfer_id, 'state': state,
-                'login_wait': result.login_wait,
+                'run_id': result.run_id, 'login_wait': result.login_wait,
             }
 
         # No engine: the moves are made here, around the start.

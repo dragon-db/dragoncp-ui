@@ -185,6 +185,9 @@ class RenameService:
             # Log result
             job_ended(logger, 'rename.webhook', f"Sonarr renamed: {rename_data['series_title']}",
                       done=success_count, failed=failed_count, skipped=not_here_count,
+                      not_here=not_here_count,
+                      changed=sum(1 for f in renamed_files if f['status'] == 'success'
+                                  and f.get('changed') is not False),
                       why='; '.join(sorted({str(f['message']) for f in renamed_files
                                             if f['status'] != 'success'})),
                       job=notification_id, saved=bool(update_succeeded),

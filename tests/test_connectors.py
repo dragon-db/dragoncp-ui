@@ -866,8 +866,11 @@ class ServiceTests(unittest.TestCase):
         """A fresh install has every connector off; recording each skip would
         bury the entries that mean something."""
         self.store.set_enabled('discord', False)
-        self.service.notify(Event(key='transfer.completed', severity=SUCCESS,
-                                  title='Example Show'))
+        with self.assertLogs('services.connectors.service', 'DEBUG') as said:
+            self.service.notify(Event(key='transfer.completed', severity=SUCCESS,
+                                      title='Example Show'))
+        self.assertEqual([line.levelname for line in said.records
+                          if getattr(line, 'event', '') == 'notification.not_sent'], ['DEBUG'])
         self.assertEqual(self.store.list_deliveries('discord'), [])
 
     def test_where_an_announcement_would_go_is_told_without_sending(self):

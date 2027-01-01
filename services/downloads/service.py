@@ -688,7 +688,7 @@ class Downloads:
                 if not mine.get('down_since'):
                     event(log, 'downloads.client_changed', f'{read.name} does not answer',
                           'failed', reason=read.error or 'No answer', service=client,
-                          level=logging.WARNING)
+                          level=logging.WARNING, facts={'now': 'not_answering'})
                 since = _parse(mine.get('down_since')) or now
                 mine['down_since'] = since.isoformat()
                 mine['error'] = read.error
@@ -719,7 +719,7 @@ class Downloads:
             if problem is None:
                 if mine.get('problem') or was_down:
                     event(log, 'downloads.client_changed', f'{read.name} is well again',
-                          service=client)
+                          service=client, facts={'now': 'well'})
                 if mine.get('problem_alerted'):
                     self._clear_alert(f"client_problem:{client}")
                     if speak:
@@ -733,7 +733,7 @@ class Downloads:
                 kind, title, text = problem
                 if mine.get('problem') != kind:
                     event(log, 'downloads.client_changed', title, 'failed', reason=text,
-                          service=client, level=logging.WARNING, facts={'problem': kind})
+                          service=client, level=logging.WARNING, facts={'problem': kind, 'now': kind})
                     if mine.get('problem_alerted'):
                         self._clear_alert(f"client_problem:{client}")
                     mine.update(problem=kind, problem_since=now.isoformat(),
@@ -1241,7 +1241,8 @@ class Downloads:
                     job_step(log, 'downloads.item', f"Leftover downloads: {item['label']}", item['status'],
                              item.get('message') or '', rehearsal=job['rehearsal'],
                              key=item['key'], files=item.get('files'), bytes=item.get('bytes'),
-                             freed_bytes=item.get('freed_bytes'))
+                             freed_bytes=item.get('freed_bytes'),
+                             client=str(item['key']).partition(':')[0])
                 self._finish(job)
                 self._say_finished(job)
         finally:

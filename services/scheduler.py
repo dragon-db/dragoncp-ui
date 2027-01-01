@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional
 import timeutil
 import telemetry
 from telemetry import afresh
+from telemetry.meters import ran
 
 log = logging.getLogger('dragoncp.scheduler')
 
@@ -232,19 +233,21 @@ class SchedulerService:
     @staticmethod
     def _record(job: Job, state: _State, ok_before: Optional[bool]) -> None:
         due_in = (state.next_run_at or 0) - (state.last_run_at or 0)
+        outcome = telemetry.OK if state.last_ok else telemetry.FAILED
+        took_ms = round(1000 * ((state.last_finished_at or 0) - (state.last_run_at or 0)))
+        ran(job.name, outcome, took_ms)
+        said = str(state.last_result.get('summary') or state.last_result.get('error') or '')
         if 0 < due_in < OFTEN_SECONDS and state.last_ok == ok_before:
             # Every few seconds, and the same as the last time: only counted.
-            telemetry.tally('job.finished', 'scheduler',
-                            telemetry.OK if state.last_ok else telemetry.FAILED)
+            telemetry.tally('job.finished', 'scheduler', outcome,
+                            reason=None if state.last_ok else said,
+                            facts={'job': job.name, 'took_ms': took_ms})
             return
-        said = str(state.last_result.get('summary') or state.last_result.get('error') or '')
         telemetry.event(
             log, 'job.finished', f'{job.label}: {said or "done"}',
-            telemetry.OK if state.last_ok else telemetry.FAILED,
-            reason=None if state.last_ok else said or 'No reason given',
+            outcome, reason=None if state.last_ok else said or 'No reason given',
             level=None if state.last_ok else logging.WARNING,
-            facts={'job': job.name, 'took_ms': round(
-                       1000 * ((state.last_finished_at or 0) - (state.last_run_at or 0))),
+            facts={'job': job.name, 'took_ms': took_ms,
                    'failures_in_a_row': state.consecutive_failures})
 
     # --------------------------------------------------------------- status

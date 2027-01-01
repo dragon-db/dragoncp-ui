@@ -30,6 +30,7 @@ from services.prowlarr.service import ProwlarrService, Search
 from services.remote_daemon import records as fast_server
 from services.scheduler import Job, SchedulerService
 from services.storage.service import StorageMonitor
+from services.transfer_service import parse_rsync_progress
 from telemetry import recorder
 from telemetry.web import answered
 
@@ -44,7 +45,10 @@ class Written:
         return {'event': name, 'message': message, **more}
 
     def put(self, row):
-        self.rows.append(row)
+        if 'build' in row:  # The real one does this in its own thread.
+            row = row['build']()
+        if row is not None:
+            self.rows.append(row)
 
 
 class Listening(unittest.TestCase):
@@ -120,6 +124,7 @@ class UnreadableFileTests(Listening):
         path = os.path.join('Example Show (2024)', 'Season 01', 'Example Show - S01E01 - Pilot.mkv')
         service.probe('local', 'tvshows', path)
         self.assertEqual(self.said('media_tools.not_read'), [])
+        self.assertEqual(self.said('media_tools.read', detail=False), [('media_tools.read', 'ok')])
         local.fakes.fail.add('mkvmerge')
         service.probe('local', 'tvshows', path)
         said = self.last('media_tools.not_read')
@@ -146,34 +151,132 @@ class LiveConnectionTests(Listening):
             websocket.reap_stale_connections(server)
         self.assertEqual(self.said('live.', detail=False), [
             ('live.refused', 'skipped'), ('live.refused', 'skipped'),
-            ('live.opened', 'ok'), ('live.closed_by_us', 'ok')])
+            ('live.opened', 'ok'), ('live.closed', 'ok')])
+        self.assertEqual(self.last('live.closed')['facts']['why'], 'signed_out')
+
+    def test_a_page_that_comes_back_within_a_minute_had_lost_it(self):
+        self.addCleanup(websocket._lost_at.clear)
+        with mock.patch.object(websocket.time, 'monotonic', return_value=1000.0) as clock:
+            self.assertEqual(websocket._again_or_new('someone'), 'new')
+            websocket._say_closed('x', {'session': 'someone'}, 'transport close')
+            clock.return_value = 1059.0
+            self.assertEqual(websocket._again_or_new('someone'), 'again')
+            self.assertEqual(websocket._again_or_new('someone'), 'new', 'one loss, one return')
+            websocket._say_closed('x', {'session': 'someone'}, 'ping timeout')
+            clock.return_value = 1120.0
+            self.assertEqual(websocket._again_or_new('someone'), 'new')
+        self.assertEqual([row['facts']['why'] for row in self.written.rows],
+                         ['transport_close', 'ping_timeout'])
 
 
 class CopyTests(Listening):
-    def attempt(self, **more):
+    """What a copy came to is told by its own passes, never what the row says."""
+
+    def attempt(self, *passes, **more):
         return SimpleNamespace(**{
             'transfer_id': 'sync_1', 'started_at': 0.0, 'outcome': 'completed', 'message': '',
             'is_simulation': False, 'fell_back': True, 'exit_codes': [10, 0], 'number': 1,
-            'found_running': False, **more})
+            'found_running': False, 'asked_at': None, 'route': None,
+            'bytes_before_restart': None, 'passes': list(passes), **more})
 
-    def test_the_end_says_the_route_the_bytes_and_the_time(self):
-        with mock.patch.object(transfer_records.time, 'time', return_value=100.0):
-            transfer_records.ended(self.attempt(), {'transport': 'ssh_fallback',
-                                                    'bytes_transferred': 500_000_000})
+    def one_pass(self, route, *lines, code=0, seconds=10.0):
+        made = transfer_records.Pass(route)
+        for line in lines:
+            made.heard(line, parse_rsync_progress(line))
+        made.began -= seconds
+        if code is not None:
+            made.ended(code, 'sync_1')
+        return made
+
+    def test_what_a_broken_pass_brought_is_kept_apart(self):
+        fast = self.one_pass('fast', '2.00G  40%  10.00MB/s    0:00:09', code=10)
+        ssh = self.one_pass(
+            'ssh_fallback', '8.00G 100%  10.00MB/s    0:00:00', 'Literal data: 3.00G bytes',
+            'Total bytes received: 3.01G', 'Number of regular files transferred: 1,234')
+        transfer_records.ended(self.attempt(fast, ssh))
         row = self.last('copy.ended')
         facts = row['facts']
-        self.assertEqual((row['outcome'], facts['route'], facts['mb_per_second'],
-                          facts['exit_codes']), ('ok', 'ssh_fallback', 5.0, [10, 0]))
+        self.assertEqual(
+            (row['outcome'], facts['route'], facts['bytes'], facts['good_pass_bytes'],
+             facts['failed_pass_bytes'], facts['failed_passes'], facts['files'], facts['passes'],
+             facts['mb_per_second']),
+            ('ok', 'ssh_fallback', None, 3 * 10 ** 9, 2 * 10 ** 9, 1, 1234, 2, 300.0),
+            'the second may have used those 2 GB or fetched them again')
+        self.assertEqual([(row['outcome'], row['facts']['route'], row['facts']['bytes'])
+                          for row in self.written.rows if row['event'] == 'copy.pass'],
+                         [('skipped', 'fast', 2 * 10 ** 9), ('ok', 'ssh_fallback', 3 * 10 ** 9)])
 
-    def test_the_speed_is_of_the_rsync_that_ran_last(self):
-        with mock.patch.object(transfer_records.time, 'time', return_value=100.0):
-            transfer_records.ended(self.attempt(counted_from=90.0), {'bytes_transferred': 500_000_000})
+    def test_passes_that_ended_well_are_added_up(self):
+        ends = [self.one_pass('ssh', f'{size}.00G 100%  10.00MB/s    0:00:00',
+                              f'Literal data: {size},000,000,000 bytes',
+                              'Number of regular files transferred: 2') for size in (8, 2)]
+        transfer_records.ended(self.attempt(*ends))
         facts = self.last('copy.ended')['facts']
-        self.assertEqual((facts['mb_per_second'], facts['seconds']), (50.0, 100.0))
+        self.assertEqual((facts['bytes'], facts['good_pass_bytes'], facts['failed_pass_bytes'],
+                          facts['files']), (10 ** 10, 10 ** 10, 0, 4))
 
-    def test_a_failure_has_its_reason_and_a_lost_row_costs_nothing(self):
-        transfer_records.ended(self.attempt(outcome='failed', message='Disk full'), None)
-        self.assertEqual(self.last('copy.ended')['reason'], 'Disk full')
+    def test_a_rounded_sum_is_not_exact(self):
+        for said, exact, about in (
+                ('1.23M', None, 1_230_000), ('2.01M', None, 2_010_000), ('1.00K', None, 1000),
+                ('999', 999, 999), ('0', 0, 0), ('1,234,567', 1_234_567, 1_234_567)):
+            with self.subTest(said=said):
+                transfer_records.ended(self.attempt(
+                    self.one_pass('ssh', f'Literal data: {said} bytes')))
+                facts = self.last('copy.ended')['facts']
+                self.assertEqual((facts['bytes'], facts['good_pass_bytes'], facts['only_rounded']),
+                                 (exact, about, exact is None))
+                self.assertEqual(self.last('copy.pass')['facts']['bytes_exact'], exact is not None)
+        transfer_records.ended(self.attempt(
+            self.one_pass('ssh', 'Literal data: 1,234 bytes'),
+            self.one_pass('ssh', 'Literal data: 1.23M bytes')))
+        facts = self.last('copy.ended')['facts']
+        self.assertEqual((facts['bytes'], facts['good_pass_bytes']), (None, 1_231_234),
+                         'one rounded part makes the sum rounded')
+
+    def test_a_size_is_only_exact_when_rsync_gave_the_sum(self):
+        whole = '8.00G 100%  10.00MB/s    0:00:00'
+        for passes, exact, good, broke in (
+                ([self.one_pass('ssh', whole)], None, 8 * 10 ** 9, 0),
+                ([self.one_pass('ssh')], None, None, 0),
+                ([self.one_pass('fast', code=10), self.one_pass('ssh', whole)],
+                 None, 8 * 10 ** 9, None),
+                ([self.one_pass('ssh', whole, code=-15)], None, 0, 8 * 10 ** 9),
+                ([], 0, 0, 0)):
+            with self.subTest(exact=exact, good=good, broke=broke):
+                transfer_records.ended(self.attempt(*passes))
+                facts = self.last('copy.ended')['facts']
+                self.assertEqual((facts['bytes'], facts['good_pass_bytes'],
+                                  facts['failed_pass_bytes']), (exact, good, broke))
+
+    def test_a_copy_that_was_found_running_claims_no_size(self):
+        transfer_records.ended(self.attempt(found_running=True, bytes_before_restart=7,
+                                            route='ssh', outcome='failed', message='Not known'))
+        row = self.last('copy.ended')
+        self.assertNotIn('bytes', row['facts'])
+        self.assertEqual((row['facts']['route'], row['facts']['bytes_before_restart'],
+                          row['reason']), ('ssh', 7, 'Not known'))
+
+    def test_a_pass_that_nobody_saw_end_is_closed_with_the_copy(self):
+        transfer_records.ended(self.attempt(self.one_pass('ssh', code=None), outcome='failed',
+                                            message='Disk full'))
+        self.assertEqual(self.last('copy.pass')['reason'], 'Nobody saw it end')
+        self.assertIsNone(self.last('copy.ended')['facts']['bytes'], 'not known is not 0')
+
+    def test_how_the_login_of_an_rsync_went(self):
+        nothing = 'rsync: connection unexpectedly closed (0 bytes received so far) [Receiver]'
+        cases = (
+            ('accepted', 0, [], False), ('accepted', 23, [], False),
+            ('accepted', 255, ['client_loop: send disconnect: Broken pipe'], True),
+            ('accepted', 12, ['rsync: connection unexpectedly closed (42 bytes received so far)'],
+             False),
+            ('no_connection', 255, ['ssh: connect to host remote.example port 22: Connection '
+                                    'timed out', nothing], False),
+            ('no_connection', 255, ['ssh: Could not resolve hostname remote.example: no'], False),
+            ('unknown', 255, [nothing], False), ('unknown', 20, [], False))
+        for wanted, code, lines, copied in cases:
+            with self.subTest(code=code, lines=lines):
+                self.assertEqual(transfer_records.login_answer(code, lines, False, copied), wanted)
+        self.assertEqual(transfer_records.login_answer(255, [], True, False), 'refused')
 
 
 class RemoteServerTests(Listening, logins.SessionHoldTests):

@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from env_flags import test_mode_enabled
 from services.storage import readers
 from services.storage.readers import Reading, percent_used
-from telemetry import afresh, event, job_step
+from telemetry import afresh, event, job_step, tally
 import timeutil
 
 log = logging.getLogger('dragoncp.storage')
@@ -248,6 +248,8 @@ class StorageMonitor:
             for disk in disks:
                 reading = self._read(disk, monitor, now)
                 readings[disk.key] = reading
+                tally('storage.read', 'storage', 'ok' if reading.ok else 'failed',
+                      reason=reading.error, facts={'disk': disk.key, 'from': reading.source})
                 self.store.add_reading(
                     disk.key, ok=reading.ok, at=now, used_bytes=reading.used_bytes,
                     total_bytes=reading.total_bytes, free_bytes=reading.free_bytes,

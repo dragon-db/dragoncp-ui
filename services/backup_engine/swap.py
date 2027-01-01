@@ -1864,11 +1864,12 @@ class SwapMixin:
     def _tell_swap(self, action: str, summary: str, handle, label: str, actor: Actor,
                    ok: bool, **detail) -> None:
         try:
-            activity(action, summary, target_type='backup_run', target_id=handle.id,
-                     target_label=label, detail=dict(detail, backup_run=handle.id),
-                     outcome=OUTCOME_OK if ok else OUTCOME_FAILED, actor=actor)
+            saved = activity(
+                action, summary, target_type='backup_run', target_id=handle.id,
+                target_label=label, detail=dict(detail, backup_run=handle.id),
+                outcome=OUTCOME_OK if ok else OUTCOME_FAILED, actor=actor)
             if handle.kind and (self.store.get(handle.id) or {}).get('state') in S.LIVE_STATES:
-                handle.record('finish.told', 'Written to Activity.')
+                handle.told(saved)
         except Exception as error:  # noqa: BLE001 - a note, never the swap
             logger.warning(f"Could not write the restore to Activity: {error}")
 

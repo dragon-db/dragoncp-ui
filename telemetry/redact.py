@@ -53,6 +53,18 @@ def clean_text(text: str) -> str:
     return _BEARER_TOKEN_PATTERN.sub(r"\1" + HIDDEN, text)
 
 
+def printable(text: str) -> str:
+    """
+    The same text, with what is not valid UTF-8 replaced. A file name on disk is bytes,
+    and the database, a socket and a log file all refuse one that is no text.
+    """
+    try:
+        text.encode('utf-8')
+        return text
+    except UnicodeEncodeError:
+        return text.encode('utf-8', 'replace').decode('utf-8')
+
+
 def clean_facts(value: Any, _depth: int = 0) -> Any:
     """The same data with every secret hidden, and only types JSON can hold."""
     if value is None or isinstance(value, (bool, int, float)):

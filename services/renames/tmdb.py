@@ -69,6 +69,16 @@ def _worth_another_try(result: Any) -> bool:
     return status is None or status == 429 or status >= 500
 
 
+def _no_match(answer: Any) -> str:
+    """A search that found nothing. Only how the call is counted."""
+    found = answer.json
+    if found is None:
+        return 'unknown_answer'
+    lists = [value for name, value in found.items()
+             if name.endswith('results')] if isinstance(found, dict) else []
+    return 'no_match' if lists and not any(lists) else ''
+
+
 class TmdbClient:
     def __init__(self, token: str, language: str = 'en-US'):
         self.token = (token or '').strip()
@@ -112,7 +122,8 @@ class TmdbClient:
                     time.sleep(wait)
                 # The transport's own retry is immediate; these tries wait.
                 result = transport.send('GET', url, service='tmdb', headers=headers, timeout=TIMEOUT,
-                                        max_retries=0)
+                                        max_retries=0, judge=_no_match,
+                                        operation=transport.operation('GET', path))
                 _last_call[0] = time.monotonic()
                 if result.status_code == 429:
                     _cool_until[0] = _last_call[0] + min(

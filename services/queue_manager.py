@@ -37,6 +37,8 @@ class QueueManager:
         self.socketio = socketio
         #: The limit the last look gave, to notice a change.
         self._told_limit: Optional[int] = None
+        #: Copies last said to wait for a login. Only for their records.
+        self._wait_for_login: set = set()
         self.coordinator = None  # Will be set by coordinator after initialization
         # "Is the fast route switched on and set up?" Asked without touching
         # the network. Set by the coordinator; None means SSH only.
@@ -149,6 +151,7 @@ class QueueManager:
     #: Why a copy waits, in words, by the key `say_waits` gets.
     WAITS_FOR = {'folder': 'Another copy writes to the same folder',
                  'slot': 'Every slot is in use',
+                 'login': 'The remote server refuses our login',
                  'viewer': 'Someone is watching a file it replaces'}
 
     def say_waits(self, transfer_id: str, why: str, holder: Optional[str] = None,
@@ -158,12 +161,14 @@ class QueueManager:
         `row`: its transfer, when the thread that asks does not work for it.
         """
         row = row or {}
-        reason = self.WAITS_FOR[why]
+        self._wait_for_login.discard(transfer_id)
         if why == 'slot' and self.logins_on_hold and self.logins_on_hold():
-            reason = 'The remote server refuses our login'
+            why = 'login'
+            self._wait_for_login.add(transfer_id)
+        reason = self.WAITS_FOR[why]
         telemetry.event(logger, 'queue.waits', 'Waits in the queue', job=transfer_id,
                         trace=row.get('sync_run_id'), rehearsal=bool(row.get('is_simulation')),
-                        reason=reason, facts={
+                        reason=reason, code=f'waits_for_{why}', facts={
                             'for': why, 'behind': holder, 'running': len(self.running_transfers),
                             'limit': self._told_limit})
 
@@ -563,12 +568,15 @@ class QueueManager:
                         rehearsal=bool(row.get('is_simulation')))
 
     def _say_promoted(self, row: Dict, why: str) -> None:
-        since = timeutil.epoch(row.get('start_time') or row.get('created_at'))
+        # Empty for one that waited already when 2.4.8 came: then nothing is claimed.
+        since = timeutil.epoch(row.get('queued_at'))
+        held = row['transfer_id'] in self._wait_for_login
+        self._wait_for_login.discard(row['transfer_id'])
         telemetry.event(
             logger, 'queue.promoted', f'Its turn: {why}', job=row['transfer_id'],
             trace=row.get('sync_run_id'), rehearsal=bool(row.get('is_simulation')),
             facts={'waited_seconds': round(max(0.0, time.time() - since)) if since else None,
-                   'waited_for': row.get('queue_reason'),
+                   'waited_for': 'login' if held else row.get('queue_reason'),
                    'running': len(self.running_transfers)})
 
     @afresh

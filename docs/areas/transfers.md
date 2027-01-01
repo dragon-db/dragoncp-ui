@@ -113,6 +113,14 @@ watchers start, and the queue moves last (`start_background`).
   be the other instance's.
 - rsync's percent is its own figure. `total_bytes` is an estimate from it until
   the final `--stats` block.
+- A copy can fetch the same data twice: a pass breaks off, and the next one uses what came
+  or starts again. rsync does not say which. So `copy.ended` adds up only the passes that
+  ended well (`good_pass_bytes`), keeps the others apart (`failed_pass_bytes`), and gives
+  `bytes` only when it is exact. One found running after a restart has none of them
+  (`test_what_a_broken_pass_brought_is_kept_apart`).
+- rsync's sums are rounded: with `--human-readable` 1,234,567 bytes read "1.23M". So
+  `good_pass_bytes` is right to three digits, and a normal copy has no `bytes`
+  (`test_a_rounded_sum_is_not_exact`).
 - A progress line may replace only a progress line that was really written.
   Judged by what is on screen instead, it wipes a file name from the log
   (`test_real_log_lines_are_never_replaced_by_a_progress_line`).

@@ -327,6 +327,8 @@ class DiscordConnector(NotifyingConnector):
             expect=(204,),
             # It may have been posted all the same, and would show twice.
             retry_unanswered=False,
+            # Never the address: it is the credential.
+            operation='POST message',
         )
         return DeliveryResult(
             ok=result.ok,

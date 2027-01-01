@@ -90,6 +90,7 @@ class Annotate(logging.Filter):
         record.args = ()
         error = _error_of(record)
         facts = getattr(record, 'facts', None)
+        practice = getattr(record, 'rehearsal', None) or scope.rehearsal
         reason = getattr(record, 'reason', None)
         job = getattr(record, 'job', None) or scope.job
         record.dcp = {
@@ -98,6 +99,7 @@ class Annotate(logging.Filter):
             'trace': getattr(record, 'trace', None) or scope.trace or job,
             'event': getattr(record, 'event', None),
             'outcome': getattr(record, 'outcome', None),
+            'rehearsal': True if practice else None,
             'reason': clean_text(str(reason)) if reason else None,
             'facts': clean_facts(facts) if facts else None,
             'error': error,
@@ -144,6 +146,7 @@ class JsonFormatter(logging.Formatter):
             'message': record.getMessage(),
             'version': self.version or None,
             'test_mode': self.test_mode or None,
+            'rehearsal': said.get('rehearsal') or self.test_mode or None,
             'source': _source(record),
             'thread': record.threadName,
             **{key: said.get(key) for key in (

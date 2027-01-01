@@ -39,7 +39,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import telemetry
 import timeutil
 from ssh import FAILED_AUTH, FAILED_HOST_KEY, SSHManager
-from telemetry.meters import logged_in
+from telemetry.meters import how_it_went, logged_in
 
 log = logging.getLogger('dragoncp.remote_session')
 
@@ -230,7 +230,8 @@ class RemoteSession:
         how = 'by hand' if manual else 'automatically'
         began = time.monotonic()
         connected = manager.connect()
-        logged_in('browse session', ok=connected, seconds=time.monotonic() - began)
+        logged_in('browse session', how_it_went(connected, getattr(manager, 'last_error_kind', None)),
+                  seconds=time.monotonic() - began)
         if not connected:
             self._note_failure(getattr(manager, 'last_error_kind', None),
                                getattr(manager, 'last_error', ''))

@@ -1173,7 +1173,10 @@ class RemoteSpace:
                     job_step(log, 'remote_space.item', f"Remote clean-up: {item['label']}", item['status'],
                              item.get('message') or '', rehearsal=job['rehearsal'],
                              key=item['key'], files=item.get('files'), bytes=item.get('bytes'),
-                             freed_bytes=item.get('freed_bytes'))
+                             # Unknown is not 0: the disk could not be read afterwards.
+                             freed_bytes=None if item.get('freed_known') is False
+                             else item.get('freed_bytes'),
+                             freed_known=item.get('freed_known'))
                 self._finish(job)
                 self._say_finished(job)
         finally:

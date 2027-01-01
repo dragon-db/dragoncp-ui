@@ -59,7 +59,8 @@ _LIST: List[Kind] = [
     ], expected=False),
     *_kinds('copy', [
         ('copy.started', 'rsync runs. The facts say over which route'),
-        ('copy.ended', 'One run of rsync ended: route, bytes, seconds, exit codes'),
+        ('copy.pass', 'One rsync of a copy ended: route, bytes it brought, seconds, exit code'),
+        ('copy.ended', 'A copy ended, whatever ended it. Passes that broke off are counted apart'),
         ('copy.dry_run', 'rsync was asked what a copy would change'),
         ('copy.second_pass', 'Half-copied files are done, and the rest follows'),
         ('copy.found_running', 'A copy went on while DragonCP restarted'),
@@ -96,6 +97,7 @@ _LIST: List[Kind] = [
         ('track_edit.file', 'One file of a track edit or its undo'),
         ('track_edit.finished', 'A track edit or its undo ended'),
         ('media_tools.checked', 'Which tools are here or on the remote server'),
+        ('media_tools.read', 'The tracks of a video file were read. Only counted'),
     ]),
     *_kinds('media_tools', [
         ('media_tools.not_read', 'A tool could not read a video file'),
@@ -134,6 +136,8 @@ _LIST: List[Kind] = [
         ('explore.repaired', 'Misplaced files were moved back'),
     ]),
     *_kinds('storage', [
+        ('storage.read', 'How full a disk is was asked, and how: here, the disk API or SSH. '
+                         'Only counted'),
         ('storage.level_changed', 'A disk went to another level: ok, warning or critical'),
         ('storage.reader_changed', 'The disk API stopped answering, or answers again'),
         ('storage.api_restarted', 'The disk API was restarted'),
@@ -143,8 +147,8 @@ _LIST: List[Kind] = [
     ], expected=False),
     *_kinds('live', [
         ('live.opened', 'Live connections of open pages. Only counted'),
+        ('live.closed', 'A live connection ended: after how long, and why. Only counted'),
         ('live.refused', 'Live connections without a good sign-in. Only counted'),
-        ('live.closed_by_us', 'Idle or signed-out live connections closed here. Only counted'),
     ]),
     *_kinds('web', [
         ('web.refused', 'A change that was refused, with the sentence the person saw'),

@@ -11,6 +11,8 @@ from telemetry.recorder import FAILED, OK, SKIPPED, event
 
 _DONE = {'done', 'deleted', 'rehearsed', 'success', 'restored'}
 _FAILED = {'failed', 'error'}
+#: Says no more than the outcome: the sentence beside it is asked for the kind of reason.
+_PLAIN = {'skipped', *_FAILED}
 
 
 def job_step(log: logging.Logger, name: str, message: str, status: str, why: str = '',
@@ -19,7 +21,7 @@ def job_step(log: logging.Logger, name: str, message: str, status: str, why: str
     outcome = OK if status in _DONE else FAILED if status in _FAILED else SKIPPED
     event(log, name, message, outcome, reason=None if outcome == OK else why or status, job=job,
           level=logging.WARNING if outcome == FAILED else None, rehearsal=rehearsal,
-          facts={'status': status, 'said': why, **facts})
+          code=None if status in _PLAIN else status, facts={'status': status, 'said': why, **facts})
 
 
 def job_ended(log: logging.Logger, name: str, message: str, *, done: int, failed: int = 0,

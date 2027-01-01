@@ -1242,6 +1242,11 @@ class LocalFiles:
                                       if step['state'] == READY and
                                       (step.get('across') or step['mode'] == 'duplicate')),
                     'copied_bytes': 0}
+                for item in job['steps']:
+                    if item['status'] == 'skipped':
+                        # The plan left it out: a step like any other, or the sum
+                        # at the end counts more steps than were written down.
+                        self._say_step(job, item)
                 for index, (step, item) in enumerate(zip(plan['steps'], job['steps'])):
                     if item['status'] != 'waiting':
                         continue

@@ -326,8 +326,11 @@ class ProwlarrService:
         states = Counter(r['state'] for r in search.indexers)
         failed = next((r['error'] for r in search.indexers if r['state'] == 'failed'), None)
         event(log, 'prowlarr.searched', 'A search ended', OK if states['done'] else FAILED,
-              job=search.id,
-              reason=failed, level=logging.WARNING if failed else None, facts={
+              job=search.id, code='indexers_failed' if failed else None,
+              reason=failed or (None if states['done'] else 'No indexer was asked'),
+              level=logging.WARNING if failed else None, facts={
+                  'state': 'every_indexer' if not states['failed'] else
+                  'some_indexers' if states['done'] else 'no_indexer',
                   'indexers_answered': states['done'], 'indexers_failed': states['failed'],
                   'releases': len(search.releases),
                   'seconds': round(search.finished - search.started, 1)})

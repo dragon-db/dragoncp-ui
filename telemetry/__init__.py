@@ -5,7 +5,7 @@ the report. Rules and reasons: `docs/areas/logs-and-records.md`.
 
 from telemetry.context import afresh, carry, working_on
 from telemetry.jobs import job_ended, job_step
-from telemetry.recorder import FAILED, OK, SKIPPED, event, tally
+from telemetry.recorder import FAILED, OK, SKIPPED, event, event_later, tally
 
-__all__ = ['FAILED', 'OK', 'SKIPPED', 'afresh', 'carry', 'event', 'job_ended',
+__all__ = ['FAILED', 'OK', 'SKIPPED', 'afresh', 'carry', 'event', 'event_later', 'job_ended',
            'job_step', 'tally', 'working_on']

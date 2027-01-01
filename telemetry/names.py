@@ -151,6 +151,10 @@ class Hider:
         # The cut can take the second quote away from a name.
         return _NOT_CLOSED.sub(NAME, text) + ' …' if cut else text
 
+    def word(self, value: str) -> str:
+        """A word of the code, or a request as the code names it."""
+        return value if _ROUTE.match(value) else self.text(value)
+
     def facts(self, facts: Any) -> Dict[str, Any]:
         """Numbers, and the words the code uses. Everything else is left out."""
         kept = {}

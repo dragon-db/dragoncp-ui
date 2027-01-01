@@ -19,8 +19,8 @@ Newest first.
 - **The whole story of a sync.** "Show the whole story" on a line lists every step, from the
   webhook to the copy, the kept old version, the Jellyfin scan and the Discord message.
 - **A report for an AI.** Download in Settings → Logs gives the last 7 days: what failed,
-  what never ran, what is unfinished and what got slower. Titles, paths, addresses and
-  account names are left out.
+  what never ran, what is unfinished and what got slower. How often, how much and how long
+  things took is kept for good. Titles, paths, addresses and account names are left out.
 - **Nothing breaks in silence.** DragonCP now writes down what it decided not to do and why,
   how it stopped, and errors in an open page. A page that breaks says so and offers Reload.
 - **Back up now.** Explore → Local can put a full copy of a video into Backups before you

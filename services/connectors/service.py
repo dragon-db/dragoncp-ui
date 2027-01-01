@@ -325,16 +325,16 @@ class ConnectorService:
 
         if not resolution.deliver:
             # A connector that was never set up is the ordinary state of a
-            # fresh install; recording every skipped notification for it would
-            # fill the log with noise nobody asked about. Everything else is
-            # a decision the operator made, and is worth being able to see.
-            if resolution.reason == routing.SKIP_CONNECTOR_OFF:
-                telemetry.tally('notification.not_sent', connector_id, telemetry.SKIPPED)
-            else:
-                telemetry.event(
-                    logger, 'notification.not_sent', f'Not announced: {event.key}',
-                    telemetry.SKIPPED, reason=resolution.reason, service=connector_id,
-                    facts={'about': event.key, 'title': event.title})
+            # fresh install; a line in the delivery list and the log for every
+            # skipped notification would be noise nobody asked about. Everything
+            # else is a decision the operator made, and is worth being able to see.
+            off = resolution.reason == routing.SKIP_CONNECTOR_OFF
+            telemetry.event(
+                logger, 'notification.not_sent', f'Not announced: {event.key}',
+                telemetry.SKIPPED, reason=resolution.reason, service=connector_id,
+                code='switched_off' if off else None, level=logging.DEBUG if off else None,
+                facts={'about': event.key, 'title': event.title})
+            if not off:
                 self.store.record_delivery(
                     connector_id, ok=False, event_key=event.key,
                     title=event.title, skipped_reason=resolution.reason,

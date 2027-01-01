@@ -38,7 +38,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from ssh import SSHManager
 
 from telemetry import afresh
-from telemetry.meters import logged_in
+from telemetry.meters import how_it_went, logged_in
 
 from . import layout, probe, records, render
 
@@ -289,7 +289,9 @@ class RemoteDaemonService:
             known_hosts_file=self.config.get('SSH_KNOWN_HOSTS_FILE', ''),
         )
         connected = manager.connect()
-        logged_in('fast transfer set-up', ok=connected, seconds=time.time() - started)
+        logged_in('fast transfer set-up',
+                  how_it_went(connected, getattr(manager, 'last_error_kind', None)),
+                  seconds=time.time() - started)
         if not connected:
             if logins is not None:
                 logins.login_refused(getattr(manager, 'last_error_kind', None),

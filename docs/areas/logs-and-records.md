@@ -5,8 +5,7 @@
 DragonCP works alone, so afterwards what it wrote down is the only witness. A person
 reads it to see which part spoke and what went wrong. An AI reads it to judge how the
 whole app behaves: what ran, how often, what failed and why, what never ran. The area
-covers the log files, the records, the numbers over time and the report. Who did what
-is the [activity trail](sign-in-and-activity.md).
+covers the log files, records, numbers and the report. Who did what is the [activity trail](sign-in-and-activity.md).
 
 ## How it flows
 
@@ -39,12 +38,18 @@ All three are counted per day, version, service, name and outcome in `app_event_
 which is never cleaned. A practice sync and everything on the beta count as a rehearsal.
 
 **The writer.** `event` puts the record in a queue in memory and returns. One thread
-(`Recorder`) saves what waits once a second.
+(`Recorder`) saves what waits once a second. A busy database is asked again; a record that
+cannot be saved is set aside alone. What is lost is counted by reason (`records.lost`).
 
-**Numbers.** Calls to outside services and requests from the browser are too many for a
-record each. `telemetry/meters.py` adds them up per hour in `app_meter_hour`. Only a
-change gets a record: a service stops answering, and answers again. Every 5 minutes
-`HealthWatch` saves memory, load, open files and queue lengths.
+**Numbers.** Calls to outside services, logins, requests from the browser, runs of jobs and
+waits for the database are too many for a record each. `telemetry/meters.py` adds them up
+per hour in `app_meter_hour`, by operation, version and rehearsal. Only a change gets a
+record: a service stops answering, and answers again. Every 5 minutes `HealthWatch` saves
+memory, load, open files and queue lengths.
+
+**Kept for good.** `telemetry/measures.py` names the facts that stay when a record goes:
+how often, sums, and how values were spread, per day in `app_stat_day`. A spread is a few
+counters, from which P50, P95 and P99 are read for any period.
 
 **Reading it back.** The Logs page reads the JSON file from its end and stops after 12 MB
 (`MOST_BYTES`), because it asks every few seconds. "Show the whole story" does not read the
@@ -64,7 +69,8 @@ finds no such record says that the run before it was killed (`app.crashed`).
 
 1. Writing a line or a record never waits for a disk or the database, never raises, and
    never changes what a sync, the queue or a backup decides. What does not fit in the
-   queue is dropped and counted (`tests/test_telemetry_records.py`).
+   queue is dropped and counted (`tests/test_telemetry_records.py`). A record that needs
+   the database is put together by the writer (`event_later`).
 2. Every line has a service. A new file needs a place in `telemetry/services.py`
    (`tests/test_telemetry.py`).
 3. No thread, timer or pool call without `carry` or `afresh`, except the loops named in
@@ -83,8 +89,9 @@ finds no such record says that the run before it was killed (`app.crashed`).
    (`telemetry/redact.py`). Titles, paths and addresses are not: the files stay on this
    machine.
 8. Nothing here asks the remote server or an outside service.
-9. Cleaning touches `app_event`, `app_meter_hour` and `app_health` only, and leaves the
-   last start and stop: the next start needs them (`test_cleaning_keeps_the_last_start`).
+9. Cleaning touches `app_event`, `app_once`, `app_meter_hour` and `app_health` only, and
+   leaves the last start and stop: the next start needs them
+   (`test_cleaning_keeps_the_last_start`).
 10. The report hides titles, paths, addresses and account names unless asked, so it can be
     pasted to an outside AI. A fact passes when it is a number or its name is in `WORDS`
     (`telemetry/names.py`). A new fact with text in it stays out until somebody adds it
@@ -96,6 +103,12 @@ finds no such record says that the run before it was killed (`app.crashed`).
     (`test_too_much_from_a_page_is_refused_or_only_counted`). The page tells an error once
     and not through `api`, which signs the admin out on a 401. A new error boundary must
     call `reportBrowserError` too.
+13. What splits a number is a fixed word of the code, never a title, a path or an id: it
+    is kept for good (`test_only_fixed_words_split_a_number`). Each outside call gives
+    its `operation` (`test_every_call_says_what_it_asks`).
+14. A job ends once in the totals. A second closing record (`once`) takes back the first
+    (`test_the_last_end_of_a_job_takes_the_place_of_the_one_before`).
+15. Not known is left empty, never 0 and never a guess.
 
 ## Decisions
 
@@ -124,11 +137,15 @@ finds no such record says that the run before it was killed (`app.crashed`).
   error instead, and leaves it out when the part that failed has a record of its own.
 - The log is cut while somebody reads it. `_all_backwards` opens every part first; opening
   them one by one reads a part twice or finds it gone.
-- "Fewer files than planned" compares videos with every kind of file, and rsync's number is
-  of its last run only. So more files are normal, and a copy of two runs is left out.
+- "Fewer files than planned" compares videos with every kind of file, and
+  `files_in_last_pass` is of the last rsync. So a copy of two runs is left out.
 - One thing that happens gives one record. Two lines about the same scan or button under
   one name count it twice; the second needs a name of its own.
-- Socket.IO logs every packet on the beta. Measure the size of the log on production.
+- A percentile is right to about a tenth. The lowest and highest are exact, or empty when
+  a correction took one back that cannot be read again.
+- A service can answer 200 and still say no (SABnzbd, qBittorrent, TMDB). `judge` counts
+  that as a refusal; the service counts as up.
+- Socket.IO logs every packet on the beta. Measure the log on production.
 - The size of the app includes the file cache of copies in what systemd reports.
   `app_memory_mb` leaves it out, `file_cache_mb` is the rest.
 
@@ -142,6 +159,7 @@ finds no such record says that the run before it was killed (`app.crashed`).
 | A new record | `telemetry/events.py`: `KINDS`; `telemetry/recorder.py`: `event` |
 | Jobs and threads | `telemetry/context.py`: `working_on`, `carry`, `afresh` |
 | Counting calls | `services/connectors/transport.py`: `send`; `telemetry/meters.py`: `called` |
+| Numbers kept for good | `telemetry/measures.py`: `MEASURED`; `telemetry/reasons.py`: `kind_of` |
 | The Logs page | `telemetry/log_files.py`: `read`; `telemetry/chain.py`: `chain`; `routes/logs.py` |
 | The report | `telemetry/report.py`: `Report`; `telemetry/names.py`: `Hider`; `scripts/app_report.py` |
 | Errors in a page | `frontend/src/services/browser-errors.ts`: `reportBrowserError`; `telemetry/browser.py`: `reported` |
@@ -151,4 +169,5 @@ finds no such record says that the run before it was killed (`app.crashed`).
 ## Proof
 
 `tests/test_telemetry.py`, `tests/test_telemetry_records.py`, `tests/test_sync_records.py`,
-`tests/test_service_records.py`, `tests/test_app_report.py`, `tests/test_logging_setup.py`.
+`tests/test_service_records.py`, `tests/test_work_records.py`, `tests/test_telemetry_numbers.py`,
+`tests/test_app_report.py`, `tests/test_logging_setup.py`.

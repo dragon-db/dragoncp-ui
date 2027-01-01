@@ -265,7 +265,8 @@ class ArrConnector(Connector):
         result = transport.send(
             'GET', f"{base}{self.status_path}",
             service=self.id, headers={'X-Api-Key': self.api_key()},
-            timeout=8,
+            timeout=8, operation=transport.operation('GET', self.status_path),
+            judge=_not_the_service,
         )
 
         if not result.ok:
@@ -336,6 +337,7 @@ class ArrConnector(Connector):
         result = transport.send(
             verb, f"{base}{path}{query}",
             service=self.id, headers={'X-Api-Key': self.api_key()}, timeout=timeout,
+            operation=transport.operation(verb, path), judge=_not_the_service,
         )
         if not result.ok:
             return False, None
@@ -372,6 +374,7 @@ class ArrConnector(Connector):
         result = transport.send(
             'POST', f"{base}/api/v3/command", service=self.id, json=payload,
             headers={'X-Api-Key': self.api_key()}, timeout=15.0, max_retries=0,
+            operation=f'POST /api/v3/command/{name}',
         )
         if not result.ok:
             return False, None, result.error or f"{self.display_name} refused it"
@@ -405,6 +408,7 @@ class ArrConnector(Connector):
         result = transport.send(
             verb, f"{base}{path}", service=self.id, json=body,
             headers={'X-Api-Key': self.api_key()}, timeout=timeout, max_retries=0,
+            operation=transport.operation(verb, path),
         )
         if not result.ok:
             return False, None, result.error or f"{self.display_name} refused it"
@@ -665,6 +669,11 @@ class ArrConnector(Connector):
         if not ok or not isinstance(row, dict):
             return False, None
         return True, row
+
+
+def _not_the_service(answer: Any) -> str:
+    """A good answer that is no JSON comes from a proxy or a login page."""
+    return 'unknown_answer' if answer.json is None else ''
 
 
 def _truthy(value: Any) -> bool:

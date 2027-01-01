@@ -544,7 +544,8 @@ class SyncEngine:
                 extra={'job': run_id, 'trace': run_id, 'event': name or None,
                        'outcome': outcome, 'reason': reason, 'facts': data})
         if name in EVENTS:
-            telemetry.tally(name, 'sync', outcome, rehearsal=self._is_practice(run_id))
+            telemetry.tally(name, 'sync', outcome, reason=reason,
+                            rehearsal=lambda: self._is_practice(run_id))
         if self.socketio is not None:
             try:
                 self.socketio.emit('sync_run_event', {'run_id': run_id, 'event': event})
@@ -552,11 +553,11 @@ class SyncEngine:
                 pass
 
     def _is_practice(self, run_id: str) -> bool:
-        """Asked of the run: the queue and a button work outside `working_on_run`."""
-        try:
-            return bool((self.store.get(run_id) or {}).get('is_simulation'))
-        except Exception:  # noqa: BLE001 - only for the totals, never the sync's problem
-            return False
+        """
+        Asked of the run: the queue and a button work outside `working_on_run`. Only the
+        thread that writes records asks, so a busy database holds up no sync.
+        """
+        return bool((self.store.get(run_id) or {}).get('is_simulation'))
 
     def _emit_run(self, run_id: str) -> None:
         if self.socketio is None:
@@ -582,45 +583,58 @@ class SyncEngine:
             fields['finished_at'] = _now_iso()
         self._update(run_id, **fields)
         if state in S.TERMINAL_STATES:
-            self._closing_record(run_id)
+            self._closing_record(run_id, **{name: fields[name] for name in (
+                'state', 'outcome_message', 'finished_at') if name in fields})
 
-    def _closing_record(self, run_id: str) -> None:
-        """What a whole sync came to, in one record that outlives the sync itself."""
-        try:
-            run = self.store.get(run_id)
-            if not run:
-                return
+    def _closing_record(self, run_id: str, **now: Any) -> None:
+        """
+        What a whole sync came to, in one record that outlives the sync itself.
+
+        The thread that writes records puts it together, a second later: the copy that
+        waits for this folder does not wait for it. `now` is what may have changed by
+        then. A sync that was refused and then started anyway ends twice, and the later
+        end replaces the first one (`once`).
+        """
+        telemetry.event_later(log, 'sync.closed', lambda: self._what_it_came_to(run_id, now),
+                              job=run_id, once=run_id, level=logging.INFO)
+
+    def _what_it_came_to(self, run_id: str, now: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        found = self.store.get(run_id)
+        if not found and not now:
+            return None
+        run = {**(found or {}), **now}
+        facts: Dict[str, Any] = {'state': run['state']}
+        ended = {S.COMPLETED: OK, S.FAILED_STATE: FAILED,
+                 S.INTERRUPTED: FAILED}.get(run['state'], SKIPPED)
+        if found:
             stages = self.store.stages(run_id)
             planned = (stages.get(S.SAFETY) or {}).get('detail') or {}
             copied = (stages.get(S.TRANSFER) or {}).get('detail') or {}
-            options = run.get('options') or {}
             row = (self.coordinator.transfer_model.get(run['transfer_id']) or {}
                    if self.coordinator is not None and run.get('transfer_id') else {})
-            ended = {S.COMPLETED: OK, S.FAILED_STATE: FAILED,
-                     S.INTERRUPTED: FAILED}.get(run['state'], SKIPPED)
-            telemetry.event(
-                log, 'sync.closed', f"Sync ended: {S.describe_state(run['state']).lower()}",
-                ended, reason=None if ended == OK else (run.get('outcome_message') or 'Not said'),
-                job=run_id, level=logging.INFO, rehearsal=bool(run.get('is_simulation')),
-                facts={
-                    'state': run['state'], 'kind': run['kind'], 'source': run.get('source'),
-                    'media_type': run.get('media_type'), 'last_stage': run.get('current_stage'),
-                    'webhooks': len(self.store.webhook_ids(run_id)),
-                    'questions_to_sonarr': run.get('checks_made') or 0,
-                    'videos_planned': planned.get('incoming_count'),
-                    # Every kind of file, and only of the last run of rsync.
-                    'files_copied': copied.get('regular_files_transferred'),
-                    'old_versions_planned': planned.get('replaced_count'),
-                    'old_versions_moved': (options.get('replaced_done') or {}).get('moved_count'),
-                    'route': row.get('transport'), 'transfer_id': run.get('transfer_id'),
-                    'total_seconds': _seconds_between(run.get('created_at'), _now_iso()),
-                    **{f'{stage}_seconds': _seconds_between(said.get('started_at'),
-                                                            said.get('finished_at'))
-                       for stage, said in stages.items()
-                       if stage in (S.READY, S.SAFETY, S.QUEUE, S.TRANSFER)},
-                })
-        except Exception:  # noqa: BLE001 - the sync has ended, whatever its summary says
-            log.exception('Could not write the closing record', extra={'job': run_id})
+            facts.update({
+                'kind': run['kind'], 'source': run.get('source'),
+                'media_type': run.get('media_type'), 'last_stage': run.get('current_stage'),
+                'webhooks': len(self.store.webhook_ids(run_id)),
+                'questions_to_sonarr': run.get('checks_made') or 0,
+                'videos_planned': planned.get('incoming_count'),
+                # Every kind of file. The whole copy is in `copy.ended`.
+                'files_in_last_pass': copied.get('regular_files_transferred'),
+                'old_versions_planned': planned.get('replaced_count'),
+                'old_versions_moved': ((run.get('options') or {}).get('replaced_done')
+                                       or {}).get('moved_count'),
+                'route': row.get('transport'), 'transfer_id': run.get('transfer_id'),
+                'total_seconds': _seconds_between(run.get('created_at'),
+                                                  run.get('finished_at') or _now_iso()),
+                **{f'{stage}_seconds': _seconds_between(said.get('started_at'),
+                                                        said.get('finished_at'))
+                   for stage, said in stages.items()
+                   if stage in (S.READY, S.SAFETY, S.QUEUE, S.TRANSFER)},
+            })
+        return {'message': f"Sync ended: {S.describe_state(run['state']).lower()}",
+                'outcome': ended, 'facts': facts, 'rehearsal': bool(run.get('is_simulation')),
+                'reason': None if ended == OK else run.get('outcome_message') or 'Not said',
+                'code': run['state'] if ended == SKIPPED else None}
 
     def _skip_rest(self, run_id: str, from_stage: str, reason: str) -> None:
         """Mark every stage after `from_stage` that never ran as skipped, with why."""

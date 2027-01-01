@@ -9,9 +9,51 @@ import logging
 import os
 import re
 import sqlite3
+import time
 import uuid
+from typing import List
+
+from telemetry.meters import waited_for_database
 
 logger = logging.getLogger(__name__)
+
+#: A statement that takes this long waited, or is one to look at.
+WAITED_SECONDS = 0.1
+
+
+class TimedConnection(sqlite3.Connection):
+    """
+    An ordinary connection that counts waits. SQLite has one writer at a time, and a
+    statement that finds another one waits for up to 5 seconds and then fails.
+    """
+
+    def _timed(self, what, run, *args):
+        began, refused = time.monotonic(), False
+        try:
+            return run(*args)
+        except sqlite3.OperationalError as error:
+            refused = 'locked' in str(error) or 'busy' in str(error)
+            raise
+        finally:
+            took = time.monotonic() - began
+            if refused or took >= WAITED_SECONDS:
+                waited_for_database(what, round(took * 1000), refused=refused)
+
+    def execute(self, sql, *args):
+        return self._timed(_statement(sql), super().execute, sql, *args)
+
+    def executemany(self, sql, *args):
+        return self._timed(_statement(sql), super().executemany, sql, *args)
+
+    def commit(self):
+        return self._timed('commit', super().commit)
+
+    def __exit__(self, *error):
+        return self._timed('commit', super().__exit__, *error)
+
+
+def _statement(sql: str) -> str:
+    return 'read' if sql.lstrip()[:6].upper() in ('SELECT', 'PRAGMA') else 'write'
 
 
 class DatabaseManager:
@@ -954,7 +996,8 @@ class DatabaseManager:
         """
         Records and numbers over time (2.4.8), written by `models/telemetry.py`.
 
-        `app_event_day` is kept for good. The other tables are cleaned by age.
+        `app_event_day`, `app_stat_day` and `app_health_day` are kept for good. The
+        other tables are cleaned by age.
         """
         conn.execute('''
             CREATE TABLE IF NOT EXISTS app_event (
@@ -969,9 +1012,14 @@ class DatabaseManager:
                 job TEXT,
                 trace TEXT,
                 rehearsal INTEGER NOT NULL DEFAULT 0,
-                facts TEXT
+                facts TEXT,
+                superseded INTEGER NOT NULL DEFAULT 0
             )
         ''')
+        # Here to the end of `_carry_numbers`: the shape the beta had before the review of
+        # 2.4.8. Goes once the beta has started with this.
+        self._ensure_column(conn, 'app_event', 'superseded', 'INTEGER NOT NULL DEFAULT 0')
+        older = self._older_numbers(conn)
         conn.execute('CREATE INDEX IF NOT EXISTS idx_app_event_at ON app_event(at)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_app_event_name ON app_event(event, id)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_app_event_job ON app_event(job)')
@@ -990,38 +1038,105 @@ class DatabaseManager:
                 PRIMARY KEY (day, version, service, event, outcome, rehearsal)
             )
         ''')
-        # kind: 'call' to an outside service, 'web' for a request from the browser.
+        # measure '': only how often. The others, such as bytes, have a sum and a spread.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_stat_day (
+                day TEXT NOT NULL,
+                version TEXT NOT NULL,
+                service TEXT NOT NULL,
+                event TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                why TEXT NOT NULL,
+                rehearsal INTEGER NOT NULL,
+                measure TEXT NOT NULL,
+                n INTEGER NOT NULL,
+                total REAL NOT NULL,
+                low REAL,
+                high REAL,
+                spread TEXT NOT NULL,
+                PRIMARY KEY (day, version, service, event, kind, outcome, why, rehearsal, measure)
+            ) WITHOUT ROWID
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_once (
+                event TEXT NOT NULL,
+                job TEXT NOT NULL,
+                at TEXT NOT NULL,
+                event_id INTEGER,
+                took TEXT NOT NULL,
+                PRIMARY KEY (event, job)
+            )
+        ''')
+        # kind: 'call' to an outside service, 'web' for a request from the browser, 'login',
+        # 'job' on the clock, 'database' for a wait.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS app_meter_hour (
                 hour TEXT NOT NULL,
+                version TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 name TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                rehearsal INTEGER NOT NULL,
                 calls INTEGER NOT NULL,
                 failed INTEGER NOT NULL,
                 slow INTEGER NOT NULL,
                 total_ms INTEGER NOT NULL,
                 max_ms INTEGER NOT NULL,
                 answers TEXT NOT NULL,
-                PRIMARY KEY (hour, kind, name)
+                outcomes TEXT NOT NULL,
+                spread TEXT NOT NULL,
+                PRIMARY KEY (hour, version, kind, name, operation, rehearsal)
             )
         ''')
         conn.execute('''
             CREATE TABLE IF NOT EXISTS app_health (
                 at TEXT PRIMARY KEY,
+                version TEXT NOT NULL,
                 numbers TEXT NOT NULL
             )
         ''')
         conn.execute('''
             CREATE TABLE IF NOT EXISTS app_health_day (
                 day TEXT NOT NULL,
+                version TEXT NOT NULL,
                 name TEXT NOT NULL,
                 low REAL NOT NULL,
                 high REAL NOT NULL,
                 total REAL NOT NULL,
                 readings INTEGER NOT NULL,
-                PRIMARY KEY (day, name)
+                PRIMARY KEY (day, version, name)
             )
         ''')
+        self._carry_numbers(conn, older)
+
+    @staticmethod
+    def _older_numbers(conn) -> List[str]:
+        """Put the number tables without a version aside, so they can be made anew."""
+        older = []
+        for table in ('app_meter_hour', 'app_health', 'app_health_day'):
+            columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
+            if columns and 'version' not in columns:
+                conn.execute(f'ALTER TABLE {table} RENAME TO {table}_before')
+            # Asked anew: a start that was cut short here can have left it.
+            if conn.execute(f'PRAGMA table_info({table}_before)').fetchall():
+                older.append(table)
+        return older
+
+    @staticmethod
+    def _carry_numbers(conn, older: List[str]) -> None:
+        """Their rows, with no version: which one it was is not known."""
+        for table, columns, values in (
+                ('app_meter_hour', 'hour, version, kind, name, operation, rehearsal, calls, failed, '
+                 'slow, total_ms, max_ms, answers, outcomes, spread',
+                 "hour, '', kind, name, '', 1, calls, failed, slow, total_ms, max_ms, answers, "
+                 "'{}', '{}'"),
+                ('app_health', 'at, version, numbers', "at, '', numbers"),
+                ('app_health_day', 'day, version, name, low, high, total, readings',
+                 "day, '', name, low, high, total, readings")):
+            if table in older:
+                conn.execute(f'INSERT INTO {table} ({columns}) SELECT {values} FROM {table}_before')
+                conn.execute(f'DROP TABLE {table}_before')
 
     def _create_storage_tables(self, conn):
         """The storage monitor (2.4.0): every disk reading, and what was last said.
@@ -1699,6 +1814,10 @@ class DatabaseManager:
             # Pause/resume support
             self._ensure_column(conn, 'transfers', 'paused_at', "DATETIME")
 
+            # When it joined the queue, kept by the `Transfer` model. Not `created_at`: a
+            # copy can be resumed or held for a viewer long after it was made.
+            self._ensure_column(conn, 'transfers', 'queued_at', "TEXT")
+
             # Rehearsals: rows created by the simulation tool. They run through
             # the real pipeline so they must live in the real tables, but they
             # are flagged so they can be shown as rehearsals and removed
@@ -2090,6 +2209,6 @@ class DatabaseManager:
     
     def get_connection(self):
         """Get database connection with row factory"""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, factory=TimedConnection)
         conn.row_factory = sqlite3.Row
         return conn

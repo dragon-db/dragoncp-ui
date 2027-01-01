@@ -38,6 +38,9 @@ def main() -> int:
     parser.add_argument('--json', action='store_true', help='everything, for a program')
     parser.add_argument('--names', action='store_true',
                         help='keep titles, paths, addresses and account names')
+    parser.add_argument('--rehearsals', action=argparse.BooleanOptionalAction, default=None,
+                        help='only rehearsals, or none of them; without it: what this '
+                             'installation is for')
     parser.add_argument('--db', help='another database file')
     parser.add_argument('--log', type=Path, help='another log file (.jsonl)')
     asked = parser.parse_args()
@@ -52,6 +55,7 @@ def main() -> int:
         print('This database has no records yet. They begin with version 2.4.8.', file=sys.stderr)
         return 1
     report = Report(rows, days=asked.since, version=asked.version, names=asked.names,
+                    rehearsal=asked.rehearsals,
                     log_file=asked.log or get_records_file_path(), log_bytes=10 ** 12).build()
     print(json.dumps(report, ensure_ascii=False, indent=1) if asked.json else as_text(report))
     return 0

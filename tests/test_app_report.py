@@ -297,12 +297,12 @@ class ReportTests(Base):
             for _ in range(runs):
                 telemetry.event(log, 'copy.started', 'rsync runs', job=f'copy of {run}')
             telemetry.event(log, 'sync.closed', 'Sync ended', job=run, facts={
-                'state': 'completed', 'videos_planned': planned, 'files_copied': copied,
+                'state': 'completed', 'videos_planned': planned, 'files_in_last_pass': copied,
                 'transfer_id': f'copy of {run}'})
         # Begun before the period, or by the version before: only its second run is known.
         telemetry.event(log, 'copy.found_running', 'Still copying', job='copy of run_10')
         telemetry.event(log, 'sync.closed', 'Sync ended', job='run_10', facts={
-            'state': 'completed', 'videos_planned': 3, 'files_copied': 1,
+            'state': 'completed', 'videos_planned': 3, 'files_in_last_pass': 1,
             'transfer_id': 'copy of run_10'})
         unfinished = self.build()['unfinished']
         self.assertEqual(unfinished['syncs_open'], [])
@@ -316,7 +316,7 @@ class ReportTests(Base):
         telemetry.event(log, 'copy.started', 'Practice', rehearsal=True)
         report = self.build()
         self.assertEqual([row['id'] for row in report['unfinished']['syncs_open']], ['run_1'])
-        self.assertIn('Copy', report['gaps']['services_without_a_record'])
+        self.assertIn('Copy', report['gaps']['services_not_seen'])
 
     def test_only_one_version(self):
         self.a_sync('run_1', None)
@@ -337,7 +337,7 @@ class ReportTests(Base):
             self.assertEqual(sum(entry['times'] for entry in report['problems']), problems)
             self.assertEqual(report['log']['lines'], 1)
             self.assertEqual([group['message'] for group in report['log']['without_a_record']], said)
-        self.assertIn('DragonCP', self.build(version='9.9.8')['gaps']['services_without_a_record'])
+        self.assertIn('DragonCP', self.build(version='9.9.8')['gaps']['services_not_seen'])
 
     def test_a_failure_the_activity_page_repeats_is_one_problem(self):
         telemetry.event(log, 'downloads.item', 'Removing', telemetry.FAILED, reason='No', job='job_1')
@@ -355,8 +355,9 @@ class ReportTests(Base):
         now = datetime(2026, 12, 31, 5, 20, tzinfo=timezone.utc)
         with self.db.get_connection() as conn:
             conn.executemany(
-                'INSERT INTO app_meter_hour (hour, kind, name, calls, failed, slow, total_ms, max_ms, '
-                "answers) VALUES (?, 'call', 'sonarr', ?, 0, 0, 1, 1, '{}')",
+                'INSERT INTO app_meter_hour (hour, version, kind, name, operation, rehearsal, calls, '
+                'failed, slow, total_ms, max_ms, answers, outcomes, spread) '
+                "VALUES (?, '', 'call', 'sonarr', '', 0, ?, 0, 0, 1, 1, '{}', '{}', '{}')",
                 [('2026-12-31T05:00:00+00:00', 5), ('2026-12-31T04:00:00+00:00', 4)])
         for minutes, this, before in ((15, 5, [4]), (20, 5, [4]), (80, 9, [])):
             trends = self.build(days=minutes / 1440, now=now)['trends']

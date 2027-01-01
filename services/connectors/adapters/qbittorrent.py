@@ -150,9 +150,10 @@ class QBittorrentConnector(Connector):
             service=self.id,
             data={'username': self.setting('username'), 'password': self.secret('password')},
             headers=self._headers(), timeout=READ_TIMEOUT, max_retries=0,
+            operation='POST /auth/login',
+            judge=lambda answer: '' if _let_in(answer) else 'login_refused',
         )
-        body = (result.body or '').strip()
-        if result.ok and result.cookies and body.lower() != 'fails.':
+        if result.ok and _let_in(result):
             with _lock:
                 _sessions[identity] = (dict(result.cookies), time.monotonic())
                 _refused.pop(identity, None)
@@ -190,7 +191,8 @@ class QBittorrentConnector(Connector):
             clean = {k: v for k, v in params.items() if v not in (None, '')}
             if clean:
                 url = f"{url}?{urlencode(clean)}"
-        result = self._send(method, url, data, cookies, timeout)
+        operation = transport.operation(method, path)
+        result = self._send(method, url, data, cookies, timeout, operation)
         if result.status_code in (401, 403) and not force_sign_in:
             # The sign-in ran out on qBittorrent's side. One new one, then the
             # same request once more.
@@ -198,7 +200,7 @@ class QBittorrentConnector(Connector):
             cookies, why = self._sign_in()
             if cookies is None:
                 return Answer(False, error=why, status=result.status_code)
-            result = self._send(method, url, data, cookies, timeout)
+            result = self._send(method, url, data, cookies, timeout, operation)
         if not result.ok:
             if result.status_code in (401, 403):
                 return Answer(False, error='qBittorrent did not accept the sign-in',
@@ -210,9 +212,11 @@ class QBittorrentConnector(Connector):
                       status=result.status_code)
 
     def _send(self, method: str, url: str, data: Optional[Dict[str, Any]],
-              cookies: Dict[str, str], timeout: float) -> transport.TransportResult:
+              cookies: Dict[str, str], timeout: float,
+              operation: str = '') -> transport.TransportResult:
         return transport.send(method, url, service=self.id, data=data, headers=self._headers(),
-                              cookies=cookies, timeout=timeout, max_retries=0)
+                              cookies=cookies, timeout=timeout, max_retries=0,
+                              operation=operation)
 
     def check(self) -> CheckResult:
         if not self._base():
@@ -364,6 +368,11 @@ class QBittorrentConnector(Connector):
             if not answer.ok:
                 return False, answer.error or 'qBittorrent refused it'
         return True, 'qBittorrent accepted it'
+
+
+def _let_in(answer: Any) -> bool:
+    """A refused sign-in is a 200 too: it says "Fails." and sets no cookie."""
+    return bool(answer.cookies) and (answer.body or '').strip().lower() != 'fails.'
 
 
 def private_flag(row: Any) -> Optional[bool]:

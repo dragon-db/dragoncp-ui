@@ -635,7 +635,8 @@ class ExploreService:
         job_ended(log, 'explore.plan_run', f"Explore plan: {record['series']}", done=len(runs),
                   failed=0 if started else 1, skipped=max(0, planned - len(runs)), why=message,
                   job=plan_id, operation=record['operation'], checks_passed=record['safe'],
-                  copies=[run.get('transfer_id') for run in runs])
+                  copies=[run.get('transfer_id') for run in runs],
+                  syncs=[run['run_id'] for run in runs if run.get('run_id')])
         if not started:
             raise ExploreError(message, 500)
 

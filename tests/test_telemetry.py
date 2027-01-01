@@ -83,7 +83,7 @@ class ServiceTests(unittest.TestCase):
         for ask in (transport.fetch_bytes, transport.fetch_download):
             with mock.patch.object(transport, '_ask', side_effect=OSError('gone')), \
                     mock.patch.object(transport.requests, 'get', side_effect=OSError('gone')), \
-                    mock.patch.object(transport, '_count', side_effect=lambda *_: heard.append(
+                    mock.patch.object(transport, '_count', side_effect=lambda *_, **__: heard.append(
                         context.current().service)):
                 heard = []
                 ask('http://192.0.2.7/x', service='jellyfin')

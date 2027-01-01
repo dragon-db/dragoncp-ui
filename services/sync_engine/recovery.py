@@ -58,6 +58,8 @@ def recover_after_restart(engine) -> Dict[str, int]:
              'finished_while_down': 0, 'legacy_alerts': 0, 'waiting_for_login': 0,
              'still_paused': 0}
     store = engine.store
+    # Read before the loops below add to them.
+    paused = store.in_states([S.PAUSED])
 
     # First, so that trouble with another sync cannot let these log in at once.
     # And not at once: systemd starts a crashing app every 10 seconds, and that
@@ -74,6 +76,13 @@ def recover_after_restart(engine) -> Dict[str, int]:
             continue
         _interrupt(engine, run)
         found['interrupted'] += 1
+
+    for run in paused:
+        # Nothing to do for it: a person paused it, and it waits for Resume. Only said.
+        if (_transfer(engine, run.get('transfer_id')) or {}).get('status') == 'paused':
+            engine._event(run['run_id'], S.TRANSFER, 'DragonCP restarted. This copy is paused '
+                          'and waits for Resume.', name='restart.still_paused')
+            found['still_paused'] += 1
 
     requeue = False
     for run in store.in_states([S.QUEUED]):

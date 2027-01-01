@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from activity_log import OUTCOME_FAILED, OUTCOME_OK, record as activity
+from activity_log import OUTCOME_FAILED, OUTCOME_OK, OUTCOME_REFUSED, record as activity
 from actor import Actor, acting_as, current_actor
 from env_flags import test_mode_enabled
 from models.backup_run import ITEM_DONE, ITEM_FAILED, ITEM_PLANNED
@@ -78,6 +78,13 @@ class Changed(OSError):
 
     def __init__(self, path: str):
         super().__init__(errno.EAGAIN, 'the file changed while it was being copied', path)
+
+
+def told_as(state: str) -> str:
+    """How the Activity page shows a run that ended like this. Partly done is not done."""
+    if state in (S.COMPLETED, S.REHEARSED):
+        return OUTCOME_OK
+    return OUTCOME_REFUSED if state == S.REFUSED_STATE else OUTCOME_FAILED
 
 
 @dataclass
@@ -706,12 +713,14 @@ class ManualMixin:
             why = 'Stopped' if stopped else str(videos[0].get('reason') or 'nothing to copy')
             state, message = S.REFUSED_STATE, f"{why.rstrip('.')}. Nothing was backed up."
         try:
-            activity('backup.manual', message, target_type='backup_run', target_id=handle.id,
+            saved = activity('backup.manual', message, target_type='backup_run', target_id=handle.id,
                      target_label=plan.label, actor=actor,
                      detail={'backup_run': handle.id, 'pinned': pin, 'bytes': out['bytes'],
+                             'state': state, 'files_done': len(done), 'files_failed': len(bad),
+                             'files_left': len(items) - len(done) - len(bad),
                              'versions': [version.capture_id for version in versions][:50]},
-                     outcome=OUTCOME_FAILED if state == S.FAILED_STATE else OUTCOME_OK)
-            handle.record('finish.told', 'Written to Activity.')
+                     outcome=told_as(state))
+            handle.told(saved)
         except Exception as error:  # noqa: BLE001 - a note, never the copy
             handle.record('finish.told', f"Could not write to Activity: {error}",
                           records.FAILED, str(error))

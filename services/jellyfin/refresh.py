@@ -247,6 +247,7 @@ class LibraryRefresher:
             reason=None if ok else error or 'No reason was given',
             level=None if ok else logging.WARNING,
             facts={'library': name, 'asked_for_by': sorted(filter(None, entry['jobs'])),
+                   'asked_for_by_count': len(entry['jobs']),
                    'waited_seconds': round(self._clock() - entry['first_at'], 1)})
         for callback in callbacks:
             try:

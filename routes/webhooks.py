@@ -230,6 +230,7 @@ def api_webhook_movies_receiver():
             return jsonify({
                 "status": "success",
                 "event_type": "Rename",
+                "ignored": True,
                 "message": "Film renames are not replayed here; nothing was synced",
             })
 

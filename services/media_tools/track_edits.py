@@ -58,7 +58,7 @@ from services.media_tools import readers
 from services.media_tools import track_names as tn
 from services.media_tools.catalog import MATROSKA_EXTENSIONS
 from services import edited_ledger
-from services.media_tools.service import LIBRARIES, _inside_local, say_not_read
+from services.media_tools.service import LIBRARIES, _inside_local, say_read
 from services.sizes import size_words
 from telemetry import carry, event, job_ended, job_step
 
@@ -488,7 +488,7 @@ class TrackEditService:
         if summary is None:
             result = {'error': 'mkvmerge could not read this file: '
                                + (_last_line(err, out) or f'exit {code}')}
-            say_not_read('local', full, {'tool': 'mkvmerge', 'error': result['error']})
+            say_read('local', full, {'tool': 'mkvmerge', 'error': result['error']})
         else:
             result = {'summary': summary,
                       'uids': {t.get('id'): (t.get('properties') or {}).get('uid')

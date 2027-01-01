@@ -1978,10 +1978,10 @@ class IntakeMixin:
             if not items:
                 return
             with acting_as(AUTO_BACKUP):
-                activity('backup.capture', summary, target_type='backup_capture',
+                saved = activity('backup.capture', summary, target_type='backup_capture',
                          target_id=source, detail=dict(summarise_created(items),
                                                        backup_run=handle.id))
-            handle.record('finish.told', 'Written to Activity.', versions=len(ids))
+            handle.told(saved, versions=len(ids))
         except Exception as error:  # noqa: BLE001 - a note, never the keep
             handle.record('finish.told', f"Could not write to Activity: {error}",
                           records.FAILED, str(error))

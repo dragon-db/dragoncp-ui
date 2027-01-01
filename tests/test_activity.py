@@ -169,9 +169,9 @@ class RecordingTests(ActivityTestCase):
             parts = set(path.parts)
             if parts & {'venv', 'tests', '__pycache__', 'demo', 'node_modules'}:
                 continue
-            # Not `handle.record(...)`: that is a Backup Engine run writing one
-            # of its own events, which has its own catalogue and its own check.
-            used |= set(re.findall(r"(?<!handle\.)record\w*\(\s*'([a-z_]+\.[a-z_]+)'",
+            # Not `handle.record(...)`, or `self.record(...)` in it: that is a Backup
+            # Engine run writing one of its own events, which has its own catalogue and its own check.
+            used |= set(re.findall(r"(?<!handle\.)(?<!self\.)record\w*\(\s*'([a-z_]+\.[a-z_]+)'",
                                    path.read_text()))
 
         self.assertTrue(used, 'no recorded actions found at all')

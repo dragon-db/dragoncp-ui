@@ -40,6 +40,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from actor import Actor, current_actor
 from env_flags import test_mode_enabled
 import telemetry
+import timeutil
 from telemetry import context
 from models.backup_run import (
     ITEM_DONE, ITEM_FAILED, ITEM_PLANNED, ITEM_SKIPPED, BackupRunStore, utc_now_iso,
@@ -84,6 +85,11 @@ def version_wheres(row: Dict[str, Any], files: Sequence[Dict[str, Any]] = ()) ->
     first = f"S{int(row.get('season_number') or 0):02d}E{int(row['episode_number']):02d}"
     others = [str(key) for key in sorted(episodes_of_version(row, files))]
     return list(dict.fromkeys([first, *others]))
+
+
+def _seconds_since(moment: Optional[str]) -> Optional[int]:
+    since = timeutil.epoch(moment)
+    return None if since is None else round(max(0.0, time.time() - since))
 
 
 class Handle:
@@ -166,9 +172,23 @@ class Handle:
             row = None
         records.write_log(log, self.id, event, outcome, message, reason, clean,
                           trace=self.trace)
-        telemetry.tally(event, 'backup', outcome, rehearsal=self.rehearsal)
+        # Its end can be written twice, when the database is busy at the wrong moment.
+        telemetry.tally(event, 'backup', outcome, rehearsal=self.rehearsal, reason=reason,
+                        facts={'kind': self.kind, **clean},
+                        once=self.id if event == 'run.closed' else None)
         if row is not None:
             self.engine._emit_event(self.id, row)
+
+    def told(self, saved: Optional[bool], **facts) -> None:
+        """Whether the Activity page has it. `saved` is the answer of `activity_log.record`."""
+        if saved:
+            self.record('finish.told', 'Written to Activity.', **facts)
+        elif saved is None:
+            self.record('finish.told', 'Not written to Activity.', records.SKIPPED,
+                        'there is no Activity list here', **facts)
+        else:
+            self.record('finish.told', 'Could not write to Activity.', records.FAILED,
+                        'the database did not take it', **facts)
 
     # -- files ----------------------------------------------------------------
 
@@ -412,7 +432,8 @@ class BackupEngine(IntakeMixin, ManualMixin, SwapMixin, HousekeepingMixin, Index
             outcome, reason = records.SKIPPED, message
         else:
             outcome, reason = records.FAILED, message
-        handle.record('run.closed', message, outcome, reason, state=state, **summed)
+        handle.record('run.closed', message, outcome, reason, state=state, **summed,
+                      bytes=int(bytes_moved or 0), seconds=_seconds_since(handle.opened))
         self.store.update(
             handle.id, state=state, outcome=outcome, outcome_message=message,
             expected_files=summed['expected'], actual_files=summed['actual'],

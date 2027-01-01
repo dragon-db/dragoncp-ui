@@ -229,18 +229,22 @@ class AutoScanner:
                    'mode': result.get('mode'), 'since': result.get('since')})
         for decision in result.get('decisions') or []:
             action = decision['action']
-            if action in ('already_on_its_way', 'already_alerted', 'dismissed'):
-                continue
+            # The same find is seen again in each scan until it is settled.
+            seen_before = action in ('already_on_its_way', 'already_alerted', 'dismissed')
             find = decision['find']
             outcome = (telemetry.FAILED if action == 'failed' else
-                       telemetry.SKIPPED if action in ('held_back', 'needs_a_person')
+                       telemetry.SKIPPED if seen_before or action in ('held_back', 'needs_a_person')
                        else telemetry.OK)
             telemetry.event(
                 log, 'scanner.decided', f"{find['label']}: {action.replace('_', ' ')}", outcome,
-                reason=None if outcome == telemetry.OK else decision.get('detail') or action,
+                reason=None if outcome == telemetry.OK else
+                decision.get('detail') or action.replace('_', ' ').capitalize(),
+                code=action if outcome == telemetry.SKIPPED else None,
+                level=logging.DEBUG if seen_before else None,
                 trace=decision.get('run_id'),
                 facts={'source': source, 'action': action, 'title': find['label'],
-                       'why': find['reasons'], 'run_id': decision.get('run_id')})
+                       'why': find['reasons'], 'run_id': decision.get('run_id'),
+                       'alert_id': decision.get('alert_id')})
 
     def _scan(self, source: str) -> Dict[str, Any]:
         name = source.title()
@@ -548,6 +552,7 @@ class AutoScanner:
             live = self.engine.store.find_live(find.key)
             if live is not None:
                 decision['action'] = 'already_on_its_way'
+                decision['run_id'] = live.get('run_id')
                 if self._copy_may_miss(live, find):
                     # Whether this copy caught the import is not known until it
                     # ends, so the next scan reads the same history again.
